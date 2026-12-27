@@ -13,15 +13,15 @@
 先启动一次 DSH Desktop，再完全退出。用 Desktop 随附的命令安装或更新插件。
 
 ```sh
-dsh plugin --profile desktop add dsh-qask@0.2.7
+dsh plugin --profile desktop add "dsh-qask@$(npm view dsh-qask@latest version)"
 ```
 
-刚发布时，DSH 随附的 pnpm 可能因最短发布时长限制选到旧版。请保留命令中的版本号。如果组织策略要求等待，可稍后再装。
+这条命令需要 npm。每次运行都会先查询 npm 的 `latest` 版本，再交给 DSH 安装。直接让 DSH 解析 `@latest` 时，随附的 pnpm 可能因发布时间限制选到旧版。
 
 如果终端里的 `dsh` 版本不同，macOS 可直接执行以下命令。
 
 ```sh
-"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add dsh-qask@0.2.7
+"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add "dsh-qask@$(npm view dsh-qask@latest version)"
 ```
 
 重新打开 DSH，在侧栏点 **请外援**，选择项目和各窗口的模型。已有会话可从输入区动作列表进入，第一窗保留原对话。升级后可在 **设置 → 备份与恢复 → 宿主接口检查** 查看当前能力。
