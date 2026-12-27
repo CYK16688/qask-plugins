@@ -4,9 +4,7 @@
 
 **适用版本**　DeepSeek Harness Desktop 0.4.x（从 0.4.0-rc.1 起）。仍使用 DSH 0.3 的用户请先升级宿主。
 
-![把笔记搜索需求广播给两个窗口，分别对照本地索引与服务端检索方案](https://raw.githubusercontent.com/CYK16688/qask-plugins/dsh-qask-v0.2.7/dsh-plugin/media/hero.png)
-
-本文截图来自 macOS 上的 DSH Desktop 0.4.0-rc.1，使用临时项目和本地模拟模型展示操作。
+以下截图来自 macOS 上的 DSH Desktop 0.4.0-rc.1，使用临时项目和本地模拟模型展示操作。
 
 ## 安装和升级
 
@@ -26,15 +24,9 @@ dsh plugin --profile desktop add "dsh-qask@$(npm view dsh-qask@latest version)"
 
 重新打开 DSH，在侧栏点 **请外援**，选择项目和各窗口的模型。已有会话可从输入区动作列表进入，第一窗保留原对话。升级后可在 **设置 → 备份与恢复 → 宿主接口检查** 查看当前能力。
 
-## 同一个问题，比较不同做法
+## 并行分工
 
-例如给笔记应用加搜索，先在项目菜单选 **只读多窗对话**，无需初始化 Git。勾选两个窗口，在底部广播栏发一次问题。之后可以单独追问一个窗口，或在 **历史记录 → 广播轮次** 找回当时的回答。
-
-同一轮至少有两个文字回答后，点 **综合分析** 会直接发送本轮问题、回答、相关改动和测试记录。默认使用主线模型，独立工作台使用第一窗。要先看材料或换模型，点旁边的箭头，选 **选择窗口和模型**。
-
-![综合分析可选择接收窗口、模型并预览本轮材料](https://raw.githubusercontent.com/CYK16688/qask-plugins/dsh-qask-v0.2.7/dsh-plugin/media/compare.png)
-
-## 分开写代码，按需合入
+![两个窗口分别实现笔记搜索和编写测试](https://raw.githubusercontent.com/CYK16688/qask-plugins/main/docs/images/parallel.png)
 
 1. **分工**　让一个窗口写搜索逻辑，另一个补测试。在各自输入框下达任务，用广播交代共同约束。新增可写窗口使用独立 Git 工作树，项目没有首个提交时，先核对要纳入的文件。
 2. **评审**　在工作树菜单点 **代码评审**，默认用两个新建的只读窗口检查差异。新文件按需勾选。评审意见可以带回原工作台，核对后再发送。
@@ -43,7 +35,19 @@ dsh plugin --profile desktop add "dsh-qask@$(npm view dsh-qask@latest version)"
 
 ![合入代码预检中选择目标分支和来源窗口，核对提交与文件](https://raw.githubusercontent.com/CYK16688/qask-plugins/dsh-qask-v0.2.7/dsh-plugin/media/worktree.png)
 
-## 同屏使用 AI 网站
+## 同题对比
+
+![把笔记搜索需求广播给两个窗口，分别对照本地索引与服务端检索方案](https://raw.githubusercontent.com/CYK16688/qask-plugins/dsh-qask-v0.2.7/dsh-plugin/media/hero.png)
+
+例如给笔记应用加搜索，先在项目菜单选 **只读多窗对话**，无需初始化 Git。勾选两个窗口，在底部广播栏发一次问题。之后可以单独追问一个窗口，或在 **历史记录 → 广播轮次** 找回当时的回答。
+
+同一轮至少有两个文字回答后，点 **综合分析** 会直接发送本轮问题、回答、相关改动和测试记录。默认使用主线模型，独立工作台使用第一窗。要先看材料或换模型，点旁边的箭头，选 **选择窗口和模型**。
+
+![综合分析可选择接收窗口、模型并预览本轮材料](https://raw.githubusercontent.com/CYK16688/qask-plugins/dsh-qask-v0.2.7/dsh-plugin/media/compare.png)
+
+## AI 网页多开
+
+![同屏打开 ChatGPT 和 Gemini，使用底部广播栏提问](https://raw.githubusercontent.com/CYK16688/qask-plugins/main/docs/images/web.png)
 
 从工作区菜单或工作台顶部打开 **网页对话**。默认并排显示 ChatGPT 和 Gemini，可选七个预设或添加自定义网站。勾选要接收消息的网站再广播。自定义网址默认只填草稿，附件需要在网页内手动发送。网页显示发送状态未确认时，先核对网站记录，避免重复发送。
 
