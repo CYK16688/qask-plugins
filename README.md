@@ -28,13 +28,15 @@
 dsh-qask 0.2.7 仅支持 DSH 0.4 系列（从 0.4.0-rc.1 起）。先启动一次 DSH Desktop，让应用创建桌面配置，然后完全退出。使用 DSH Desktop 随附的 `dsh` 命令从 npm 安装插件。
 
 ```sh
-dsh plugin --profile desktop add dsh-qask
+dsh plugin --profile desktop add dsh-qask@0.2.7
 ```
+
+刚发布时，DSH 随附的 pnpm 可能因最短发布时长限制选到旧版。请保留命令中的版本号。如果组织策略要求等待，可稍后再装。
 
 如果 macOS 上的 `dsh` 提示 `desktop` 配置只能由 Electron 管理，直接调用应用随附的 CLI。
 
 ```sh
-"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add dsh-qask
+"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add dsh-qask@0.2.7
 ```
 
 重新打开 DSH Desktop，在侧栏选择「请外援」。[DSH 使用说明](dsh-plugin/README.md)

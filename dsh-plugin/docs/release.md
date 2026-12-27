@@ -7,13 +7,15 @@
 **DSH**　先启动一次 DSH Desktop 以初始化配置，再完全退出。使用 DSH 自带的 CLI 安装，重新打开应用后，在侧栏选择「请外援」。
 
 ```sh
-dsh plugin --profile desktop add dsh-qask
+dsh plugin --profile desktop add dsh-qask@0.2.7
 ```
+
+刚发布时，DSH 随附的 pnpm 可能因最短发布时长限制选到旧版。请保留命令中的版本号。如果组织策略要求等待，可稍后再装。
 
 如果 macOS 提示 `profile "desktop" is managed exclusively by the Electron application`，终端调用的是另行安装的 CLI。改用桌面应用随附的命令：
 
 ```sh
-"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add dsh-qask
+"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add dsh-qask@0.2.7
 ```
 
 此前通过 `add github:CYK16688/dsh-qask` 安装的用户，升级时请改用上述 npm 命令，或把最后一个参数换成经过验证的本地 `.tgz` 路径。GitHub 的 `main` 现在同时存放两个插件的源码。使用其他 profile 时，将 `desktop` 换成相应名称。旧包 `dsh-multipane` 的用户可在新版安装成功后，在同一 profile 执行 `dsh plugin --profile desktop remove dsh-multipane`。
