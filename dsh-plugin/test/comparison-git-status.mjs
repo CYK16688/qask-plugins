@@ -1,11 +1,33 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, realpath, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { comparisonGitStatus, readGitStatus } from '../lib/comparison-git-status.js'
+import { comparisonGitStatus, readGitStatus, readReviewChanges } from '../lib/comparison-git-status.js'
 import { gitWorktreeRoot } from '../lib/worktree.js'
+
+test('review an unborn branch from the empty tree with staged and unstaged edits, without writing the index', async () => {
+  for (const algorithm of ['sha1','sha256']) {
+    const cwd = await realpath(await mkdtemp(join(tmpdir(),'qask-initial-')))
+    const git = (...args) => execFileSync('git',args,{cwd,stdio:['ignore','pipe','pipe']})
+    try {
+      git('init','--object-format='+algorithm,'-b','main')
+      await writeFile(join(cwd,'added.txt'),'in index\n')
+      await writeFile(join(cwd,'latest.txt'),'before\n')
+      git('add','added.txt','latest.txt')
+      await writeFile(join(cwd,'latest.txt'),'current\n')
+      await writeFile(join(cwd,'private.txt'),'not selected\n')
+      const before = await readFile(join(cwd,'.git','index'))
+      const review = await readReviewChanges(cwd)
+      assert.match(review.patch,/\+in index/)
+      assert.match(review.patch,/\+current/)
+      assert.doesNotMatch(review.patch,/not selected|before/)
+      assert.deepEqual(review.untracked,['private.txt'])
+      assert.deepEqual(await readFile(join(cwd,'.git','index')),before)
+    } finally {await rm(cwd,{recursive:true,force:true})}
+  }
+})
 
 test('worktree summaries count paths once, preserve spaces, distinguish shared directories, and leave the index untouched', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'comparison-status-'))
@@ -96,6 +118,38 @@ test('Git status preserves SHA-1 and SHA-256 OIDs and compares complete commits 
     assert.equal(sha256.commit.length, 64)
     assert.equal((await readGitStatus(sha256.cwd)).commit, sha256.commit)
   } finally { await rm(root, {recursive: true, force: true}) }
+})
+
+test('read-only Git status leaves configured clean filters idle', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'comparison-status-filter-'))
+  try {
+    const git = (...args) => execFileSync('git', args, {cwd, stdio: ['ignore', 'pipe', 'pipe']})
+    git('init', '--template=', '-b', 'main')
+    git('config', 'user.name', 'Status test')
+    git('config', 'user.email', 'status@example.test')
+    await writeFile(join(cwd, '.gitattributes'), 'tracked.txt filter=status-test\n')
+    await writeFile(join(cwd, 'tracked.txt'), 'original\n')
+    git('add', '--', '.gitattributes', 'tracked.txt')
+    git('-c', 'commit.gpgsign=false', 'commit', '-qm', 'fixture')
+    git('config', 'filter.status-test.clean', 'echo invoked > .git/status-filter-marker; cat')
+    await utimes(join(cwd, 'tracked.txt'), 5, 5)
+    assert.equal((await readGitStatus(cwd)).changed, 0)
+    await assert.rejects(readFile(join(cwd, '.git', 'status-filter-marker')), {code: 'ENOENT'})
+  } finally { await rm(cwd, {recursive: true, force: true}) }
+})
+
+test('overlap detection compares the full inventory while keeping display lists bounded', async t => {
+  const root = await mkdtemp(join(tmpdir(),'qask-overlap-'))
+  t.after(() => rm(root,{recursive:true,force:true}))
+  const routes = ['a','b'].map(sessionId => ({sessionId,cwd:join(root,sessionId)}))
+  for (const {cwd} of routes) {
+    execFileSync('git',['init','-q','-b','main',cwd])
+    await writeFile(join(cwd,'zz-common.txt'),'common')
+  }
+  for (let i=0;i<60;i++) await writeFile(join(routes[0].cwd,'aa-'+i),'other')
+  const result = await comparisonGitStatus({routes})
+  assert.equal(result.a.files.length,60)
+  assert.deepEqual(result.a.overflowOverlaps,['zz-common.txt'])
 })
 
 test('statuses stream large inventories with a bounded file list and distinguish failures from a clean checkout', async () => {

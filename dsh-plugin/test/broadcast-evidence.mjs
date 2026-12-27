@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { readBroadcastProgress, readNativeWorktreeDiff } from '../lib/broadcast-results.js'
-import { verifiedTestStatus } from '../lib/test-evidence.js'
+import { TEST_CHECKOUT_RECORD, filterSkippedChecks, verifiedTestStatus } from '../lib/test-evidence.js'
 
 const source = { kind: 'user', rpcId: 'request-1' }
 const sessionId = 'session-one'
@@ -27,8 +27,37 @@ function recorded(command, options = {}) {
   return [...begin, ...exits, ...end].map((event, seq) => ({ ...event, seq }))
 }
 
-const evidence = (events, testCommand) =>
-  readBroadcastProgress(events, source.rpcId, undefined, { sessionId, testCommand }).execution.tests
+const evidence = (events, testCommand, checkoutWitnesses) =>
+  readBroadcastProgress(events, source.rpcId, undefined, { sessionId, testCommand, checkoutWitnesses }).execution.tests
+
+test('skip and discovery modes cannot certify a test even with a preset or saved zero exit', () => {
+  for (const command of ['npm test -v', 'npm test --versions', 'make test -n', 'make test -sn', 'make test --just-print', 'make test --recon', 'cargo test --no-run', 'go test -c', 'ctest -N', 'ctest --show-only=json-v1']) {
+    assert.deepEqual(evidence(recorded(command, {toolExit: 0}), command), [], command)
+    assert.equal(verifiedTestStatus({status:'passed', command, provenance:{standalone:true, exitCode:0}}), 'reported')
+  }
+  const optional = 'npm test --if-present'
+  const [failed] = evidence(recorded(optional, {toolExit: 1}), optional)
+  assert.equal(failed.status, 'failed')
+  assert.equal(verifiedTestStatus(failed),'failed')
+  assert.equal(evidence(recorded(optional, {toolExit: 0}), optional)[0].status, 'reported')
+  assert.equal(verifiedTestStatus({...failed,status:'passed',provenance:{standalone:true,exitCode:0}}),'reported')
+  assert.equal(filterSkippedChecks({status:'failed',evidence:failed,checks:[{command:optional,exitCode:1}]}).status,'failed')
+  for (const command of ['make test', 'npm test -- -v', 'pytest -v', 'cargo test -v']) {
+    assert.equal(evidence(recorded(command, {toolExit:0}))[0].status,'passed',command)
+  }
+})
+
+test('old application receipts drop skipped checks while preserving real failures', () => {
+  const command = 'npm test -v'
+  const receipt = {command, status:'passed', evidence:{command, provenance:{exitCode:0}}, checks:[{command, exitCode:0}]}
+  const pending = filterSkippedChecks(receipt)
+  assert.equal(pending.status, 'pending')
+  assert.equal(pending.evidence, undefined)
+  assert.deepEqual(pending.checks, [])
+  const failed = filterSkippedChecks({...receipt, checks:[...receipt.checks,{command:'pytest -v',exitCode:2}]})
+  assert.equal(failed.status, 'failed')
+  assert.deepEqual(failed.checks, [{command:'pytest -v',exitCode:2}])
+})
 
 test('compound and wrapped shell statuses cannot establish a test pass', () => {
   for (const command of ['npm test || true', 'npm test; echo done', 'cd src && npm test', 'echo npm test', 'npm test $(true)', 'sh -c \'npm test; echo done\'']) {
@@ -57,6 +86,43 @@ test('configured standalone commands need explicit exit proof, and legacy green 
   assert.equal(verifiedTestStatus({ command: 'npm test || true', output: 'old output', status: 'passed' }), 'reported')
 })
 
+test('stored checkout evidence must match the native session, command, completion and exit', () => {
+  const command = 'npm test'
+  const checkout = {root: '/actual/execution', branch: 'main', head: 'a'.repeat(40),
+    repositoryIdentity: 'b'.repeat(64), contentFingerprint: 'c'.repeat(64)}
+  const witness = {sessionId, callId: 'call-one', command, cwd: checkout.root, exitCode: 0, checkout}
+  const success = recorded(command, {toolExit: 0})
+  assert.deepEqual(evidence(success, command, [witness])[0].provenance.checkout, checkout)
+  assert.deepEqual(evidence(recorded(command, {jobExit: 0}), command, [witness])[0].provenance.checkout, checkout)
+  const [failed] = evidence(recorded(command, {jobExit: 1, isError: true}), command, [{...witness, exitCode: 1}])
+  assert.equal(failed.status, 'failed')
+  assert.deepEqual(failed.provenance.checkout, checkout)
+
+  for (const mismatch of [{sessionId: 'elsewhere'}, {callId: 'other-call'}, {command: 'pnpm test'}, {cwd: '/different'}, {exitCode: 2}]) {
+    const [result] = evidence(success, command, [{...witness, ...mismatch}])
+    assert.equal(result.status, 'passed')
+    assert.equal(result.provenance.checkout, undefined)
+  }
+  const [ambiguous] = evidence(success, command, [witness, {...witness, checkout: {...checkout, branch: 'other'}}])
+  assert.equal(ambiguous.provenance.checkout, undefined)
+  const [unproven] = evidence(recorded(command), command, [witness])
+  assert.equal(unproven.status, 'reported')
+  assert.equal(unproven.provenance.checkout, undefined)
+  const [conflicting] = evidence(recorded(command, {jobExit: 1, toolExit: 0}), command, [witness])
+  assert.equal(conflicting.status, 'reported')
+  assert.equal(conflicting.provenance.checkout, undefined)
+  const [interrupted] = evidence(success.filter(event => event.type !== 'tool/result'), command, [witness])
+  assert.equal(interrupted.status, 'running')
+  assert.equal(interrupted.provenance.checkout, undefined)
+
+  // Old receipts remain verifiable from their historical in-turn witness.
+  const legacy = recorded(command)
+  legacy.splice(4, 0, {type: TEST_CHECKOUT_RECORD, data: witness})
+  const [historic] = evidence(legacy, command)
+  assert.equal(historic.status, 'passed')
+  assert.deepEqual(historic.provenance.checkout, checkout)
+})
+
 test('DSH round diff keeps scoped native files even when some hunks are unavailable', async () => {
   let cwd = '/worktree/src'
   const service = {
@@ -72,6 +138,7 @@ test('DSH round diff keeps scoped native files even when some hunks are unavaila
   assert.match(result.patch, /\+code/)
   assert.doesNotMatch(result.patch, /external|old\.ts/)
   assert.equal(result.truncated, true)
+  assert.match(result.note, /部分文件差异读取失败/)
   cwd = '/other-worktree'
   const moved = await readNativeWorktreeDiff(service, sessionId, 9, baseline)
   assert.match(moved.note, /工作目录已切换/)
@@ -97,4 +164,18 @@ test('round statistics use host file counts even after the displayed patch is cl
     { path: 'notes.md', added: 1, removed: 1 }, { path: 'big', added: 1, removed: 0 },
     { path: 'more', added: 19, removed: 7 }, { path: 'image', binary: true },
   ])
+})
+
+test('round evidence separates verified empty changes, missing reports and failed reads', async () => {
+  const {captureRoundDiff} = await import('../lib/broadcast-results.js')
+  const read = (summary, changeSeq = 0) => captureRoundDiff({workspaceChanges: {summary}}, sessionId,
+    '/repo', '/repo', {sharedTurn: false, changeSeq}, false, false)
+  const empty = await read(() => ({cwd: '/repo', files: [], total: 0}))
+  assert.deepEqual(empty.files, [])
+  assert.match(empty.note, /已确认本轮没有文件改动/)
+  assert.match((await read(() => undefined)).note, /记录已不可用/)
+  assert.match((await read(() => {throw new Error('read error')})).note, /读取失败/)
+  const missing = await captureRoundDiff({}, sessionId, '/repo', '/repo', {sharedTurn:false}, false, false)
+  assert.match(missing.note, /未提供本轮差异记录/)
+  assert.equal(missing.files, undefined)
 })

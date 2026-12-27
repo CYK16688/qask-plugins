@@ -1,3 +1,4 @@
+import {savedRun, savedRoute} from './fixtures/persisted-comparison.mjs'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
@@ -7,9 +8,10 @@ import { dirname, join } from 'node:path'
 import { after, test } from 'node:test'
 import { promisify } from 'node:util'
 import { apply, inject } from '../lib/index.js'
-import { ComparisonStore } from '../lib/comparison-store.js'
+import { emptyComparisons } from '../lib/comparison-store.js'
 import { storePath } from '../lib/store.js'
 import { dshWorkbenchData } from '../lib/workbench-data.js'
+import { assertWorkbenchHostContract } from '../../workbench-core/test/fixtures/workbench-host-contract.mjs'
 
 const exec = promisify(execFile)
 const hubSessionId = 'hub-1'
@@ -18,7 +20,7 @@ const data = dshWorkbenchData(testDshHome)
 process.env.DSH_HOME = testDshHome
 after(() => rm(testDshHome, { recursive: true, force: true }))
 
-async function fixture(t, nativeFileCandidates = false, replaceablePrompt = true) {
+async function fixture(t, {freezeController = false} = {}) {
   const root = await mkdtemp(join(tmpdir(), 'dsh-multipane-test-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const workspace = await realpath(root)
@@ -26,10 +28,26 @@ async function fixture(t, nativeFileCandidates = false, replaceablePrompt = true
   const created = []
   const services = new Map()
   const listeners = new Map()
-  let route
+  const routes = new Map()
+  const disposers = []
+  let domainValue = {revision: randomUUID(), raw: JSON.stringify(emptyComparisons()), records: {}}
+  const store = {
+    async read() { return JSON.parse(domainValue.raw) },
+    async update(change) {
+      const state = await this.read()
+      change(state)
+      domainValue = {...domainValue, revision: randomUUID(), raw: JSON.stringify(state)}
+    },
+  }
+  const owner = {principal: {kind: 'owner'}, signal: new AbortController().signal}
+  let peer = owner
   const ctx = {
-    webServer: { register(r) { route = r; return () => {} } },
-    connection: { requestRejection() {} },
+    modelController: {async catalog() { return {groups: []} }},
+    webServer: { register(r) { routes.set(r.path, r); return () => routes.delete(r.path) } },
+    storageDomain: {async open() { return {global: {
+      get: () => domainValue,
+      async set(value) { domainValue = structuredClone(value) },
+    }, async close() {}} }},
     sessions: {
       get(id) { return id === hubSessionId ? { header: { cwd: workspace } } : undefined },
       async flush() {},
@@ -39,31 +57,25 @@ async function fixture(t, nativeFileCandidates = false, replaceablePrompt = true
       async prompt() { return { accepted: true } },
     },
     agents: {
-      async create(options) {
+      async createFromData(data, options) {
         created.push(options)
         assert.fail('this fixture must not launch a session')
       },
     },
-    effect(callback) { callback() },
+    effect(callback) { const dispose = callback(); if (typeof dispose === 'function') disposers.push(dispose) },
     on(name, callback) { listeners.set(name, callback) },
     get(name) { return services.get(name) },
   }
-  if (!replaceablePrompt) Object.freeze(ctx.sessionController)
-  if (nativeFileCandidates) {
-    services.set('sessionFileReferences', {
-      list(agent, _query, signal) {
-        return listeners.get('working-directory/access')({agent, path: null, signal}, () =>
-          realpath(services.get('workingDirectory').get(agent.session)))
-      },
-    })
-    ctx.inject = (names, callback) => { if (names.includes('sessionFileReferences')) callback(ctx) }
-  }
-  apply(ctx)
-  assert.equal(route.path, '/multipane/api')
-  assert.equal(route.kind, 'prefix')
+  if (freezeController) Object.freeze(ctx.sessionController)
+  await apply(ctx)
+  t.after(async () => { for (const dispose of disposers.reverse()) await dispose() })
+  assert.deepEqual([...routes.keys()], ['/qask/api', '/multipane/api'])
 
   async function call(method, payload = {}, options = 'POST') {
     const opts = typeof options === 'string' ? { verb: options } : (options ?? {})
+    const route = routes.get(opts.prefix ?? '/qask/api')
+    assert.equal(route.kind, 'prefix')
+    assert.equal(route.auth, 'required')
     const req = [Buffer.from(JSON.stringify(payload))]
     req.headers = opts.contentType ? { 'content-type': opts.contentType } : undefined
     req.method = opts.verb ?? 'POST'
@@ -72,7 +84,7 @@ async function fixture(t, nativeFileCandidates = false, replaceablePrompt = true
       writeHead(status) { this.status = status },
       end(body) { this.json = JSON.parse(body) },
     }
-    await route.handler(req, res)
+    await route.handler(req, res, 'peer' in opts ? opts.peer : peer)
     return res
   }
   async function ok(method, payload) {
@@ -81,7 +93,9 @@ async function fixture(t, nativeFileCandidates = false, replaceablePrompt = true
     assert.equal(json.ok, true)
     return json.value
   }
-  return { workspace, statePath, created, services, listeners, ctx, call, ok }
+  return { workspace, statePath, created, services, listeners, ctx, call, ok, store,
+    setOwner(active) { peer = active ? owner : {...owner, principal: {kind: 'guest'}} },
+  }
 }
 
 async function initGit(workspace) {
@@ -89,6 +103,64 @@ async function initGit(workspace) {
   await exec('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.test',
     'commit', '--quiet', '--allow-empty', '-m', 'initial'], { cwd: workspace })
 }
+
+test('DSH maps the old explicit default to autonomous launch and preserves manual opt-out', async t => {
+  const {ok, store} = await fixture(t)
+  assert.equal((await store.read()).settings.automatic, 'explicit')
+  const defaults = await ok('comparison.settings.get', {})
+  assert.equal(defaults.automatic, 'proactive')
+  for (const automatic of ['manual', 'explicit', 'proactive']) {
+    const saved = await ok('comparison.settings.save', {settings:{...defaults, automatic}})
+    const expected = automatic === 'manual' ? 'manual' : 'proactive'
+    assert.equal(saved.automatic, expected)
+    assert.equal((await store.read()).settings.automatic, expected)
+    assert.equal((await ok('comparison.settings.get', {})).automatic, expected)
+  }
+})
+
+test('incompatible core services stop activation before opening storage', async () => {
+  let touched = false
+  await assert.rejects(apply({webServer: {register() {}}, effect() {}, on() {},
+    storageDomain: {open() { touched = true }}}), /sessionController.resolveAgent/)
+  assert.equal(touched, false)
+})
+
+test('host diagnostics only recognize the running DSH installation and stay usable after an upgrade', async t => {
+  const {services, ok, workspace, ctx} = await fixture(t)
+  const inspect = () => ok('native.session.capabilities', {})
+  assert.equal((await inspect()).version, undefined)
+  const installAnchor = join(workspace, 'package.json')
+  services.set('profileContext', {installAnchor})
+  await writeFile(installAnchor, JSON.stringify({name:'other', version:'0.3.0-rc.5'}))
+  assert.equal((await inspect()).version, undefined)
+  await writeFile(installAnchor, JSON.stringify({name:'@deepseek-ai/dsh', version:'0.4.0'}))
+  const info = await inspect()
+  assert.equal(info.version, '0.4.0')
+  assert.equal(info.workbench, false, 'missing agent services are detected independently of the version')
+  assert.deepEqual(await ok('comparison.workbenches', {}), [])
+  assert.equal(typeof info.deletion, 'boolean')
+  ctx.sessionController.agents = {composeAgent() {}, serializeImageAdmission() {}}
+  services.set('llm', {isModelInCatalog() {}, resolveCallConfig() {}})
+  services.set('sessionQuery', {observeSession() {}})
+  services.set('workingDirectory', {get() {}})
+  assert.equal((await inspect()).workbench, false, 'seeded sessions require sessionData')
+  services.set('sessionData', {create() {}})
+  assert.equal((await inspect()).workbench, true, '0.4.0 with the required interfaces needs no allowlist')
+  services.delete('workingDirectory')
+  assert.equal((await inspect()).workbench, false, 'a detached interface is rechecked')
+  await writeFile(installAnchor, '{')
+  assert.equal((await inspect()).version, undefined)
+})
+
+test('standalone web login can only be launched by the owner via POST', async t => {
+  const {call, setOwner, ok} = await fixture(t)
+  assert.equal((await call('native.web.open', {}, 'GET')).status, 405)
+  setOwner(false)
+  assert.equal((await call('native.web.open')).status, 403)
+  setOwner(true)
+  assert.equal(typeof (await ok('native.session.capabilities', {})).deletion, 'boolean')
+  assert.equal(typeof (await ok('native.web.capabilities', {})).window, 'boolean')
+})
 
 test('DSH business errors keep actionable HTTP responses without exposing host diagnostics', async t => {
   const f = await fixture(t)
@@ -107,8 +179,8 @@ test('DSH business errors keep actionable HTTP responses without exposing host d
     [remote('session/not-found'), 404, 'not-found', '找不到此 DSH 会话。'],
     [remote('session/model-unavailable'), 400, 'model-unavailable', '请选择可用的模型。'],
     [remote('session/writer-held'), 409, 'session-busy', '此会话正在使用中，请稍后重试。'],
-    [remote('gateway/internal'), 500, 'internal', '服务器内部错误，请重试。'],
-    [Object.assign(new Error(secret), {code: 'session/model-unavailable'}), 500, 'internal', '服务器内部错误，请重试。'],
+    [remote('gateway/internal'), 500, 'internal', '请外援在本机处理请求时出错。请重试，若仍失败，请重新打开工作台。'],
+    [Object.assign(new Error(secret), {code: 'session/model-unavailable'}), 500, 'internal', '请外援在本机处理请求时出错。请重试，若仍失败，请重新打开工作台。'],
   ]
   for (const [failure, status, code, message] of cases) {
     f.services.set('sessionQuery', { observeSession() { throw failure } })
@@ -123,12 +195,12 @@ test('DSH business errors keep actionable HTTP responses without exposing host d
   assert.equal(warn.mock.callCount(), 2, 'only unexpected failures reach internal logging')
 })
 
-test('native prompt shape drift preserves its own route and blocks unverified worktree deletion', async t => {
-  const f = await fixture(t, false, false)
+test('an immutable DSH controller stays usable and unobservable agents block worktree deletion', async t => {
+  const f = await fixture(t, {freezeController: true})
   await initGit(f.workspace)
   const checkout = join(f.workspace, 'retained-checkout')
   await exec('git', ['worktree', 'add', '-qb', 'retain-checkout', checkout], { cwd: f.workspace })
-  f.ctx.agents.list = () => []
+  assert.equal(f.listeners.has('agent/pre-step'), true)
   const id = 'git-worktree:' + createHash('sha256').update(checkout).digest('hex')
   const { items: [item] } = await f.ok('comparison.cleanup.project.delete.preview', { cwd: f.workspace, id })
   assert.equal(item.canRemove, false)
@@ -138,7 +210,7 @@ test('native prompt shape drift preserves its own route and blocks unverified wo
 })
 
 test('native DSH access rebuilds a deleted worktree only when the ordinary conversation continues', async (t) => {
-  const f = await fixture(t, true)
+  const f = await fixture(t)
   await initGit(f.workspace)
   const checkout = join(f.workspace, 'other-checkout')
   const branch = 'dsh-ordinary-continuation'
@@ -181,20 +253,57 @@ test('native DSH access rebuilds a deleted worktree only when the ordinary conve
     await assert.rejects(realpath(checkout), {code: 'ENOENT'})
   }
   await deleteAgain()
-  assert.equal(await f.services.get('sessionFileReferences').list(agent, '', signal), checkout, 'explicit native @ lookup rebuilds')
+  const preStep = f.listeners.get('agent/pre-step')
+  assert.equal(await preStep({agent, step: 1, signal}, () => realpath(checkout)), checkout,
+    'a prompt admitted after cleanup must first restore its own checkout')
   await deleteAgain()
   assert.deepEqual(await f.ok('native.worktree.prepare', {sessionId: agent.id}), {restored: true})
   assert.equal(await realpath(checkout), checkout)
   assert.equal((await exec('git', ['branch', '--show-current'], {cwd: checkout})).stdout.trim(), branch)
 })
 
-test('native DSH workbench launch and resume require a Git starting point', async (t) => {
+test('native collaboration reads empty active groups before history and verifies the exact review checkout', async t => {
+  const f = await fixture(t)
+  const runId = randomUUID()
+  const sessionId = 'session-comparison-' + randomUUID() + '-1'
+  const payload = {runId, sessionId}
+  const cwd = join(f.workspace, 'dedicated')
+  f.ctx.agents.get = id => id === sessionId ? {session: {header: {id, cwd: f.workspace}}} : undefined
+  f.services.set('workingDirectory', {get: () => cwd})
+  const registry = {archivedSessionIds: []}
+  f.services.set('workspaceRegistry', registry)
+  await f.store.update(db => db.runs.push(savedRun(runId, {
+    entry: 'standalone', nativeWorkbench: true, sourceCwd: f.workspace,
+    routes: [savedRoute('one', {sessionId, cwd})],
+  })))
+  assert.equal((await f.ok('native.collaboration.groups', payload))[0].members[0].sessionId, sessionId)
+  assert.deepEqual(await f.ok('native.collaboration.groups', {...payload, sessionId:'other'}), [])
+  const context = await f.ok('native.review.context', payload)
+  assert.equal(context.cwd, cwd)
+  assert.equal(context.origin, runId)
+  await f.store.update(db => { db.runs.find(run => run.id === runId).entry = 'task' })
+  assert.equal((await f.ok('native.review.context', payload)).origin, runId)
+  assert.equal((await f.call('native.review.context', {...payload, runId:'missing'})).json.error.code, 'bad-state')
+  await f.store.update(db => {
+    db.runs.find(run => run.id === runId).routes[0].releasedWorktree = {
+      path: cwd, commit: 'a'.repeat(40), repositoryIdentity: 'project',
+    }
+  })
+  assert.deepEqual((await f.ok('native.collaboration.groups', {sessionId}))[0].removed, [sessionId])
+  assert.equal((await f.call('native.review.context', payload)).json.error.code, 'bad-state')
+  registry.archivedSessionIds.push(sessionId)
+  assert.deepEqual(await f.ok('native.collaboration.groups', payload), [])
+  assert.equal((await f.call('native.review.context', payload)).status, 409)
+  f.setOwner(false)
+  assert.equal((await f.call('native.collaboration.groups', payload)).status, 403)
+})
+
+test('DSH requires Git for writable launches and fails closed on a host without read-only support', async (t) => {
   const f = await fixture(t)
   const safe = await mkdtemp(join(homedir(), '.qask-git-setup-test-'))
   t.after(() => rm(safe, {recursive: true, force: true}))
   const settings = await f.ok('comparison.settings.get', {})
   await f.ok('comparison.settings.save', {settings: {...settings, worktree: {...settings.worktree, location: 'adjacent'}}})
-  t.after(() => f.ok('comparison.settings.save', {settings}))
   const input = {clientRequestId: randomUUID(), nativeWorkbench: true, layout: 'dual', cwd: safe}
   const unsafe = await f.call('comparison.standalone.open', {...input, cwd: f.workspace})
   assert.equal(unsafe.status, 400)
@@ -203,12 +312,14 @@ test('native DSH workbench launch and resume require a Git starting point', asyn
   assert.equal(invalidDirectory.json.error.code, 'worktree-location')
   const missing = await f.call('comparison.standalone.open', input)
   assert.equal(missing.json.error.code, 'git-setup-required')
-  const skipped = await f.call('comparison.standalone.open', {...input, requireGitChoice: true, chatOnly: true})
-  assert.equal(skipped.json.error.code, 'git-setup-required')
   const skippedTask = await f.call('comparison.start', {...input, sourceSessionId: hubSessionId, question: '', chatOnly: true})
   assert.equal(skippedTask.json.error.code, 'git-setup-required')
   const skippedResume = await f.call('comparison.git.launch', {runId: randomUUID(), chatOnly: true})
   assert.equal(skippedResume.json.error.code, 'git-setup-required')
+  assert.equal(f.created.length, 0)
+  const chat = await f.call('comparison.standalone.open', {...input, requireGitChoice: true, chatOnly: true})
+  assert.equal(chat.json.error.code, 'unavailable')
+  assert.match(chat.json.error.message, /只读/)
   assert.equal(f.created.length, 0)
   await assert.rejects(readFile(join(safe, '.git', 'HEAD')), {code: 'ENOENT'})
 })
@@ -252,22 +363,22 @@ test('the workbench list ignores old pane groups and leaves their saved state un
 
 test('authenticated host routes archive, filter, and restore a workbench', async (t) => {
   const f = await fixture(t)
-  const store = new ComparisonStore()
+  const {store} = f
   const runId = randomUUID()
   t.after(() => store.update(db => { db.runs = db.runs.filter(run => run.id !== runId) }))
   const createdAt = new Date().toISOString()
   await store.update(db => {
     db.runs.push({
-      id: runId, taskId: hubSessionId, sourceSessionId: hubSessionId, sourceCwd: f.workspace,
+      ...savedRun(runId), taskId: hubSessionId, sourceSessionId: hubSessionId, sourceCwd: f.workspace,
       entry: 'task', phase: 'ready', trigger: 'manual', conversationStarted: true, createdAt, updatedAt: createdAt,
       question: 'Saved workbench', routes: [],
     })
   })
   const filters = {cwd: f.workspace}
   assert.deepEqual((await f.ok('comparison.workbenches', filters)).map(group => group.id), [runId])
-  f.ctx.connection.requestRejection = () => 403
+  f.setOwner(false)
   assert.equal((await f.call('comparison.workbench.archive', {runId})).status, 403)
-  f.ctx.connection.requestRejection = () => undefined
+  f.setOwner(true)
   const archived = await f.ok('comparison.workbench.archive', {runId})
   assert.equal(archived.id, runId)
   assert.ok(archived.archivedAt)
@@ -284,6 +395,7 @@ test('authenticated host routes archive, filter, and restore a workbench', async
 
 test('DSH does not expose worktree recycling or restoration routes', async (t) => {
   const f = await fixture(t)
+  await assertWorkbenchHostContract((prefix, method, payload) => f.call(method, payload, {prefix}), {recycle: false})
   for (const method of ['comparison.cleanup.apply', 'comparison.cleanup.detached', 'comparison.cleanup.project.apply',
     'comparison.cleanup.restore', 'comparison.cleanup.project.restore', 'native.session.worktree-recovery.preview',
     'native.session.worktree-recovery.restore']) {
@@ -294,15 +406,29 @@ test('DSH does not expose worktree recycling or restoration routes', async (t) =
   assert.deepEqual(direct.json, {ok: true, value: {items: []}})
 })
 
+test('Desktop 0.3 passes an admitted owner to both workbench routes', async t => {
+  const f = await fixture(t)
+  const owner = { principal: {kind: 'owner'}, signal: new AbortController().signal }
+  for (const prefix of ['/qask/api', '/multipane/api']) {
+    const call = peer => f.call('comparison.workbenches', {cwd: f.workspace}, {prefix, peer})
+    for (const peer of [undefined, null, {}, {...owner, principal: {kind: 'guest'}}, {...owner, signal: AbortSignal.abort()}]) {
+      assert.equal((await call(peer)).status, 403)
+    }
+    const response = await call(owner)
+    assert.equal(response.status, 200)
+    assert.deepEqual(response.json.value, [])
+  }
+})
+
 test('authenticated comparison routes declare their host services and require POST', async (t) => {
   const f = await fixture(t)
-  for (const service of ['agents', 'sessionController', 'workingDirectory', 'sessionPersistence']) {
+  for (const service of ['agents', 'sessionData', 'modelController', 'sessionController', 'workingDirectory', 'sessionPersistence']) {
     assert.ok(inject.includes(service), service + ' must be declared to Cordis')
   }
   const payload = {cwd: f.workspace}
-  f.ctx.connection.requestRejection = () => 403
+  f.setOwner(false)
   assert.equal((await f.call('comparison.workbenches', payload)).status, 403)
-  f.ctx.connection.requestRejection = () => undefined
+  f.setOwner(true)
   assert.equal((await f.call('comparison.workbenches', payload, 'GET')).status, 405)
   assert.deepEqual(await f.ok('comparison.workbenches', payload), [])
 })
@@ -313,7 +439,7 @@ test('retired pane and comparison endpoints are not registered in the DSH host',
     'session.delete.preview', 'session.delete', 'turn', 'broadcast.results', 'layout.set', 'models.set', 'worktree.list',
     'comparison.workbench.window.add', 'comparison.task.adoption.cleanup.preview',
     'comparison.task.adoption.cleanup.confirm', 'comparison.implement']) {
-    const { status, json } = await call(method)
+    const { status, json } = await call(method, {}, {prefix: '/multipane/api'})
     assert.equal(status, 404, method)
     assert.equal(json.error.code, 'not-found', method)
   }
@@ -334,7 +460,7 @@ test('comparison.prepare returns the native model catalog for a manual compariso
       }
     },
   })
-  f.ctx.sessionController.modelCatalog = async () => ({
+  f.ctx.modelController.catalog = async () => ({
     groups: [
       { id: 'provider-a', models: [{ id: 'shared-id', name: 'Provider A model' }] },
       { id: 'provider-b', models: [{ id: 'shared-id', name: 'Provider B model' }, { id: 'another-id' }] },
@@ -363,7 +489,7 @@ test('the authenticated native sidebar can delete ordinary and grouped sessions 
   t.after(() => rm(f.statePath, {force: true}))
   await mkdir(dirname(f.statePath), {recursive: true})
   await writeFile(f.statePath, legacyRecord)
-  const store = new ComparisonStore()
+  const {store} = f
   const root = join(f.workspace, 'native-session-store')
   const files = new Map()
   const projectSessions = [ordinary, grouped]
@@ -390,11 +516,11 @@ test('the authenticated native sidebar can delete ordinary and grouped sessions 
   const groupId = 'native-sidebar-delete-group'
   const now = new Date().toISOString()
   await store.update(db => {
-    db.runs.push({id: groupId, entry: 'standalone', phase: 'ready', nativeWorkbench: true,
+    db.runs.push({...savedRun(groupId), taskId: `standalone-${groupId}`, entry: 'standalone', phase: 'ready', nativeWorkbench: true,
       workbenchName: '项目里的组合', createdAt: now, updatedAt: now, sourceCwd: f.workspace,
       sourceSessionId: `standalone-${groupId}`, routes: [
-        {id: 'removed', sessionId: grouped, title: '窗口 1', cwd: f.workspace, dispatches: []},
-        {id: 'kept', sessionId: 'another-window', title: '窗口 2', cwd: f.workspace, dispatches: []},
+        {...savedRoute('removed'), sessionId: grouped, title: '窗口 1', cwd: f.workspace, dispatches: []},
+        {...savedRoute('kept'), sessionId: 'another-window', title: '窗口 2', cwd: f.workspace, dispatches: []},
       ]})
   })
   t.after(() => store.update(db => { db.runs = db.runs.filter(run => run.id !== groupId) }))
@@ -432,9 +558,9 @@ test('the authenticated native sidebar can delete ordinary and grouped sessions 
 
   const sidebarRequest = (method, payload) => f.call(`native.session.delete${method}`, payload,
     {contentType: 'application/json'})
-  f.ctx.connection.requestRejection = () => 403
+  f.setOwner(false)
   assert.equal((await sidebarRequest('.preview', {sessionId: ordinary})).status, 403)
-  f.ctx.connection.requestRejection = () => undefined
+  f.setOwner(true)
   const first = await sidebarRequest('.preview', {sessionId: ordinary})
   assert.equal(first.status, 200, JSON.stringify(first.json))
   assert.equal(first.json.value.title, ordinary)
@@ -445,9 +571,9 @@ test('the authenticated native sidebar can delete ordinary and grouped sessions 
   await writeFile(ordinaryPath, 'chat edited after preview')
   assert.equal((await sidebarRequest('', {sessionId: ordinary, token: first.json.value.token})).json.error.code, 'stale')
   const {json: {value: {token: ordinaryToken}}} = await sidebarRequest('.preview', {sessionId: ordinary})
-  f.ctx.connection.requestRejection = () => 403
+  f.setOwner(false)
   assert.equal((await sidebarRequest('', {sessionId: ordinary, token: ordinaryToken})).status, 403)
-  f.ctx.connection.requestRejection = () => undefined
+  f.setOwner(true)
   running.add(ordinary)
   assert.equal((await sidebarRequest('', {sessionId: ordinary, token: ordinaryToken})).json.error.code, 'busy')
   assert.equal(await readFile(ordinaryPath, 'utf8'), 'chat edited after preview')
@@ -472,6 +598,18 @@ test('the authenticated native sidebar can delete ordinary and grouped sessions 
   }
 })
 
+test('only confirmed removals are replayed for local workbench cleanup', async t => {
+  const f = await fixture(t)
+  const id = randomUUID()
+  await f.store.update(db => db.runs.push(savedRun(id, {entry:'standalone', nativeWorkbench:true,
+    sourceCwd:f.workspace, routes:[savedRoute('one', {sessionId:'existing-session', cwd:f.workspace})]})))
+  assert.equal((await f.call('comparison.workbench.dissolve', {runId:id})).json.error.code, 'bad-state')
+  assert.deepEqual(await f.ok('comparison.workbench.retired', {}), [])
+  await f.store.update(db => { db.runs.find(run => run.id === id).routes = [] })
+  assert.deepEqual(await f.ok('comparison.workbench.dissolve', {runId:id}), {dissolved:true})
+  assert.deepEqual(await f.ok('comparison.workbench.retired', {}), [id])
+})
+
 test('the JSON API rejects a declared non-JSON content type', async (t) => {
   const f = await fixture(t)
   const payload = {cwd: f.workspace}
@@ -479,4 +617,5 @@ test('the JSON API rejects a declared non-JSON content type', async (t) => {
   assert.equal((await f.call('comparison.workbenches', payload, {contentType: 'text/plain'})).status, 415)
   assert.equal((await f.call('comparison.workbenches', payload, {contentType: 'application/json; charset=utf-8'})).status, 200)
   assert.deepEqual(await f.ok('comparison.workbenches', payload), [])
+  assert.equal((await f.call('comparison.workbench.recovered', {}, {prefix: '/multipane/api'})).status, 200)
 })

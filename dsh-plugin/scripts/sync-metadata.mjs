@@ -15,8 +15,8 @@ const readJson = async (directory, file) => JSON.parse(await read(directory, fil
 const json = (value) => JSON.stringify(value, null, 2) + '\n'
 const readmeIntro = /^(# [^\r\n]+\r?\n\r?\n)([^\r\n]+)(\r?\n\r?\n)/
 
-async function update(file, expected) {
-  if (check) throw new Error(`${file} does not match package.json. Run npm run sync:metadata.`)
+async function update(file, expected, source = 'package.json') {
+  if (check) throw new Error(`${file} does not match ${source}. Run npm run sync:metadata.`)
   await writeFile(resolve(root, file), expected)
 }
 
@@ -33,6 +33,14 @@ if (!readmeIntro.test(readme)) throw new Error('Expected README.md to start with
 const zh = await readJson(root, 'locale/zh.json')
 const en = await readJson(root, 'locale/en.json')
 const lock = await readJson(root, 'package-lock.json')
+const brandPath = '../workbench-core/src/brand.ts'
+// The metadata check also runs from a freshly unpacked tarball without dependencies.
+const icon = /^export const BRAND_ICON_SVG = `([^`\\]+)`$/m.exec(await read(root, brandPath))?.[1]
+if (!icon || icon.includes('${')) throw new Error('Expected a plain BRAND_ICON_SVG template literal in workbench-core/src/brand.ts')
+const currentIcon = await read(root, 'icon.svg').catch(error => {
+  if (error.code !== 'ENOENT') throw error
+})
+if (currentIcon !== icon) await update('icon.svg', icon, brandPath)
 if (zh.meta.description !== description) {
   zh.meta.description = description
   await update('locale/zh.json', json(zh))
@@ -56,7 +64,8 @@ if (mode === '--check-distribution') {
       manifest.engines?.node !== engines.node || manifest.engines?.dsh !== engines.dsh ||
       manifest.dsh?.manifestVersion !== dsh.manifestVersion ||
       readmeIntro.exec(publicReadme)?.[2] !== description ||
-      publicZh.meta.description !== description || publicEn.meta.description !== en.meta.description) {
+      publicZh.meta.description !== description || publicEn.meta.description !== en.meta.description ||
+      await read(distribution, 'icon.svg') !== icon) {
     throw new Error('Distribution metadata does not match the bundled dsh-plugin source')
   }
 }

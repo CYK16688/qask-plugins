@@ -27,18 +27,46 @@ test('Pi keeps settings and histories in its explicit dataDir even when DSH_HOME
   await mkdir(agentDir)
   host = await startWorkbench({ dataDir, agentDir })
   const token = (await (await fetch(host.url)).text()).match(/name="qask-token" content="([^"]+)"/)[1]
-  async function core(method, body = {}) {
-    const reply = await (await fetch(new URL('multipane/api/comparison.' + method, host.url), {
+  function request(path, body = {}) {
+    return fetch(new URL(path, host.url), {
       method: 'POST', headers: { 'content-type': 'application/json', 'x-qask-token': token }, body: JSON.stringify(body),
-    })).json()
+    })
+  }
+  async function core(path, body = {}) {
+    const reply = await (await request(path, body)).json()
     assert.equal(reply.ok, true, JSON.stringify(reply))
     return reply.value
   }
-  const settings = await core('settings.get')
+  const settings = await core('qask/api/settings.get')
   assert.equal(settings.automatic, 'explicit')
-  await core('settings.save', { settings: { ...settings, automatic: 'manual', taskWindowCount: 4 } })
+  for (const path of ['qask/api/settings.get', 'qask/api/comparison.settings.get', 'multipane/api/comparison.settings.get']) {
+    const unauthorized = await fetch(new URL(path, host.url), {method: 'POST'})
+    assert.equal(unauthorized.status, 403)
+  }
+  await core('qask/api/settings.save', { settings: { ...settings, taskWindowCount: 3 } })
+  await core('qask/api/settings.save', { settings: { ...settings, automatic: 'manual', taskWindowCount: 4 } })
+  assert.equal((await core('qask/api/comparison.settings.get')).taskWindowCount, 4)
+  assert.equal((await core('multipane/api/comparison.settings.get')).taskWindowCount, 4)
+  const preview = await core('qask/api/state.backups')
+  const [original] = preview.backups
+  assert.ok(original)
+  await core('qask/api/settings.save', { settings: { ...settings, taskWindowCount: 5 } })
+  const selection = {backupId: original.id, expectedRevision: preview.revision, digest: original.digest}
+  const outdated = await request('qask/api/state.restore', selection)
+  assert.equal(outdated.status, 409)
+  assert.equal((await outdated.json()).error.code, 'stale-preview')
+  assert.equal((await core('qask/api/settings.get')).taskWindowCount, 5)
+  const confirmed = await core('qask/api/state.backups')
+  const restored = await core('qask/api/state.restore', {...selection, expectedRevision: confirmed.revision})
+  assert.equal((await core('qask/api/settings.get')).taskWindowCount, 3)
+  const undo = await core('qask/api/state.backups')
+  const checkpoint = undo.backups.find(item => item.id === restored.previousBackupId)
+  assert.equal(checkpoint.beforeRestore, true)
+  await core('qask/api/state.restore', {backupId: checkpoint.id, expectedRevision: undo.revision, digest: checkpoint.digest})
+  const health = await core('qask/api/state.health')
+  assert.deepEqual(await core('qask/api/state.forgetOrphans', {token: health.token}), {projectWorktrees: 0, releasedCheckouts: 0})
   await host.close(); host = undefined
-  const stored = JSON.parse(await readFile(join(dataDir, 'plugin-data', 'dsh-multipane', 'comparisons', 'state.json'), 'utf8'))
-  assert.equal(stored.settings.taskWindowCount, 4)
+  const stored = JSON.parse(await readFile(join(dataDir, 'plugin-data', 'qask', 'workbench', 'state.json'), 'utf8'))
+  assert.equal(stored.settings.taskWindowCount, 5)
   assert.equal(await readFile(protectedFile, 'utf8'), sentinel)
 })

@@ -1,3 +1,4 @@
+import { isEnoent } from './path-utils.js'
 import { createHash } from 'node:crypto'
 import { constants, type Stats } from 'node:fs'
 import { lstat, open, readdir, realpath } from 'node:fs/promises'
@@ -54,13 +55,9 @@ function text(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-function absent(error: unknown): boolean {
-  return (error as NodeJS.ErrnoException)?.code === 'ENOENT'
-}
-
 async function statIfPresent(path: string): Promise<Stats | undefined> {
   try { return await lstat(path) }
-  catch (error) { if (!absent(error)) throw error }
+  catch (error) { if (!isEnoent(error)) throw error }
 }
 
 function validatePath(path: string): void {
@@ -212,15 +209,19 @@ async function indexFingerprint(path: string): Promise<string> {
 async function targetState(base: ComparisonSnapshot, result: ComparisonSnapshot,
   targetCwd: string, changes: FileChange[], expectedSide: 'before' | 'after' = 'before'): Promise<TargetState> {
   const root = await targetRoot(targetCwd)
-  const [head, branch, format, indexPath, indexEntries, repositoryIdentity, checkout] = await Promise.all([
-    gitLine(root, ['rev-parse', '--verify', 'HEAD^{commit}']),
-    gitLine(root, ['rev-parse', '--symbolic-full-name', 'HEAD']),
-    gitLine(root, ['rev-parse', '--show-object-format']),
-    gitLine(root, ['rev-parse', '--path-format=absolute', '--git-path', 'index']),
+  const [revInfo, indexEntries, repositoryIdentity, checkout] = await Promise.all([
+    gitLine(root, ['rev-parse', '--show-object-format', '--path-format=absolute', '--git-path', 'index',
+      'HEAD^{commit}', '--symbolic-full-name', 'HEAD']),
     runGit(root, ['ls-files', '-v', '--stage', '-z']),
     readComparisonRepositoryIdentity(root),
     readCheckoutPolicy(root, changes.map(change => change.path)),
   ])
+  // Branch names, object formats, and commit OIDs cannot contain LF; indexPath can.
+  const revLines = revInfo.split('\n')
+  const branch = revLines.pop() ?? ''
+  const head = revLines.pop() ?? ''
+  const format = revLines.shift() ?? ''
+  const indexPath = revLines.join('\n')
   const expectedRepository = base.repositoryIdentity ?? (root === base.repoRoot ? repositoryIdentity
     : await readComparisonRepositoryIdentity(base.repoRoot).catch(() => undefined))
   if (repositoryIdentity !== expectedRepository) throw new Error('应用目标与共同起点不属于同一 Git 仓库')
@@ -237,10 +238,13 @@ async function targetState(base: ComparisonSnapshot, result: ComparisonSnapshot,
   const index = await indexFingerprint(indexPath)
   const gitFingerprint = createHash('sha256').update(JSON.stringify([root, repositoryIdentity, head, branch, format, indexPath, index])).digest('hex')
   const expected = expectedPaths(changes, expectedSide)
-  const files = []
-  for (const change of changes) {
-    files.push(await verifyFile(root, change.path, expected.files, expected.directories, format,
-      (expectedSide === 'after' || base.commit === base.baseCommit) && checkout.normalizes(change.path)))
+  const files: unknown[] = new Array(changes.length)
+  for (let offset = 0; offset < changes.length; offset += 16) {
+    const batch = changes.slice(offset, offset + 16)
+    const results = await Promise.all(batch.map(change =>
+      verifyFile(root, change.path, expected.files, expected.directories, format,
+        (expectedSide === 'after' || base.commit === base.baseCommit) && checkout.normalizes(change.path))))
+    for (let i = 0; i < results.length; i++) files[offset + i] = results[i]
   }
   const fingerprint = createHash('sha256').update(JSON.stringify([base.id, result.id, gitFingerprint, checkout.fingerprint, files])).digest('hex')
   return { root, fingerprint, gitFingerprint }

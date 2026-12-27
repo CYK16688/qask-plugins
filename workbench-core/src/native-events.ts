@@ -47,9 +47,10 @@ function foldInbox(events: readonly ComparisonNativeEvent[]): Inbox {
 }
 
 /** Replays the two normalized queues. Malformed history cannot authorize continuation. */
-export function hasPendingNativeInput(events: readonly ComparisonNativeEvent[]): boolean {
+export function hasPendingNativeInput(events: readonly ComparisonNativeEvent[],
+  passiveStep?: (message: PendingMessage) => boolean): boolean {
   const inbox = foldInbox(events)
-  return inbox['next-turn'].length > 0 || inbox['next-step'].length > 0
+  return inbox['next-turn'].length > 0 || inbox['next-step'].some(message => !passiveStep?.(message))
 }
 
 /** A comparison may inherit only a balanced prefix with no pending input. */

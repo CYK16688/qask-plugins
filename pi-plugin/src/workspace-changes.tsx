@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useRef, useState } from 'react'
 import { READ_TIMEOUT_MS, readSignal, value } from './api.js'
+import { dialogHeading } from '../../workbench-ui/src/dialog-heading.js'
 import type { PiSessionChanges } from './session-changes.js'
 
 const patchTitles = { staged: '已暂存', unstaged: '未暂存', untracked: '未跟踪' }
@@ -39,14 +40,12 @@ export function PiWorkspaceChanges({ sessionId, onClose }: { sessionId: string; 
   return <dialog ref={dialog} aria-labelledby={titleId} onClose={onClose}
     className="dsh-comparison__selection-dialog pi-workspace-changes">
     <div className="dsh-comparison__dialog-frame">
-      <header className="dsh-comparison__dialog-header">
-        <h2 id={titleId}>工作树改动</h2>
+      {dialogHeading(React.createElement, 'git', '工作树改动', () => dialog.current?.close(), !current, { id: titleId })}
+      <div className="dsh-comparison__dialog-body" aria-busy={!current}>
         {changes && <div className="pi-workspace-changes-meta">
           <code>{changes.branch ?? '分离 HEAD'}</code>
           <span title={changes.cwd}>{changes.cwd}</span>
         </div>}
-      </header>
-      <div className="dsh-comparison__dialog-body" aria-busy={!current}>
         {!current && <p role="status">正在读取改动…</p>}
         {current?.error && <p role="alert">{current.error}</p>}
         {changes && !changes.files.length && <p>没有未提交改动。</p>}
@@ -62,8 +61,8 @@ export function PiWorkspaceChanges({ sessionId, onClose }: { sessionId: string; 
         </details>)}
       </div>
       <footer className="dsh-comparison__dialog-footer">
-        <button type="button" disabled={!current} onClick={() => setRevision(old => old + 1)}>刷新</button>
-        <button type="button" autoFocus onClick={() => dialog.current?.close()}>关闭</button>
+        <button type="button" className="dsh-multipane__button dsh-comparison__dialog-button" disabled={!current} onClick={() => setRevision(old => old + 1)}>刷新</button>
+        <button type="button" className="dsh-multipane__button dsh-comparison__dialog-button" autoFocus onClick={() => dialog.current?.close()}>关闭</button>
       </footer>
     </div>
   </dialog>

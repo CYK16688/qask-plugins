@@ -10,4 +10,4 @@
 
 ## macOS 网页窗口
 
-从仓库根目录执行 `sh pi-plugin/scripts/build-native-web.sh`，使用 Apple 工具链重建通用的 AppKit/WebKit 窗口。共享的进程检查与系统沙箱入口可用 `sh workbench-core/src/native/build-darwin.sh` 重建。两个插件的常规构建直接打包已有二进制。
+从仓库根目录执行 `sh pi-plugin/scripts/build-native-web.sh`，重建共享网页窗口和 Pi 项目窗口。只重建共享网页窗口可执行 `sh workbench-core/src/native/build-web-darwin.sh`。共享的进程检查与系统沙箱入口可用 `sh workbench-core/src/native/build-darwin.sh` 重建。两个插件的常规构建直接打包已有二进制。

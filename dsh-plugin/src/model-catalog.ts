@@ -1,14 +1,13 @@
 import { ComparisonError } from './comparison.js'
-import type { ComparisonModel } from './comparison-types.js'
+import type { ComparisonModel } from '../../workbench-core/src/comparison-types.js'
 import type { MultipaneHostContext } from './host-context.js'
 import { dshModelConfigError, unavailableModel } from './host-errors.js'
 
-export function sessionControllerOf(ctx: MultipaneHostContext) {
-  const service = ctx.sessionController ?? ctx.get?.('sessionController')
-  if (service?.resolveAgent === undefined) {
-    throw new ComparisonError('unavailable', 'the sessionController service is unavailable', 503)
-  }
-  return service as NonNullable<MultipaneHostContext['sessionController']>
+export async function listComparisonModels(ctx: MultipaneHostContext) {
+  const { groups } = await ctx.modelController.catalog()
+  return groups.flatMap(group => group.models.map(({id, name}) => ({
+    provider: group.id, model: id, name,
+  })))
 }
 
 const timedOut = Symbol('timed out')

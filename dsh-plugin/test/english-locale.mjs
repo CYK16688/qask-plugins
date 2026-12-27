@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { readFile } from 'node:fs/promises'
 import { loadClient } from './client-smoke.mjs'
 
 test('the DSH bundle follows the active locale for startup and diagnostics and preserves user text', async () => {
@@ -55,12 +56,12 @@ test('the DSH bundle follows the active locale for startup and diagnostics and p
       const method = url.split('/').at(-1)
       let value
       switch (method) {
-        case 'comparison.standalone.prepare':
+        case 'standalone.prepare':
           value = { source: { sessionId: '', cwd: '' }, settings: {}, workspaceRequired: true, nativeWorkbench: true }
           break
-        case 'comparison.list': value = { runs: [] }; break
-        case 'comparison.workbenches': value = []; break
-        case 'comparison.projects': value = [{ path: userContent.path, name: userContent.title }]; break
+        case 'list': value = { runs: [] }; break
+        case 'workbenches': value = []; break
+        case 'projects': value = [{ path: userContent.path, name: userContent.title }]; break
         default: assert.fail(`Unexpected startup request ${method}`)
       }
       return { status: 200, text: async () => JSON.stringify({ ok: true, value }) }
@@ -160,6 +161,12 @@ test('the DSH bundle follows the active locale for startup and diagnostics and p
     assert.ok(webStrings.includes('Two panes layout'))
     assert.ok(webStrings.includes('Close web chat'))
     assert.deepEqual(visibleNodes(web).filter(node => node.props?.site).map(node => node.props.site.name), ['ChatGPT', 'Gemini'])
+    const linked = renderComponent(panels.get('multipane-web'), {})
+    const projectWeb = renderComponent(linked.type, {
+      ...linked.props, projectMaterial: {kind: 'results', text: '保留用户文字'},
+    })
+    assert.ok(visibleStrings(projectWeb).includes('Add review material'))
+    assert.ok(visibleNodes(projectWeb).some(node => node.props?.['aria-label'] === 'Window 2 website'))
     visibleNodes(web).find(node => node.type === 'button' && node.children.includes('Settings')).props.onClick()
     const siteEditor = visibleNodes(render('multipane-web')).find(node => Array.isArray(node.props?.value) && node.props.onSave)
     assert.ok(visibleStrings(renderComponent(siteEditor.type, siteEditor.props)).includes('Add site'))
@@ -179,4 +186,41 @@ test('the DSH bundle follows the active locale for startup and diagnostics and p
     for (const component of componentHooks.values()) for (const hook of component) hook?.cleanup?.()
   }
   assert.equal(subscriptions.size, 0, 'the panel unsubscribes when it unmounts')
+})
+
+test('diagnostic regexes compile once on the first English pattern lookup', async () => {
+  let compiled = 0
+  const document = {documentElement: {lang: 'zh-CN'}}
+  const {parseReply} = await loadClient({createElement() {}}, {
+    document,
+    RegExp: class extends RegExp {
+      constructor(...args) { super(...args); compiled++ }
+    },
+  }, {}, {effect() {}})
+  const failure = message => JSON.stringify({ok: false, error: {message}})
+  const source = '未知诊断。'
+  assert.equal(compiled, 0)
+  assert.equal(parseReply(failure(source), 400).error.message, source)
+  assert.equal(compiled, 0)
+  document.documentElement.lang = 'en'
+  assert.equal(parseReply(failure(source), 400).error.message, source)
+  assert.ok(compiled > 0)
+  const first = compiled
+  parseReply(failure(source), 400)
+  assert.equal(compiled, first)
+})
+
+test('workbench terminology distinguishes Git commits, merge actions, drafts, and broadcasts', async () => {
+  const { messages, errors } = JSON.parse(await readFile(new URL('../locale/en.json', import.meta.url), 'utf8'))
+  assert.equal(messages['合入代码'], 'Merge code')
+  assert.equal(messages['提交信息'], 'Commit message')
+  assert.equal(messages['广播消息'], 'Broadcast message')
+  assert.match(messages['填入冲突处理草稿'], /draft/i)
+  assert.match(messages['发送给模型处理冲突'], /send/i)
+  for (const group of [messages, errors]) {
+    for (const [source, translation] of Object.entries(group)) {
+      const slots = text => (text.match(/\{\d+\}/g) ?? []).sort()
+      assert.deepEqual(slots(translation), slots(source), source)
+    }
+  }
 })

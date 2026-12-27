@@ -62,10 +62,8 @@ function presetContext(settings: ComparisonSettings): string {
 export async function comparisonToolContext(service: ComparisonService, sessionId: string, isSubagent: boolean): Promise<string> {
   if (isSubagent || !sessionId) return ''
   try {
-    const db = await service.store.read()
-    const parent = db.runs.find(run => !run.nativeWorkbench && run.routes.some(route =>
-      route.sessionId === sessionId || route.priorAttempts?.some(attempt => attempt.sessionId === sessionId)))
-    return parent && db.continuations[parent.taskId]?.sessionId !== sessionId ? '' : presetContext(db.settings)
+    const settings = await service.store.readToolSettings(sessionId)
+    return settings ? presetContext(settings) : ''
   } catch { return '方案对比设置暂不可用，请从工作台核对。' }
 }
 
@@ -74,6 +72,8 @@ export interface WorkbenchToolExecution {
   events: readonly ComparisonNativeEvent[]
   isSubagent: boolean
   callId: string
+  initiative?: boolean
+  reviewOnly?: boolean
   signal?: AbortSignal
 }
 
@@ -83,11 +83,13 @@ export function createComparisonTools(service: ComparisonService) {
   const tools = {register: (tool: any) => definitions.push(tool)}
   tools.register({
     name: 'start_comparison',
-    description: '打开「' + BRAND_NAME + '」原生会话工作台，让独立窗口分别给方案、复核或试做。根据当前会话的 Agent 发起设置判断用户意图。按上下文中的已保存预设名称选择 ID，或省略 presetId 使用默认预设。主线保留在第一格，新增窗口继承可用的已完成上下文。返回 waiting_layout 或 waiting_source 后，请简短告知用户正在等待布局确认或主线完成，然后结束当前回合。',
+    description: '打开「' + BRAND_NAME + '」原生会话工作台，让独立窗口分别给方案、复核或试做。根据当前会话的 Agent 发起设置判断用户意图。按上下文中的已保存预设名称选择 ID，或省略 presetId 使用默认预设。主线保留在第一格，新增窗口继承可用的已完成上下文。发起前若原目录有未提交改动：先自己提交这些改动（推荐），或传 dirty: "commit" 让插件提交后再发起；也可以传 dirty: "head" 表示已知情、基于当前提交发起。不传 dirty 时工具会返回可行动的报错，不会弹窗询问用户。返回 waiting_layout 或 waiting_source 后，请简短告知用户正在等待布局确认或主线完成，然后结束当前回合。',
     parameters: object({question: {type: 'string', description: '本次要交给新增窗口的具体问题，沿用已有上下文。仅要求打开且没有具体问题时传空字符串。'},
       presetId: {type: 'string', description: '当前运行上下文中用户已保存的预设 ID。省略时使用默认预设。'},
       windowCount: {type: 'integer', minimum: 2, maximum: 6,
-        description: '本次窗数，包含第一格主线。例如需要 2 路外援时填 3。没有特定要求时省略，沿用用户上次选择或默认预设。'}}, ['question']),
+        description: '本次窗数，包含第一格主线。例如需要 2 路外援时填 3。没有特定要求时省略，沿用用户上次选择或默认预设。'},
+      dirty: {type: 'string', enum: ['commit', 'head'],
+        description: '原目录有未提交改动时如何处理。commit：让插件先提交全部改动（遵循 .gitignore）再发起；head：已知情，基于当前提交发起。原目录干净时可省略。'}}, ['question']),
     output: result, isConcurrencySafe: () => false,
     async execute(args: any, exec: WorkbenchToolExecution) {
       if (!exec.sessionId) throw new Error('方案对比需要当前会话。')
@@ -98,12 +100,20 @@ export function createComparisonTools(service: ComparisonService) {
       if (typeof args?.question !== 'string' || (args.presetId !== undefined && typeof args.presetId !== 'string')) {
         throw new Error('需要有效的对比问题和预设。')
       }
+      if (args.dirty !== undefined && args.dirty !== 'commit' && args.dirty !== 'head') {
+        throw new Error('dirty 只能传 commit 或 head。')
+      }
+      if ((exec.reviewOnly || exec.initiative) && args.dirty === 'commit') {
+        throw new Error('只读评审或主动发起外援不能代为提交改动。')
+      }
       const requestSeq = currentUserRequest(exec.events)
       if (requestSeq === undefined) throw new Error('请从当前会话的用户请求发起方案对比。')
       const run = await service.start({sourceSessionId, question: args.question, presetId: args.presetId,
+        ...(exec.reviewOnly && {mode: 'plan' as const}),
         ...(args.windowCount === undefined ? {} : {windowCount: args.windowCount}),
-        ...(service.native.canCreateWorkbench?.() ? {nativeWorkbench: true, requireGitChoice: true} : {})},
-        {kind: 'tool', key: `${sourceSessionId}:${requestSeq}`, callId: exec.callId})
+        ...(args.dirty === undefined ? {} : {launchDirty: {choice: args.dirty}}),
+        ...(service.native.canCreateWorkbench?.() ? {nativeWorkbench: true, requireGitChoice: true, requireDirtyChoice: true} : {})},
+        {kind: 'tool', key: `${sourceSessionId}:${requestSeq}`, callId: exec.callId, ...(exec.initiative && {initiative: true})})
       const waitingLayout = run.phase === 'waiting_layout'
       return {runId: run.id, phase: run.phase, question: run.question,
         routes: run.routes.map(r => ({ id: r.id, title: r.title, ...(r.model ? { model: r.model } : {}) })),
@@ -136,7 +146,8 @@ export function createComparisonTools(service: ComparisonService) {
           ...(verification ? { verification: {
             status: verification.status,
             ...(verification.command ? { command: verification.command } : {}),
-            ...(exitCode !== undefined ? { exitCode } : {}),
+            ...(verification.checks?.length ? {checks: verification.checks} : {}),
+            ...(exitCode !== undefined && (verification.checks?.length ?? 0) <= 1 ? { exitCode } : {}),
             ...(verification.verifiedAt ? { verifiedAt: verification.verifiedAt } : {}),
             ...(verification.note ? { note: verification.note } : {}),
           } } : {}),

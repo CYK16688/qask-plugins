@@ -16,8 +16,10 @@ export type AdoptionCleanupPlan = {
   decisionId: string
   operations: AdoptionCleanupOperation[]
   afterMerge?: boolean
+  awaitingMerge?: true
   mergeFingerprint?: string
   integrationId?: string
+  deleteSourceBranch?: true
 }
 
 export function loadAdoptionCleanup(runId: string): AdoptionCleanupPlan | undefined {
@@ -25,7 +27,8 @@ export function loadAdoptionCleanup(runId: string): AdoptionCleanupPlan | undefi
     const raw = browserStorage()?.getItem('qask:adoption-cleanup:' + runId)
     const plan = raw && JSON.parse(raw) as AdoptionCleanupPlan
     if (plan && typeof plan.routeId === 'string' && typeof plan.decisionId === 'string' &&
-        Array.isArray(plan.operations) && plan.operations.length && plan.operations.every(item =>
+        Array.isArray(plan.operations) && (plan.operations.length || plan.deleteSourceBranch === true ||
+          (plan.afterMerge === true && plan.awaitingMerge === true)) && plan.operations.every(item =>
           typeof item?.routeId === 'string' && typeof item.deleteBranch === 'boolean')) return plan
   } catch { /* A damaged local draft cannot authorize cleanup. */ }
 }
@@ -51,6 +54,28 @@ export function canSelectEndCleanup(item: ComparisonDismissCleanupItem): boolean
 }
 export function canSelectWindowBranch(item: ComparisonDismissCleanupItem): boolean {
   return Boolean(item.branchDeleted !== true && item.canDeleteBranch && item.fingerprint && item.branchFingerprint)
+}
+export function canSelectAdoptionCleanup(item: ComparisonDismissCleanupItem): boolean {
+  return canSelectEndCleanup(item) && canSelectWindowBranch(item)
+}
+export function pairedAdoptionCleanup(recovery?: AdoptionCleanupPlan): boolean {
+  return !recovery || recovery.operations.every(operation => operation.deleteBranch)
+}
+export function adoptionCleanupChoices(review: WindowCleanupReview, paired: boolean): WindowCleanupReview {
+  if (review.error) return { ...review, selections: new Set(), branchSelections: new Set() }
+  if (!paired) return review
+  const selections = new Set<string>()
+  const branchSelections = new Set<string>()
+  for (const item of review.items ?? []) {
+    const key = endCleanupItemKey(item)
+    if (canSelectAdoptionCleanup(item) && review.selections.has(key)) {
+      selections.add(key)
+      branchSelections.add(key)
+    } else if (item.directoryRemoved && canSelectWindowBranch(item) && review.branchSelections?.has(key)) {
+      branchSelections.add(key)
+    }
+  }
+  return { ...review, selections, branchSelections }
 }
 export function selectedWindowCleanupItems(review: WindowCleanupReview): ComparisonDismissCleanupItem[] {
   return (review.items ?? []).filter(item => canSelectEndCleanup(item) && review.selections.has(endCleanupItemKey(item)))
@@ -81,6 +106,7 @@ export function approvedWindowCleanupItems(review: WindowCleanupReview) {
     if (!directory && !(item.directoryRemoved && branch)) return []
     return [{ routeId: item.routeId, ...(item.worktreeId && {worktreeId: item.worktreeId}), fingerprint: item.fingerprint!,
       ...(branch && { branchFingerprint: item.branchFingerprint }),
+      ...(directory && branch && item.discardLocalChanges && { discardLocalChanges: true }),
       ...(item.directoryRemoved && { branchOnly: true as const }) }]
   })
 }

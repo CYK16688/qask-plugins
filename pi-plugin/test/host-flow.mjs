@@ -95,6 +95,34 @@ test('packaged host opens a layout, remembers its models and restores a broadcas
     assert.equal(reply.error?.code, 'not-found', endpoint)
   }
   let core = (method, data) => api('multipane/api/comparison.' + method, data)
+  const { capabilities } = await core('standalone.prepare', { cwd })
+  assert.equal(capabilities.plan, true)
+  if (process.platform === 'win32') assert.equal(capabilities.trial, false)
+  if (!capabilities.trial) {
+    const gitProject = join(tmp, 'git-read-only')
+    await mkdir(gitProject)
+    const git = (...args) => execFileSync('git', ['-C', gitProject, ...args], { encoding: 'utf8' }).trim()
+    git('init', '-q', '-b', 'main')
+    git('-c', 'user.name=Qask Test', '-c', 'user.email=qask@example.invalid', '-c', 'commit.gpgsign=false',
+      'commit', '--allow-empty', '-qm', 'initial')
+    const worktrees = git('worktree', 'list', '--porcelain')
+    const response = await initialClient.post('multipane/api/comparison.standalone.open', {
+      cwd: gitProject, layout: 'dual', nativeWorkbench: true, requireGitChoice: true, clientRequestId: 'unsupported-trial',
+    })
+    const rejected = await response.json()
+    assert.equal(rejected.ok, false)
+    assert.equal(rejected.error.code, 'unavailable')
+    assert.deepEqual(await core('workbenches', { cwd: gitProject, includePending: true }), [])
+    const readOnly = await core('standalone.open', {
+      cwd: gitProject, layout: 'dual', nativeWorkbench: true, requireGitChoice: true, chatOnly: true,
+      clientRequestId: 'read-only-git',
+    })
+    const ready = await until(() => core('get', { runId: readOnly.id }), run => run.phase === 'ready')
+    assert.equal(ready.mode, 'plan')
+    assert.equal(ready.chatOnly, true)
+    assert.deepEqual(ready.routes.map(route => route.cwd), [gitProject, gitProject])
+    assert.equal(git('worktree', 'list', '--porcelain'), worktrees)
+  }
   const opened = await core('standalone.open', { cwd, layout: 'dual', nativeWorkbench: true, clientRequestId: 'test-layout' })
   const run = await until(() => core('get', { runId: opened.id }), (run) => run.phase === 'ready' && run.routes.every(({ cwd }) => cwd))
   assert.equal(run.routes.length, 2)
@@ -153,6 +181,10 @@ test('packaged host opens a layout, remembers its models and restores a broadcas
   assert.equal(comparison.routes[0].sessionId, sourceSessionId)
   assert.equal(comparison.trigger, 'tool')
   const selected = comparison.routes.find(route => route.sessionId !== sourceSessionId)
+  const candidateRequest = calls.find(call => call.messages.some(message =>
+    message.role === 'user' && JSON.stringify(message.content).includes('独立核对这一轮')))
+  assert.ok(candidateRequest)
+  assert.deepEqual(candidateRequest.tools.map(tool => tool.function.name).sort(), ['get_comparison', 'read'])
   const adoption = {runId: comparison.id, routeId: selected.id, resultId: selected.result.id}
   const beforeAdoption = calls.length
   const preview = await core('task.adoption.preview', adoption)
@@ -181,7 +213,9 @@ test('packaged host opens a layout, remembers its models and restores a broadcas
     cwd: records[0].data.cwd, result: records[0].data.text})),
     'the real Pi SDK request must include the persisted adopted context: ' + nextContext)
 
-  await t.test('two Git rounds keep each Pi conversation, resume after restart and accept a different window', async () => {
+  await t.test('two Git rounds keep each Pi conversation, resume after restart and accept a different window', {
+    skip: !capabilities.trial && 'Requires an available worktree write sandbox',
+  }, async () => {
     const project = join(tmp, 'git-project')
     await mkdir(project)
     const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], {encoding: 'utf8', stdio: 'pipe'}).trim()

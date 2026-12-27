@@ -14,29 +14,40 @@ assert.equal(browserLink('https://user:password@example.com'), null)
 assert.equal(browserLink('javascript:alert(1)'), null)
 assert.equal(browserLink('file:///private/tmp/a'), null)
 
-function instantiateClient(React, globals = {}) {
+function instantiateClient(React, globals = {}, modules = {}) {
   let plugin
   const dependencies = []
   const loader = { load({ id, factory }) {
     assert.equal(id, 'dsh-qask')
     plugin = factory((dependency) => {
       dependencies.push(dependency)
+      if (Object.hasOwn(modules, dependency)) return modules[dependency]
       if (dependency === '@deepseek-ai/dsh-client-ui-primitives') return {}
       assert.equal(dependency, 'react')
       return React
     })
   } }
   runInNewContext(source, { window: { __ModuleLoader__: loader }, URL, ...globals })
+  assert.equal(plugin.name, 'dsh-qask')
   return { plugin, dependencies }
 }
 
 export async function loadClient(React, globals = {}, layout = {}, context = {},
-  { sidebarLabel = '请外援', strictWorkspaceAccess = false } = {}) {
-  const { plugin, dependencies } = instantiateClient(React, globals)
+  { sidebarLabel = '请外援', strictWorkspaceAccess = false, modules = {} } = {}) {
+  const { plugin, dependencies } = instantiateClient(React, globals, modules)
   const { SIDEBAR_SLOT, SLOT } = plugin
   const slots = new Map()
   const panels = new Map()
-  const ctx = { layout, sessions: {}, ...context, slots: {
+  const modelSlot = 'conversation.input.model'
+  const modelControl = {options: {}, component: () => null, inject(id) {
+    return {directory: context.get('modelDirectories').directoryFor(id).store}
+  }}
+  const blocks = new Map()
+  const conversation = {blocks: {
+    set: (id, value) => blocks.set(id, value),
+    storeFor: id => ({getSnapshot: () => blocks.get(id), subscribe: () => () => {}}),
+  }}
+  const ctx = { layout, sessions: {}, conversation, ...context, slots: {
     inject(slot, register) {
       const dispose = register()
       assert.ok([...slots.values()].some(({ spec }) => spec.name === slot))
@@ -52,7 +63,9 @@ export async function loadClient(React, globals = {}, layout = {}, context = {},
       }
     },
     entriesOfSlot(name) {
-      return [...slots.values()].filter(({ spec }) => spec.name === name).map(({ spec }) => ({ options: spec }))
+      const entries = [...slots.values()].filter(({ spec }) => spec.name === name)
+        .map(({ spec, component }) => ({ options: spec, component, inject: spec.inject }))
+      return name === modelSlot && !entries.length ? [modelControl] : entries
     },
   } }
   if (strictWorkspaceAccess) assert.ok(plugin.inject.includes('workspaces'), 'Cordis must wait for the workspace provider')
@@ -62,7 +75,8 @@ export async function loadClient(React, globals = {}, layout = {}, context = {},
       return Reflect.get(target, key, receiver)
     },
   }) : ctx)
-  assert.deepEqual(dependencies, ['react', '@deepseek-ai/dsh-client-ui-primitives'])
+  assert.deepEqual(dependencies, ['react', '@deepseek-ai/dsh-client-ui-primitives',
+    ...(modules['react-dom/client'] ? ['react-dom/client', 'react-dom'] : [])])
   const sidebarEntries = [...slots.values()].filter(({ spec }) => spec.name === SIDEBAR_SLOT)
   const [sidebar] = sidebarEntries
   const sessionMenu = slots.get('sidebar.workspaces.session.menu.item:multipane.open-workbench')?.component
@@ -78,7 +92,11 @@ export async function loadClient(React, globals = {}, layout = {}, context = {},
     assert.equal(typeof component, 'function')
   }
   assert.equal(typeof sidebar.component, 'function')
-  return { panels, panelId: sidebar.spec.id, sessionMenu, deleteMenu, sidebarLabel: sidebar.spec.label,
+  function modelFor(sessionId) {
+    const [entry] = ctx.slots.entriesOfSlot(modelSlot)
+    return entry.component({sessionId, ...entry.inject(sessionId)}).props
+  }
+  return { panels, modelFor, panelId: sidebar.spec.id, sessionMenu, deleteMenu, sidebarLabel: sidebar.spec.label,
     sidebarEntries: sidebarEntries.map(({spec}) => ({id: spec.id, label: spec.label()})), parseReply: plugin.parseReply }
 }
 
@@ -103,7 +121,7 @@ if (process.argv[1] === new URL(import.meta.url).pathname) {
         fetch: () => assert.fail('opening the web panel must not open a project or a workbench'),
       }, layout, {
         effect(callback, label) {
-          if (label === 'multipane: panel selection') t.after(callback())
+          if (label === 'qask: panel selection') t.after(callback())
         },
         inject(keys, callback) {
           if (!keys.includes('contextMenus')) return
@@ -127,28 +145,108 @@ if (process.argv[1] === new URL(import.meta.url).pathname) {
       if (!capable) {
         const rendered = web.type(web.props)
         assert.equal(rendered.children.length, 1)
-        assert.deepEqual(Array.from(rendered.children[0].children[0].children), ['此宿主未提供内嵌浏览器'])
+        assert.deepEqual(Array.from(rendered.children[0].children[0].children), ['当前环境不支持内嵌浏览器'])
       }
       web.props.onBack()
       assert.deepEqual(selected, ['multipane-web', 'existing-panel'])
+      if (!capable) continue
+      const workbench = () => client.panels.get(client.panelId)({}).props
+      workbench().onOpen('source')
+      const task = workbench()
+      task.onVisibleRun(task.intent.key, 'runA')
+      task.onWeb('stale', {}, {text: 'expired'})
+      assert.equal(panelId, client.panelId)
+      task.onWeb('runA', {focused: 'routeA'}, {text: 'project A'})
+      const linked = client.panels.get('multipane-web')()
+      assert.equal(linked.props.key, 'runA')
+      assert.equal(linked.props.projectMaterial.text, 'project A')
+      linked.props.onBack()
+      assert.equal(workbench().intent.webReturnView.focused, 'routeA')
+      assert.equal(workbench().intent.runId, 'runA')
+      workspaceMenu.resolve({path: '/B'}).find(entry => entry.id === 'web').run()
+      const independent = client.panels.get('multipane-web')()
+      assert.equal(independent.props.standalone, true)
+      assert.equal(independent.props.key, 'standalone-web')
+      assert.equal(independent.props.projectMaterial, undefined)
+      independent.props.onBack()
+      assert.equal(panelId, null)
+      workbench().onOpen('source')
+      const second = workbench()
+      second.onWeb('runA', {}, {text: 'private'})
+      action.run()
+      const switched = client.panels.get('multipane-web')()
+      assert.equal(switched.props.key, 'standalone-web')
+      assert.equal(switched.props.projectMaterial, undefined)
     }
   })
 
+  test('standalone web window menu follows the host capability instead of the platform name', async () => {
+    const requested = []
+    let workspaceMenu
+    const React = {
+      createElement: (type, props, ...children) => ({type, props, children}),
+      useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}],
+      useEffect() {},
+      useRef: value => ({current: value}),
+    }
+    await loadClient(React, {
+      navigator: {platform: 'MacIntel'},
+      async fetch(url) {
+        const method = url.split('/').at(-1)
+        requested.push(method)
+        if (method === 'native.web.capabilities') return {status: 200, text: async () => JSON.stringify({ok: true, value: {window: false}})}
+        assert.fail('unexpected request ' + method)
+      },
+    }, {
+      panelInfo: {getSnapshot: () => ({activePanelId: null})},
+      selectPanel() {},
+    }, {
+      get: () => undefined,
+      effect() {},
+      inject(keys, callback) {
+        if (!keys.includes('contextMenus')) return
+        callback({
+          get: () => ({register(spec) {
+            if (spec.target === 'workspace') workspaceMenu = spec
+            return () => {}
+          }}),
+          effect(register) { register() },
+        })
+      },
+    })
+    await new Promise(setImmediate)
+    assert.ok(requested.includes('native.web.capabilities'))
+    const actions = workspaceMenu.resolve({path: '/workspace'})
+    assert.equal(actions.some(action => action.id === 'web-window'), false)
+  })
+
+  test('client disposal resets host locale and registers native link cleanup without panel subscriptions', async () => {
+    const effects = new Map()
+    let reads = 0
+    const locale = {getSnapshot() { reads++; return {active: 'en'} }}
+    const client = await loadClient({createElement() {}}, {document: {documentElement: {lang: 'zh-CN'}}},
+      {}, {
+        get: key => key === 'locale' ? locale : undefined,
+        effect(register, label) { if (label !== 'qask: styles') effects.set(label, register()) },
+      }, {sidebarLabel: 'Qask'})
+    const cancelLinks = effects.get('qask: native sidebar links')
+    assert.equal(typeof cancelLinks, 'function')
+    cancelLinks()
+    effects.get('qask: host language')()
+    const priorReads = reads
+    assert.equal(client.sidebarLabel(), '请外援')
+    assert.equal(reads, priorReads)
+    assert.equal(typeof effects.get('qask: workbench menu lifetime'), 'function')
+  })
+
   test('first activation registers the workbench when an optional service read returns undefined', async () => {
-    let mounted = 0
-    let dispose
+    const effects = []
     const { panels, panelId } = await loadClient({ createElement() {} }, { document: { body: {} } }, {}, {
       get: () => undefined,
-      effect(register, label) {
-        if (label !== 'multipane: project workbench rows') return
-        mounted++
-        dispose = register()
-      },
+      effect(_register, label) { effects.push(label) },
     }, { strictWorkspaceAccess: true })
-    assert.equal(mounted, 1)
     assert.ok(panels.has(panelId))
-    assert.equal(typeof dispose, 'function')
-    dispose()
+    assert.ok(!effects.includes('qask: project workbench rows'), 'a host without DOM observation keeps its unmodified sidebar')
   })
 
   test('follows the native selection while the previous and next main views are both retained', async t => {
@@ -175,7 +273,7 @@ if (process.argv[1] === new URL(import.meta.url).pathname) {
       setInterval() { return 1 },
       clearInterval() {},
       async fetch(url, {body}) {
-        assert.equal(url, '/multipane/api/comparison.notifications')
+        assert.equal(url, '/qask/api/notifications')
         requests.push(JSON.parse(body).sourceSessionId)
         return {status: 200, text: async () => '{"ok":true,"value":{}}'}
       },
@@ -200,7 +298,7 @@ if (process.argv[1] === new URL(import.meta.url).pathname) {
         })
       },
       effect(register, label) {
-        if (label === 'multipane: comparison notifications') t.after(register())
+        if (label === 'qask: comparison notifications') t.after(register())
       },
     })
     const workbench = client.panels.get(client.panelId)
@@ -341,6 +439,7 @@ if (process.argv[1] === new URL(import.meta.url).pathname) {
   assert.equal(task.props.intent.sourceSessionId, 'source')
 
   let poll, noticePanel = null
+  const notificationCadences = []
   const notices = []
   let phase = 'waiting_source'
   const incoming = await loadClient({ createElement: (type, props, ...children) => ({ type, props, children }),
@@ -349,19 +448,20 @@ if (process.argv[1] === new URL(import.meta.url).pathname) {
     AbortController,
     setTimeout() { return 1 },
     clearTimeout() {},
-    setInterval(callback) { poll = callback; return 1 },
+    setInterval(callback, delay) { poll = callback; notificationCadences.push(delay); return 1 },
     clearInterval() {},
     async fetch(url, {body}) {
-      assert.equal(url, '/multipane/api/comparison.notifications')
+      assert.equal(url, '/qask/api/notifications')
       notices.push(JSON.parse(body))
       return {status: 200, text: async () => JSON.stringify({ok: true, value: {cursor: 'from-tool',
         run: {id: 'from-tool', phase, sourceSessionId: 'source', createdAt: new Date(Date.now() + 1000).toISOString()}}})}
     },
   }, {panelInfo: {getSnapshot: () => ({activePanelId: noticePanel})}, selectPanel: (id) => { noticePanel = id }}, {
     sessions: {list: {getSnapshot: () => ({byId: {source: {retainedBy: {mainView: 1}}}})}},
-    effect(callback, label) { if (label === 'multipane: comparison notifications') callback() },
+    effect(callback, label) { if (label === 'qask: comparison notifications') callback() },
   })
   await new Promise(setImmediate)
+  assert.deepEqual(notificationCadences, [60_000, 2_000], 'an idle source backs off until a comparison is tracked')
   notices.length = 0
   await poll()
   assert.equal(noticePanel, null, 'waiting for source settlement does not interrupt the source panel')
@@ -514,596 +614,911 @@ if (process.argv[1] === new URL(import.meta.url).pathname) {
   await new Promise(setImmediate)
   assert.equal(confirmation.textContent, '继续永久删除')
   assert.equal(confirmation.disabled, false)
-  assert.match(dialog.textContent, /此会话已确认删除。继续完成剩余步骤。/)
+  assert.match(dialog.textContent, /此会话已确认删除，继续完成剩余步骤。/)
   confirmation.click()
   await new Promise(setImmediate)
   assert.deepEqual(deleted, [
-    {url: '/multipane/api/native.session.delete.preview', payload: {sessionId: 'ordinary'}},
-    {url: '/multipane/api/native.session.delete.preview', payload: {sessionId: 'ordinary'}},
-    {url: '/multipane/api/native.session.delete', payload: {sessionId: 'ordinary', token: 'token-2'}},
-    {url: '/multipane/api/native.session.delete.preview', payload: {sessionId: 'ordinary'}},
-    {url: '/multipane/api/native.session.delete', payload: {sessionId: 'ordinary', token: 'token-3'}},
-    {url: '/multipane/api/native.session.delete.preview', payload: {sessionId: 'ordinary'}},
-    {url: '/multipane/api/native.session.delete', payload: {sessionId: 'ordinary', token: 'token-4'}},
+    {url: '/qask/api/native.session.delete.preview', payload: {sessionId: 'ordinary'}},
+    {url: '/qask/api/native.session.delete.preview', payload: {sessionId: 'ordinary'}},
+    {url: '/qask/api/native.session.delete', payload: {sessionId: 'ordinary', token: 'token-2'}},
+    {url: '/qask/api/native.session.delete.preview', payload: {sessionId: 'ordinary'}},
+    {url: '/qask/api/native.session.delete', payload: {sessionId: 'ordinary', token: 'token-3'}},
+    {url: '/qask/api/native.session.delete.preview', payload: {sessionId: 'ordinary'}},
+    {url: '/qask/api/native.session.delete', payload: {sessionId: 'ordinary', token: 'token-4'}},
   ])
   assert.deepEqual(body.children, [trigger], 'a removed session closes the dialog')
   assert.equal(nativeDocument.activeElement, trigger, 'closing restores focus to its trigger')
 
-  const groupBody = element()
-  const tree = element()
-  const section = Object.assign(element(), {parentElement: tree,
-    insertBefore(child) { child.parentElement = this; this.append(child) }})
-  const row = Object.assign(element(), {parentElement: {parentElement: section}, closest: () => tree})
-  row.setAttribute('data-row-key', 'workspace:project')
-  row.setAttribute('aria-expanded', 'true')
-  const nativeRows = ['archive-exclusive', 'archive-source', 'archive-pinned', 'archive-shared'].map(id => {
-    const session = element()
-    session.setAttribute('data-row-key', 'session:' + id)
-    return session
-  })
-  tree.querySelectorAll = (selector) => selector.includes('workspace:') ? [row] : nativeRows
-  const registeredMenus = new Map()
-  const openedMenus = []
-  const archiveNotices = []
-  const menus = {
-    register(provider) { registeredMenus.set(provider.target, provider) },
-    open(target, point) { openedMenus.push(structuredClone({target, point})) },
-    notify(text, success, action) { archiveNotices.push({text, success, action}) },
-  }
-  let nativeMenusAvailable = false
-  const changeEvents = new EventTarget()
-  let changeCount = 0
-  changeEvents.addEventListener('qask-workbenches-changed', () => { changeCount++ })
-  let reducedMotion = true
-  let nextFrame
-  const groupRequests = []
-  const timers = new Map()
-  let timerId = 0
-  const navigation = []
-  let activePanel = null
-  let panelChanged
-  let workspaceChanged
-  let sessionListChanged
-  let sessionRunning = false
-  let workspacePath = cwd
-  let disposeGroupRows
-  let activeNativeSessionId
-  let sessionStatuses = new Map()
-  const statusListeners = new Set()
-  const nativeSessionStatus = {
-    getSnapshot: () => sessionStatuses,
-    subscribe(listener) { statusListeners.add(listener); return () => statusListeners.delete(listener) },
-  }
-  function setSessionStatuses(entries) {
-    sessionStatuses = new Map(entries)
-    for (const listener of statusListeners) listener()
-  }
-  let releaseLateDelete
-  const lateDelete = new Promise((resolve) => { releaseLateDelete = resolve })
-  const runSidebarTimer = () => {
-    assert.equal(timers.size, 1)
-    const [id, {callback, delay}] = timers.entries().next().value
-    timers.delete(id)
-    callback()
-    return delay
-  }
-  const flushSidebar = async () => {
-    assert.equal(runSidebarTimer(), 120)
-    await new Promise(setImmediate)
-  }
-  const memberUpdatedAt = Date.now() - 75 * 60_000
-  const groupFixtures = [
-    {id: 'legacy', title: '旧组合', phase: 'running'},
-    {id: 'adopted', title: '已采用组合', phase: 'ready', selectedRouteId: 'chosen', canForget: false},
-    {id: 'failed', title: '删除失败组合'},
-    {id: 'background', title: '后台组合'},
-    {id: 'task', title: '任务组合', entry: 'task', sourceSessionId: 'task-source'},
-    {id: 'late', title: '延迟删除组合'},
-    {id: 'dissolve', title: '待解散组合', phase: 'ready'},
-    {id: 'archive', title: '归档组合', sourceSessionId: 'archive-source', updatedAt: new Date(memberUpdatedAt - 3_600_000).toISOString(), members: [
-      {sessionId: 'archive-exclusive', title: '专属会话', createdByWorkbench: true},
-      {sessionId: 'archive-source', title: '来源会话'},
-      {sessionId: 'archive-pinned', title: '置顶会话', createdByWorkbench: true},
-      {sessionId: 'archive-shared', title: '共享会话', createdByWorkbench: true},
-    ]},
-    {id: 'other', title: '共享所在组合', members: [{sessionId: 'archive-shared', title: '共享会话'}]},
-  ].map((group) => ({entry: 'standalone', sourceCwd: cwd, ...group, workspaceId: 'project', createdAt: '2025-01-01',
-    members: group.members ?? [{sessionId: group.id + '-session', title: group.title + '成员'}]}))
-  let groupListBehavior = 'pending'
-  let groupListRead
-  const groupListReply = (value) => ({status: 200, text: async () => JSON.stringify({ok: true, value})})
-  let dissolveBlocked = true
-  const documentEvents = new EventTarget()
-  const groupDocument = Object.assign(dialogDocument(groupBody), {
-    createDocumentFragment: element,
-    querySelector: () => row,
-    visibilityState: 'visible',
-    addEventListener: documentEvents.addEventListener.bind(documentEvents),
-    removeEventListener: documentEvents.removeEventListener.bind(documentEvents),
-  })
-  const {panels: groupPanels} = await loadClient(dialogReact, {
-    document: groupDocument,
-    AbortController,
-    Event,
-    addEventListener: changeEvents.addEventListener.bind(changeEvents),
-    dispatchEvent: changeEvents.dispatchEvent.bind(changeEvents),
-    removeEventListener: changeEvents.removeEventListener.bind(changeEvents),
-    matchMedia: () => ({matches: reducedMotion}),
-    requestAnimationFrame(callback) { nextFrame = callback; return 1 },
-    cancelAnimationFrame() { nextFrame = undefined },
-    MutationObserver: class { observe() {} disconnect() {} },
-    queueMicrotask,
-    setTimeout(callback, delay) { timers.set(++timerId, {callback, delay}); return timerId },
-    clearTimeout(id) { timers.delete(id) },
-    async fetch(url, {body, signal}) {
-      const method = url.split('/').at(-1)
-      const payload = JSON.parse(body)
-      groupRequests.push({method, payload})
-      let value
-      switch (method) {
-        case 'comparison.workbenches':
-          assert.equal(payload.archiveFilter, 'all')
-          if (groupListBehavior === 'pending') return new Promise(resolve => {
-            groupListRead = {signal, respond: (groups) => resolve(groupListReply(groups))}
+  await test('Desktop mounts grouped conversations under project rows with live status, native menus and safe cleanup', async () => {
+    const groupBody = element()
+    const tree = element()
+    const section = Object.assign(element(), {parentElement: tree,
+      insertBefore(child, before) {
+        this.children = this.children.filter(node => node !== child)
+        child.parentNode = child.parentElement = this
+        this.children.splice(before ? this.children.indexOf(before) : this.children.length, 0, child)
+        Object.defineProperty(child, 'nextSibling', {configurable: true,
+          get: () => this.children[this.children.indexOf(child) + 1]})
+      }})
+    const anchor = element()
+    section.insertBefore(anchor)
+    const row = Object.assign(element(), {parentElement: anchor, closest: () => tree})
+    row.setAttribute('data-row-key', 'workspace:project')
+    row.setAttribute('aria-expanded', 'true')
+    const nativeRows = ['archive-exclusive', 'archive-source', 'archive-pinned', 'archive-shared'].map(id => {
+      const session = element()
+      session.closest = () => tree
+      session.setAttribute('data-row-key', 'session:' + id)
+      return session
+    })
+    const ordinary = element()
+    ordinary.setAttribute('data-row-key', 'session:ordinary')
+    for (const session of [nativeRows[2], ordinary]) {
+      session.matches = selector => selector.includes('session:')
+      section.insertBefore(session)
+    }
+    tree.querySelectorAll = (selector) => selector.includes('workspace:') ? [row] : nativeRows
+    const registeredMenus = new Map()
+    const openedMenus = []
+    const archiveNotices = []
+    const menus = {
+      register(provider) { registeredMenus.set(provider.target, provider) },
+      open(target, point) { openedMenus.push({target, point}) },
+      notify(text, success, action) { archiveNotices.push({text, success, action}) },
+    }
+    let nativeMenusAvailable = false
+    const changeEvents = new EventTarget()
+    let changeCount = 0
+    changeEvents.addEventListener('qask-workbenches-changed', () => { changeCount++ })
+    let reducedMotion = true
+    let nextFrame
+    const groupRequests = []
+    const timers = new Map()
+    let timerId = 0
+    const navigation = []
+    let activePanel = null
+    let panelChanged
+    let workspaceChanged
+    let sessionListChanged
+    let sessionRunning = false
+    let workspacePath = cwd
+    let disposeGroupRows
+    let activeNativeSessionId
+    let sessionStatuses = new Map()
+    const statusListeners = new Set()
+    let readingReady = true
+    let notifyReady
+    const nativeSessionStatus = {
+      readingReady: {
+        getSnapshot: () => readingReady,
+        subscribe(listener) { notifyReady = listener; return () => { notifyReady = undefined } },
+      },
+      async mark(id, unread) {
+        assert.equal(unread, false)
+        setSessionStatuses([...sessionStatuses].filter(([key]) => key !== id))
+      },
+      getSnapshot: () => sessionStatuses,
+      subscribe(listener) { statusListeners.add(listener); return () => statusListeners.delete(listener) },
+    }
+    function setSessionStatuses(entries) {
+      sessionStatuses = new Map(entries)
+      for (const listener of statusListeners) listener()
+    }
+    let releaseLateDelete
+    const lateDelete = new Promise((resolve) => { releaseLateDelete = resolve })
+    const runSidebarTimer = () => {
+      assert.equal(timers.size, 1)
+      const [id, {callback, delay}] = timers.entries().next().value
+      timers.delete(id)
+      callback()
+      return delay
+    }
+    const flushSidebar = async () => {
+      assert.equal(runSidebarTimer(), 120)
+      await new Promise(setImmediate)
+    }
+    const memberUpdatedAt = Date.now() - 75 * 60_000
+    let ordinaryTime = memberUpdatedAt + 1000
+    const groupFixtures = [
+      {id: 'empty', title: '没有成员的记录', members: [], dismissedAt: '2025-01-02'},
+      {id: 'legacy', title: '旧组合', phase: 'running'},
+      {id: 'adopted', title: '已采用组合', phase: 'ready', selectedRouteId: 'chosen', canForget: false},
+      {id: 'failed', title: '删除失败组合'},
+      {id: 'background', title: '后台组合'},
+      {id: 'task', title: '任务组合', entry: 'task', sourceSessionId: 'task-source', dismissedAt: '2025-01-02'},
+      {id: 'late', title: '延迟删除组合'},
+      {id: 'dissolve', title: '待解散组合', phase: 'ready'},
+      {id: 'archive', title: '归档组合', sourceSessionId: 'archive-source', updatedAt: new Date(memberUpdatedAt - 3_600_000).toISOString(), members: [
+        {sessionId: 'archive-exclusive', title: '专属会话', createdByWorkbench: true},
+        {sessionId: 'archive-source', title: '来源会话'},
+        {sessionId: 'archive-pinned', title: '置顶会话', createdByWorkbench: true},
+        {sessionId: 'archive-shared', title: '共享会话', createdByWorkbench: true},
+      ]},
+      {id: 'other', title: '共享所在组合', members: [{sessionId: 'archive-shared', title: '共享会话'},
+        {sessionId: 'retained', title: '保留对话', retainedChat: true, createdByWorkbench: true}]},
+    ].map((group) => ({entry: 'standalone', sourceCwd: cwd, ...group, workspaceId: 'project', createdAt: '2025-01-01',
+      members: group.members ?? [{sessionId: group.id + '-session', title: group.title + '成员'}]}))
+    let groupListBehavior = 'pending'
+    let groupListRead
+    const groupListReply = (value) => ({status: 200, text: async () => JSON.stringify({ok: true, value})})
+    let dissolveBlocked = true
+    const documentEvents = new EventTarget()
+    const groupDocument = Object.assign(dialogDocument(groupBody), {
+      createDocumentFragment: element,
+      querySelector: () => row,
+      visibilityState: 'visible',
+      addEventListener: documentEvents.addEventListener.bind(documentEvents),
+      removeEventListener: documentEvents.removeEventListener.bind(documentEvents),
+    })
+    const StateDot = () => {}
+    let renderedDots = []
+    let unmounted = false
+    const createElement = groupDocument.createElement
+    groupDocument.createElement = tag => {
+      const node = createElement(tag)
+      node.querySelectorAll = selector => {
+        if (selector !== '[data-dsh-workbench-status] .dsh-project-workbenches__status') return []
+        function collect(parent) {
+          return parent.children.flatMap(child => {
+            if (child.className !== 'dsh-project-workbenches__status') return collect(child)
+            return parent.getAttribute('data-dsh-workbench-status') ? [{parentElement: parent}] : []
           })
-          if (groupListBehavior === 'error') {
-            return {status: 500, text: async () => JSON.stringify({ok: false, error: {message: '暂时无法读取列表。'}})}
-          }
-          value = groupFixtures
-          break
-        case 'comparison.workbench.archive':
-          value = {id: payload.runId, archivedAt: '2026-11-19T09:00:00.000Z'}
-          groupFixtures.find(group => group.id === payload.runId).archivedAt = value.archivedAt
-          break
-        case 'comparison.workbench.unarchive':
-          delete groupFixtures.find(group => group.id === payload.runId).archivedAt
-          value = {id: payload.runId}
-          break
-        case 'comparison.workbench.dissolve': {
-          assert.deepEqual(payload, {runId: 'dissolve'})
-          if (dissolveBlocked) {
-            dissolveBlocked = false
-            return {status: 409, text: async () => JSON.stringify({ok: false, error: {message: '会话仍在执行，请稍后重试。'}})}
-          }
-          groupFixtures.splice(groupFixtures.findIndex(group => group.id === payload.runId), 1)
-          value = {dissolved: true}
-          break
         }
-        case 'comparison.workbench.delete.preview':
-          value = {title: groupFixtures.find(group => group.id === payload.runId).title, directories: ['/project'],
-            workbenches: [], token: payload.runId + '-token', requiresRestart: false,
-            sessionCount: 2, preservedSessionCount: 1}
-          break
-        case 'comparison.workbench.delete':
-          if (payload.runId === 'legacy') {
-            groupFixtures.find(group => group.id === payload.runId).deletionPending = true
-            value = {status: 'pending'}
-          } else {
-            if (payload.runId === 'failed') {
-              return {status: 409, text: async () => JSON.stringify({ok: false, error: {message: '删除失败'}})}
-            }
-            if (payload.runId === 'late') await lateDelete
-            const index = groupFixtures.findIndex(group => group.id === payload.runId)
-            assert.notEqual(index, -1)
-            groupFixtures.splice(index, 1)
-            value = {status: 'removed'}
-          }
-          break
-        default: assert.fail('Unexpected method ' + method)
+        return collect(node)
       }
+      return node
+    }
+    const draftKey = 'dsh-multipane:web-chat:broadcast:run:dissolve'
+    const drafts = new Map([[draftKey, 'web'], [draftKey + '-other', 'keep']])
+    const {panels: groupPanels} = await loadClient(dialogReact, {
+      localStorage: {getItem: key => drafts.get(key) ?? null, removeItem: key => drafts.delete(key)},
+      document: groupDocument,
+      AbortController,
+      Event,
+      addEventListener: changeEvents.addEventListener.bind(changeEvents),
+      dispatchEvent: changeEvents.dispatchEvent.bind(changeEvents),
+      removeEventListener: changeEvents.removeEventListener.bind(changeEvents),
+      matchMedia: () => ({matches: reducedMotion}),
+      requestAnimationFrame(callback) { nextFrame = callback; return 1 },
+      cancelAnimationFrame() { nextFrame = undefined },
+      MutationObserver: class { observe() {} disconnect() {} },
+      queueMicrotask,
+      setTimeout(callback, delay) { timers.set(++timerId, {callback, delay}); return timerId },
+      clearTimeout(id) { timers.delete(id) },
+      async fetch(url, {body, signal}) {
+        assert.ok(url.startsWith('/qask/api/'))
+        const method = 'comparison.' + url.split('/').at(-1)
+        const payload = JSON.parse(body)
+        groupRequests.push({method, payload})
+        let value
+        switch (method) {
+          case 'comparison.workbenches':
+            assert.equal(payload.archiveFilter, 'all')
+            if (groupListBehavior === 'pending') return new Promise(resolve => {
+              groupListRead = {signal, respond: (groups) => resolve(groupListReply(groups))}
+            })
+            if (groupListBehavior === 'error') {
+              return {status: 500, text: async () => JSON.stringify({ok: false, error: {message: '暂时无法读取列表。'}})}
+            }
+            value = groupFixtures
+            break
+          case 'comparison.workbench.archive':
+            value = {id: payload.runId, archivedAt: '2026-11-19T09:00:00.000Z'}
+            groupFixtures.find(group => group.id === payload.runId).archivedAt = value.archivedAt
+            break
+          case 'comparison.workbench.unarchive':
+            delete groupFixtures.find(group => group.id === payload.runId).archivedAt
+            value = {id: payload.runId}
+            break
+          case 'comparison.workbench.dissolve': {
+            assert.deepEqual(payload, {runId: 'dissolve'})
+            if (dissolveBlocked) {
+              dissolveBlocked = false
+              return {status: 409, text: async () => JSON.stringify({ok: false, error: {message: '会话仍在执行，请稍后重试。'}})}
+            }
+            groupFixtures.splice(groupFixtures.findIndex(group => group.id === payload.runId), 1)
+            value = {dissolved: true}
+            break
+          }
+          case 'comparison.workbench.delete.preview':
+            value = {title: groupFixtures.find(group => group.id === payload.runId).title, directories: ['/project'],
+              workbenches: [], token: payload.runId + '-token', requiresRestart: false,
+              sessionCount: 2, preservedSessionCount: 1}
+            break
+          case 'comparison.workbench.delete':
+            if (payload.runId === 'legacy') {
+              groupFixtures.find(group => group.id === payload.runId).deletionPending = true
+              value = {status: 'pending'}
+            } else {
+              if (payload.runId === 'failed') {
+                return {status: 409, text: async () => JSON.stringify({ok: false, error: {message: '删除失败'}})}
+              }
+              if (payload.runId === 'late') await lateDelete
+              const index = groupFixtures.findIndex(group => group.id === payload.runId)
+              assert.notEqual(index, -1)
+              groupFixtures.splice(index, 1)
+              value = {status: 'removed'}
+            }
+            break
+          default: assert.fail('Unexpected method ' + method)
+        }
+        return {status: 200, text: async () => JSON.stringify({ok: true, value})}
+      },
+    }, {
+      panelInfo: {
+        getSnapshot: () => ({activePanelId: activePanel}),
+        subscribe(listener) { panelChanged = listener; return () => { panelChanged = undefined } },
+      },
+      selectPanel(id) {
+        activePanel = id
+        navigation.push(['panel', id])
+        panelChanged?.()
+      },
+    }, {
+      sessions: {list: {getSnapshot: () => ({byId: {
+        ordinary: {updatedAt: ordinaryTime},
+        'archive-exclusive': {updatedAt: memberUpdatedAt, running: sessionRunning,
+          retainedBy: {mainView: Number(activeNativeSessionId === 'archive-exclusive')}},
+        'archive-pinned': {updatedAt: memberUpdatedAt + 3_600_000, blank: true,
+          retainedBy: {mainView: Number(activeNativeSessionId === 'archive-pinned')}},
+      }, projectionsBySession: {
+        'archive-exclusive': {values: {subagentCatalog: [{id: 'child'}]}},
+        'archive-source': {values: {subagentCatalog: [{id: 'child'}]}},
+      }}), subscribe(listener) { sessionListChanged = listener; return () => { sessionListChanged = undefined } }}},
+      get(name) {
+        if (name === 'uiWorkspace') return {openSession(id) {
+          navigation.push(['session', id])
+          activeNativeSessionId = id
+          if (sessionStatuses.has(id)) setSessionStatuses([...sessionStatuses].filter(([sessionId]) => sessionId !== id))
+        }}
+        if (name === 'contextMenus' && nativeMenusAvailable) return menus
+        if (name === 'workspaces') return {list: {
+          getSnapshot: () => ({pinnedSessionIds: ['archive-pinned'], items: [{workspaceId: 'project', path: workspacePath}]}),
+          subscribe(listener) { workspaceChanged = listener; return () => { workspaceChanged = undefined } },
+        }}
+      },
+      inject(names, callback) {
+        if (names.includes('contextMenus')) callback({get: () => menus, effect: (register) => register()})
+        if (names.includes('uiSession.sessionStatus')) callback({
+          get: () => ({sessionStatus: nativeSessionStatus}), effect: register => register(),
+        })
+      },
+      effect(callback, label) {
+        if (label === 'qask: project workbench rows') disposeGroupRows = callback()
+        else if (label === 'qask: panel selection') callback()
+      },
+    }, {modules: {
+      '@deepseek-ai/dsh-client-ui-primitives': {StateDot},
+      'react-dom/client': {createRoot: () => ({
+        render(nodes) { renderedDots = nodes },
+        unmount() { unmounted = true },
+      })},
+      'react-dom': {createPortal: (node, slot) => ({node, slot})},
+    }})
+    function findElement(node, matches) {
+      if (matches(node)) return node
+      return node.children.map((child) => findElement(child, matches)).find(Boolean)
+    }
+    const findAction = (node, label) => findElement(node, (child) => child.getAttribute('aria-label') === label)
+    function showGroup(title, runId) {
+      findAction(section, '打开工作台 ' + title).click()
+      assert.equal(activePanel, 'multipane')
+      const {props} = groupPanels.get(activePanel)({})
+      assert.equal(props.intent.runId, runId)
+      props.onVisibleRun(props.intent.key, runId)
+      navigation.length = 0
+      return props
+    }
+
+    const currentDialog = () => findNode(groupBody, (node) => node.tagName === 'DIALOG')
+    const dialogButton = (text) => findNode(currentDialog(), (node) => node.tagName === 'BUTTON' && node.textContent === text)
+    const dialogSubject = () => findNode(currentDialog(), node => node.id === 'multipane-delete-subject')
+    const dialogHeading = () => findNode(currentDialog(), (node) => node.tagName === 'H2')
+    const dialogDescription = () => findNode(currentDialog(), node => node.id === 'multipane-delete-description')
+    const dialogDetails = () => {
+      const dialog = currentDialog()
+      return dialog && (dialog.children[0].children[1].children.find((node) => node.className === 'dsh-comparison__session-delete-details'))
+    }
+    const settleGroupDialog = () => new Promise(setImmediate)
+
+    async function prepareGroupDeletion(title) {
+      const action = findAction(section, '删除组合会话「' + title + '」')
+      assert.equal(action.type, 'button')
+      action.click()
+      assert.ok(currentDialog()?.open, 'the native confirmation opens as a modal')
+      return {
+        heading: dialogHeading,
+        description: dialogDescription,
+        details: dialogDetails,
+        settle: settleGroupDialog,
+      }
+    }
+
+    await flushSidebar()
+    const firstGroupRead = groupListRead
+    assert.equal(runSidebarTimer(), 12_000)
+    await new Promise(setImmediate)
+    assert.equal(firstGroupRead.signal.aborted, true, 'a stalled first read is cancelled')
+    const retryGroupList = () => findAction(section, '重试加载工作台')
+    assert.match(section.textContent, /无法加载工作台/)
+    assert.equal(nativeRows[0].getAttribute('data-dsh-workbench-grouped-session'), undefined)
+    retryGroupList().click()
+    retryGroupList().click()
+    await flushSidebar()
+    assert.notEqual(groupListRead, firstGroupRead)
+    assert.match(section.textContent, /正在重新加载工作台/)
+    assert.equal(retryGroupList().getAttribute('aria-disabled'), 'true')
+    retryGroupList().click()
+    groupListBehavior = 'ready'
+    groupListRead.respond(groupFixtures)
+    await new Promise(setImmediate)
+    assert.equal(retryGroupList(), undefined)
+    assert.equal(timers.size, 0, 'repeated retry clicks do not queue more requests')
+    const archiveGroupRow = findAction(section, '打开工作台 归档组合')
+    assert.ok(archiveGroupRow)
+    assert.ok(findAction(section, '打开工作台 没有成员的记录'))
+    assert.equal(findAction(section, '展开 没有成员的记录'), undefined)
+    firstGroupRead.respond([])
+    await new Promise(setImmediate)
+    assert.equal(findAction(section, '打开工作台 归档组合'), archiveGroupRow, 'late timed-out data cannot replace recovered rows')
+    const order = () => section.children.slice(1, 4).map(child =>
+      child.getAttribute('data-row-key') ?? findElement(child, node => node.dataset?.dshWorkbenchId)?.dataset.dshWorkbenchId)
+    assert.deepEqual(order(), ['session:archive-pinned', 'session:ordinary', 'archive'])
+    ordinaryTime = memberUpdatedAt - 1000
+    sessionListChanged()
+    await new Promise(setImmediate)
+    assert.deepEqual(order(), ['session:archive-pinned', 'archive', 'session:ordinary'],
+      'member activity interleaves groups with native sessions even within the same displayed hour')
+    const requestsBeforeActivity = groupRequests.length
+    sessionRunning = true
+    sessionListChanged()
+    workspaceChanged()
+    await new Promise(setImmediate)
+    assert.equal(timers.size, 0, 'session activity and unchanged workspace structure do not schedule a list reload')
+    assert.equal(groupRequests.length, requestsBeforeActivity)
+    sessionRunning = false
+    sessionListChanged()
+    groupListBehavior = 'error'
+    workspacePath = cwd + '/updated-project'
+    workspaceChanged()
+    await flushSidebar()
+    assert.match(section.textContent, /工作台列表未更新/)
+    assert.doesNotMatch(section.textContent, /无法加载工作台/)
+    assert.ok(findAction(section, '打开工作台 归档组合'), 'already loaded workbenches are still available')
+    assert.equal(nativeRows[0].getAttribute('data-dsh-workbench-grouped-session'), '')
+    assert.deepEqual(archiveNotices, [], 'a background failure does not show a toast')
+    groupListBehavior = 'pending'
+    retryGroupList().click()
+    await flushSidebar()
+    assert.equal(retryGroupList().getAttribute('aria-disabled'), 'true')
+    assert.ok(findAction(section, '打开工作台 归档组合'))
+    groupListBehavior = 'ready'
+    groupListRead.respond(groupFixtures)
+    await new Promise(setImmediate)
+    assert.equal(retryGroupList(), undefined)
+    const groupTime = () => findElement(findAction(section, '打开工作台 归档组合'), node => node.tagName === 'TIME')
+    const groupStatus = () => findAction(section, '打开工作台 归档组合').getAttribute('data-dsh-workbench-status')
+    assert.equal(groupStatus(), undefined, 'idle does not display a status')
+    setSessionStatuses([['archive-pinned', {running: true, completionUnread: true, pendingInteraction: {kind: 'approval'}}]])
+    await new Promise(setImmediate)
+    assert.equal(groupStatus(), undefined, 'blank sessions have no visible status, just like DSH')
+    const groupDot = () => renderedDots.find(({slot}) =>
+      slot.parentElement === findAction(section, '打开工作台 归档组合'))?.node
+    assert.equal(groupTime().textContent, '1小时')
+    assert.equal(groupTime().getAttribute('datetime'), new Date(memberUpdatedAt).toISOString(), 'recent activity includes non-blank members')
+    setSessionStatuses([['archive-exclusive', {running: true, completionUnread: false}]])
+    await new Promise(setImmediate)
+    assert.equal(groupStatus(), 'ongoing')
+    assert.equal(groupDot().type, StateDot)
+    assert.equal(groupDot().props.state, 'ongoing')
+    assert.equal(groupTime().textContent, '1小时', 'running marker does not replace the time')
+    setSessionStatuses([
+      ['archive-exclusive', {running: false, completionUnread: true}],
+      ['archive-source', {running: true, completionUnread: false}],
+    ])
+    await new Promise(setImmediate)
+    assert.equal(groupStatus(), 'ongoing', 'a running member takes priority')
+    assert.match(findAction(section, '打开工作台 归档组合').getAttribute('aria-description'), /有成员完成待查看/)
+    setSessionStatuses([
+      ['archive-exclusive', {running: false, completionUnread: true, pendingInteraction: {kind: 'approval'}}],
+      ['archive-source', {running: true, completionUnread: false, pendingInteraction: {kind: 'question'}}],
+      ['child', {running: true, completionUnread: false}],
+    ])
+    await new Promise(setImmediate)
+    assert.equal(groupStatus(), 'warning', 'pending interactions outrank running and completed')
+    assert.equal(groupDot().props.state, 'warning')
+    const warning = findAction(section, '打开工作台 归档组合')
+    assert.match(warning.getAttribute('aria-description'), /待回答.*待审批.*进行中.*1 个子智能体运行中.*有成员完成待查看/)
+    assert.match(warning.textContent, /2 项待处理/)
+    assert.equal(groupTime(), undefined, 'pending label replaces the time')
+    setSessionStatuses([['child', {running: true, completionUnread: false}]])
+    await new Promise(setImmediate)
+    assert.equal(groupStatus(), 'ongoing', 'a subagent can keep a group active by itself')
+    const failedTurn = ['archive-exclusive', {running: false, completionUnread: true, completionFailed: true}]
+    setSessionStatuses([failedTurn, ['archive-source', {running: true}]])
+    await new Promise(setImmediate)
+    assert.equal(groupStatus(), 'ongoing')
+    assert.match(findAction(section, '打开工作台 归档组合').getAttribute('aria-description'), /运行出错/)
+    setSessionStatuses([failedTurn, ['archive-source', {completionUnread: true}]])
+    await new Promise(setImmediate)
+    assert.equal(groupStatus(), 'error')
+    assert.equal(groupDot().props.state, 'error')
+    setSessionStatuses([['archive-exclusive', {running: false, completionUnread: true}]])
+    await new Promise(setImmediate)
+    assert.equal(groupStatus(), 'done')
+    assert.equal(groupDot().props.state, 'done')
+    assert.equal(groupTime().textContent, '1小时', 'time returns after pending interactions finish')
+    assert.equal(findAction(section, '展开 归档组合').getAttribute('aria-expanded'), 'false')
+    findAction(section, '展开 归档组合').click()
+    const completedMember = findAction(section, '打开会话 专属会话')
+    assert.equal(completedMember.getAttribute('data-dsh-workbench-status'), 'done')
+    assert.equal(findElement(completedMember, node => node.tagName === 'TIME').textContent, '1小时')
+    completedMember.click()
+    await new Promise(setImmediate)
+    assert.deepEqual(navigation.pop(), ['session', 'archive-exclusive'])
+    assert.equal(groupStatus(), undefined, 'the host clears the completion after opening the session')
+    assert.equal(findAction(section, '打开会话 专属会话').getAttribute('data-dsh-workbench-status'), undefined)
+    assert.equal(findAction(section, '打开会话 专属会话').getAttribute('aria-current'), 'true')
+    const groupRow = () => findAction(section, '打开工作台 归档组合')
+    const childRow = () => findAction(section, '打开会话 专属会话')
+    assert.equal(groupRow().getAttribute('role'), 'treeitem')
+    assert.equal(childRow().getAttribute('aria-selected'), 'true')
+    assert.equal(groupRow().getAttribute('aria-selected'), 'false')
+    findAction(section, '收起 归档组合').click()
+    assert.equal(groupRow().getAttribute('aria-selected'), 'true', 'collapsed group represents its hidden active member')
+    assert.equal(childRow().getAttribute('aria-selected'), 'false')
+    findAction(section, '展开 归档组合').click()
+    assert.equal(childRow().getAttribute('aria-selected'), 'true')
+    assert.equal(groupRow().getAttribute('aria-selected'), 'false')
+    assert.equal(timers.size, 0, 'session status updates do not refetch groups')
+
+    const transcript = (id, run = 'archive', hidden = false) => ({
+      dataset: {multipaneNativeConversation: id},
+      closest: selector => selector.includes('data-comparison-run') ? {dataset: {comparisonRun: run}} : hidden ? {} : null,
+      getClientRects: () => [{}],
+    })
+    let sourceHidden = true
+    groupDocument.querySelectorAll = () => [transcript('archive-exclusive'), transcript('archive-source', 'archive', sourceHidden)]
+    const completion = {running: false, completionUnread: true}
+    setSessionStatuses([['retained', completion]])
+    await new Promise(setImmediate)
+    assert.equal(findAction(section, '打开工作台 共享所在组合').getAttribute('data-dsh-workbench-status'), undefined)
+    assert.equal(findAction(section, '打开会话 保留对话').getAttribute('data-dsh-workbench-status'), 'done')
+    const exclusiveCompletion = ['archive-exclusive', completion]
+    const sourceCompletion = ['archive-source', completion]
+    const memberStatus = title => findAction(section, '打开会话 ' + title).getAttribute('data-dsh-workbench-status')
+    setSessionStatuses([exclusiveCompletion, sourceCompletion])
+    nativeRows[1].setAttribute('aria-selected', 'true')
+    assert.equal(showGroup('没有成员的记录', 'empty').intent.startInResults, true)
+    const archiveView = showGroup('归档组合', 'archive')
+    assert.equal(archiveView.intent.startInResults, false)
+    const paintStatus = async () => {
+      const paint = nextFrame
+      nextFrame = undefined
+      paint?.()
+      await new Promise(setImmediate)
+    }
+    archiveView.onVisibleSession(archiveView.intent.key, 'archive-exclusive')
+    await paintStatus()
+    assert.equal(memberStatus('专属会话'), undefined, 'the viewed pane is acknowledged through the host')
+    assert.equal(groupRow().getAttribute('aria-selected'), 'true')
+    assert.equal(childRow().getAttribute('aria-selected'), 'false', 'the full workbench owns selection even with a focused pane')
+    assert.equal(nativeRows[1].getAttribute('aria-selected'), undefined)
+    assert.equal(nativeRows[1].getAttribute('data-dsh-workbench-background-session'), 'session:archive-source')
+    nativeRows[1].setAttribute('aria-selected', 'false')
+    nativeRows[2].setAttribute('aria-selected', 'true')
+    sessionListChanged()
+    await paintStatus()
+    assert.equal(nativeRows[1].getAttribute('data-dsh-workbench-background-session'), undefined)
+    assert.equal(nativeRows[2].getAttribute('aria-selected'), undefined, 'native focus changes behind the workbench stay masked')
+    assert.equal(memberStatus('来源会话'), 'done', 'a hidden pane remains unread')
+    assert.equal(groupStatus(), 'done')
+
+    groupDocument.visibilityState = 'hidden'
+    documentEvents.dispatchEvent(new Event('visibilitychange'))
+    sourceHidden = false
+    archiveView.onVisibleSession(archiveView.intent.key, 'archive-source')
+    await paintStatus()
+    assert.equal(groupStatus(), 'done', 'a hidden workbench does not acknowledge its selected pane')
+    groupDocument.visibilityState = 'visible'
+    documentEvents.dispatchEvent(new Event('visibilitychange'))
+    await paintStatus()
+    assert.equal(groupStatus(), undefined, 'reading the last unread pane clears the group marker')
+    assert.equal(sessionStatuses.get('archive-source').completionUnread, true, 'DSH still owns the native reminder')
+    assert.equal(groupTime().textContent, '1小时')
+
+    setSessionStatuses([['archive-source', {running: true, completionUnread: false}]])
+    await paintStatus()
+    changeEvents.dispatchEvent(new Event('blur'))
+    assert.equal(groupDocument.visibilityState, 'visible')
+    setSessionStatuses([sourceCompletion])
+    await paintStatus()
+    assert.equal(memberStatus('来源会话'), 'done', 'a pane completing while the DSH window is blurred remains unread')
+    assert.equal(groupStatus(), 'done')
+    changeEvents.dispatchEvent(new Event('focus'))
+    await paintStatus()
+    assert.equal(groupStatus(), undefined, 'a focused conversation acknowledges its completion')
+
+    setSessionStatuses([['archive-exclusive', {running: true, completionUnread: false}]])
+    await paintStatus()
+    assert.equal(groupStatus(), 'ongoing')
+    setSessionStatuses([exclusiveCompletion])
+    await paintStatus()
+    assert.equal(memberStatus('专属会话'), undefined, 'a visible second pane clears even without focus')
+    archiveView.onVisibleSession(archiveView.intent.key, 'archive-exclusive')
+    await paintStatus()
+    assert.equal(groupStatus(), undefined)
+    const readMarks = []
+    nativeSessionStatus.mark = async (id, unread) => { readMarks.push([id, unread]) }
+    groupDocument.querySelectorAll = () => [transcript('archive-exclusive', 'other'), transcript('archive-source', 'archive', true)]
+    setSessionStatuses([])
+    setSessionStatuses([exclusiveCompletion, sourceCompletion])
+    nextFrame()
+    assert.deepEqual(readMarks, [], 'the selected pane has not rendered yet')
+    archiveView.onVisibleSession(archiveView.intent.key, 'archive-source')
+    changeEvents.dispatchEvent(new Event('blur'))
+    nextFrame()
+    assert.deepEqual(readMarks, [], 'losing focus before paint preserves unread status')
+    groupDocument.querySelectorAll = () => [transcript('archive-source'), transcript('archive-shared'),
+      transcript('ordinary'), transcript('archive-exclusive', 'other')]
+    setSessionStatuses([exclusiveCompletion, sourceCompletion, ['archive-shared', completion], ['ordinary', completion]])
+    changeEvents.dispatchEvent(new Event('focus'))
+    nextFrame()
+    assert.deepEqual(readMarks, [], 'never write native, shared, unrelated, or another run’s read marks')
+    await new Promise(setImmediate)
+    assert.equal(memberStatus('共享会话'), undefined)
+    assert.equal(findAction(section, '打开工作台 共享所在组合').getAttribute('data-dsh-workbench-status'), 'done')
+    groupDocument.querySelectorAll = () => [transcript('archive-exclusive'), transcript('archive-source')]
+    readingReady = false
+    setSessionStatuses([exclusiveCompletion, sourceCompletion])
+    await paintStatus()
+    assert.deepEqual(readMarks, [], 'wait for DSH to accept read marks')
+    readingReady = true
+    notifyReady()
+    await paintStatus()
+    assert.deepEqual(readMarks, [['archive-exclusive', false]])
+    await new Promise(setImmediate)
+    assert.equal(groupStatus(), 'done', 'only a host update clears the reminder')
+    setSessionStatuses([])
+    setSessionStatuses([exclusiveCompletion])
+    archiveView.onVisibleSession(archiveView.intent.key)
+    await paintStatus()
+    assert.equal(readMarks.length, 1, 'leaving the conversation before paint cancels the read')
+    setSessionStatuses([])
+    delete nativeSessionStatus.mark
+    findAction(section, '收起 归档组合').click()
+
+    for (const [id, title] of [['legacy', '旧组合'], ['adopted', '已采用组合']]) {
+      showGroup(title, id)
+      await new Promise(setImmediate)
+      assert.equal(findAction(section, '打开工作台 ' + title).getAttribute('aria-current'), 'true')
+      const groupDialog = await prepareGroupDeletion(title)
+      assert.equal(dialogButton('永久删除组合会话').disabled, true)
+      await settleGroupDialog()
+      assert.equal(groupDialog.heading().textContent, '永久删除组合会话')
+      assert.equal(dialogSubject().textContent, title)
+      assert.match(groupDialog.description().textContent, /2 个会话的聊天消息/)
+      assert.match(groupDialog.details().textContent, /独立的来源会话.*共 1 个/)
+      assert.match(groupDialog.details().textContent, /原项目、工作树、分支和未提交的改动都会保留/)
+      assert.ok(findNode(groupDialog.details(), (node) => node.textContent === '/project'))
+      assert.deepEqual(groupRequests.at(-1), {method: 'comparison.workbench.delete.preview', payload: {runId: id}})
+      dialogButton('永久删除组合会话').click()
+      await settleGroupDialog()
+      assert.deepEqual(groupRequests.at(-1), {method: 'comparison.workbench.delete', payload: {runId: id, token: id + '-token'}})
+      if (id === 'legacy') {
+        assert.deepEqual(navigation, [], 'pending deletion keeps the visible group open')
+        assert.ok(currentDialog(), 'pending deletion keeps the dialog open')
+        assert.equal(groupDialog.description().textContent, '重新核对后再确认删除。')
+        assert.match(currentDialog().textContent, /删除尚未完成，请重新核对后再试。/)
+        assert.doesNotMatch(currentDialog().textContent, /重启|退出并重新打开|已安排/)
+        assert.equal(dialogButton('永久删除组合会话').disabled, true)
+        const status = findNode(currentDialog(), (node) => node.getAttribute?.('role') === 'status')
+        assert.equal(status.hidden, true, 'pending deletion hides the in-progress announcement')
+        assert.equal(groupDocument.activeElement, dialogButton('重新核对'), 'incomplete deletion focuses retry')
+        dialogButton('取消').click()
+      } else {
+        assert.deepEqual(navigation, [['panel', null]], 'removing the visible standalone group returns to the native panel')
+      }
+      await settleGroupDialog()
+      assert.equal(currentDialog(), undefined)
+      await flushSidebar()
+      assert.equal(groupRequests.at(-1).method, 'comparison.workbenches')
+      assert.equal(Boolean(findAction(section, '删除组合会话「' + title + '」')), id === 'legacy')
+    }
+    assert.ok(findElement(section, (child) => child.textContent === '待删除'))
+    assert.equal(findAction(section, '打开工作台 旧组合').disabled, true)
+    assert.equal(findAction(section, '打开会话 旧组合成员').disabled, true)
+    const retry = await prepareGroupDeletion('旧组合')
+    assert.deepEqual(groupRequests.at(-1), {method: 'comparison.workbench.delete.preview', payload: {runId: 'legacy'}})
+    dialogButton('取消').click()
+    await settleGroupDialog()
+
+    showGroup('删除失败组合', 'failed')
+    const failed = await prepareGroupDeletion('删除失败组合')
+    await settleGroupDialog()
+    dialogButton('永久删除组合会话').click()
+    await settleGroupDialog()
+    assert.ok(currentDialog(), 'a failed deletion keeps the dialog open')
+    assert.match(findNode(currentDialog(), (node) => node.getAttribute?.('role') === 'alert').textContent, /删除失败/)
+    assert.deepEqual(navigation, [], 'failed deletion keeps the visible group open')
+    dialogButton('取消').click()
+    await settleGroupDialog()
+
+    const background = await prepareGroupDeletion('后台组合')
+    await settleGroupDialog()
+    dialogButton('永久删除组合会话').click()
+    await settleGroupDialog()
+    assert.equal(currentDialog(), undefined)
+    assert.deepEqual(navigation, [], 'removing a background group keeps the visible group open')
+    await flushSidebar()
+
+    assert.equal(showGroup('任务组合', 'task').intent.startInResults, true)
+    const taskDialog = await prepareGroupDeletion('任务组合')
+    await settleGroupDialog()
+    assert.ok(taskDialog.heading())
+    dialogButton('永久删除组合会话').click()
+    await settleGroupDialog()
+    assert.deepEqual(navigation, [['panel', null], ['session', 'task-source']], 'removing the visible task returns to its source')
+    await flushSidebar()
+
+    const lateView = showGroup('延迟删除组合', 'late')
+    const late = await prepareGroupDeletion('延迟删除组合')
+    await settleGroupDialog()
+    dialogButton('永久删除组合会话').click()
+    assert.equal(groupRequests.at(-1).payload.runId, 'late')
+    let escapePrevented = false
+    currentDialog().dispatch('cancel', {preventDefault() { escapePrevented = true }})
+    assert.equal(escapePrevented, true)
+    assert.equal(currentDialog().open, true, 'Escape cannot close the dialog while deletion is in progress')
+    lateView.onExit()
+    assert.equal(activePanel, null)
+    releaseLateDelete()
+    await settleGroupDialog()
+    assert.equal(currentDialog(), undefined)
+    assert.deepEqual(navigation, [['panel', null]], 'a late deletion result does not navigate again after leaving the panel')
+    await flushSidebar()
+
+    nativeMenusAvailable = true
+    changeEvents.dispatchEvent(new Event('qask-workbenches-changed'))
+    await flushSidebar()
+    const menuTarget = registeredMenus.get('qask.workbench')
+    assert.equal(menuTarget.resolve({runId: 'archive'}).length, 0, 'a run ID alone does not authorize a menu')
+    findAction(section, '组合会话操作 归档组合').click()
+    assert.deepEqual(Array.from(menuTarget.resolve(openedMenus.at(-1).target.value), action => action.label),
+      ['重命名', '归档', '解散组合，保留会话', '永久删除组合会话'])
+    findAction(section, '组合会话操作 旧组合').click()
+    assert.deepEqual(Array.from(menuTarget.resolve(openedMenus.at(-1).target.value), action => action.label), ['永久删除组合会话'])
+    const name = findAction(section, '打开工作台 归档组合')
+    const label = name.children[0]
+    Object.assign(label, {scrollLeft: 0, scrollWidth: 150, clientWidth: 100})
+    name.dispatch('focus')
+    assert.equal(label.scrollLeft, 50, 'keyboard focus reveals the end immediately with reduced motion')
+    name.dispatch('blur')
+    assert.equal(label.scrollLeft, 0)
+    reducedMotion = false
+    const nameRow = findElement(section, child => child.children.includes(name))
+    nameRow.dispatch('pointerenter', {pointerType: 'mouse'})
+    nextFrame(100)
+    nextFrame(1100)
+    assert.equal(label.scrollLeft, 30, 'pointer hover scrolls at the native speed')
+    nextFrame(2100)
+    assert.equal(label.scrollLeft, 50)
+    nameRow.dispatch('pointerleave')
+    assert.equal(label.scrollLeft, 0)
+    let keyboardMenuHandled = false
+    name.dispatch('keydown', {key: 'F10', shiftKey: true, stopPropagation() {}, preventDefault() { keyboardMenuHandled = true }})
+    assert.equal(keyboardMenuHandled, true)
+    assert.deepEqual(structuredClone(openedMenus.at(-1)), {target: {kind: 'qask.workbench', value: {runId: 'archive', displayTitle: '归档组合'}},
+      point: {x: 12, y: 34}})
+    const exclusiveMember = findAction(section, '打开会话 专属会话')
+    exclusiveMember.dispatch('contextmenu', {clientX: 31, clientY: 51, preventDefault() {}, stopPropagation() {}})
+    assert.deepEqual(structuredClone(openedMenus.at(-1)), {target: {kind: 'session', value: {sessionId: 'archive-exclusive', displayTitle: '专属会话'}},
+      point: {x: 31, y: 51}})
+    findAction(section, '更多操作 专属会话').click()
+    assert.deepEqual(structuredClone(openedMenus.at(-1)), {target: {kind: 'session', value: {sessionId: 'archive-exclusive', displayTitle: '专属会话'}},
+      point: {x: 12, y: 34}})
+    assert.equal(nativeRows[0].getAttribute('data-dsh-workbench-grouped-session'), '')
+    const beforeArchiveEvent = changeCount
+    findAction(section, '归档组合会话 归档组合').click()
+    await new Promise(setImmediate)
+    assert.deepEqual(groupRequests.at(-1), {method: 'comparison.workbench.archive', payload: {runId: 'archive'}})
+    assert.equal(changeCount, beforeArchiveEvent + 1, 'successful archive refreshes both views through the shared event')
+    await flushSidebar()
+    assert.equal(findAction(section, '打开工作台 归档组合'), undefined)
+    assert.ok(findAction(section, '打开工作台 共享所在组合'))
+    assert.deepEqual(nativeRows.map(session => session.getAttribute('data-dsh-workbench-grouped-session')), [undefined, undefined, undefined, undefined])
+
+    const recoveredMember = groupFixtures.find(group => group.id === 'archive').members[0]
+    recoveredMember.showSeparately = true
+    assert.equal(archiveNotices.at(-1).success, true)
+    assert.equal(archiveNotices.at(-1).action.label, '撤销')
+    await archiveNotices.at(-1).action.run()
+    assert.deepEqual(groupRequests.at(-1), {method: 'comparison.workbench.unarchive',
+      payload: {runId: 'archive', archivedAt: '2026-11-19T09:00:00.000Z'}})
+    await flushSidebar()
+    assert.ok(findAction(section, '打开工作台 归档组合'))
+    assert.ok(findAction(section, '打开会话 专属会话'))
+    assert.equal(nativeRows[0].getAttribute('data-dsh-workbench-grouped-session'), undefined)
+    assert.equal(registeredMenus.has('session'), false, 'DSH must not contribute a worktree recovery action')
+
+    showGroup('待解散组合', 'dissolve')
+    findAction(section, '组合会话操作 待解散组合').click()
+    const nativeGroupMenu = openedMenus.at(-1)
+    assert.deepEqual(structuredClone(nativeGroupMenu.target), {kind: 'qask.workbench', value: {runId: 'dissolve', displayTitle: '待解散组合'}})
+    const action = menuTarget.resolve(nativeGroupMenu.target.value).find(item => item.id === 'dissolve')
+    const requestCount = groupRequests.length
+    action.run()
+    assert.equal(dialogHeading().textContent, '解散组合')
+    assert.equal(dialogSubject().textContent, '待解散组合')
+    assert.match(dialogDescription().textContent, /广播草稿和网页回执。各个会话、归档状态和工作树都会保留/)
+    dialogButton('取消').click()
+    await settleGroupDialog()
+    assert.equal(groupRequests.length, requestCount, 'opening and cancelling the confirmation leaves the combination alone')
+    action.run()
+    const confirmDissolve = dialogButton('解散组合')
+    assert.equal(confirmDissolve.textContent, '解散组合')
+    confirmDissolve.click()
+    await settleGroupDialog()
+    assert.ok(currentDialog())
+    assert.match(findNode(currentDialog(), (node) => node.getAttribute?.('role') === 'alert').textContent, /会话仍在执行/)
+    assert.deepEqual(navigation, [])
+    assert.equal(drafts.get(draftKey), 'web')
+    dialogButton('解散组合').click()
+    await settleGroupDialog()
+    assert.equal(drafts.has(draftKey), false)
+    assert.equal(drafts.get(draftKey + '-other'), 'keep')
+    assert.equal(currentDialog(), undefined)
+    assert.deepEqual(navigation, [['panel', null]])
+    assert.deepEqual(groupRequests.slice(requestCount), [
+      {method: 'comparison.workbench.dissolve', payload: {runId: 'dissolve'}},
+      {method: 'comparison.workbench.dissolve', payload: {runId: 'dissolve'}},
+    ])
+    await flushSidebar()
+    assert.equal(findAction(section, '打开工作台 待解散组合'), undefined)
+    assert.equal(nativeRows[1].getAttribute('aria-selected'), 'false', 'never restore a superseded native selection')
+    assert.equal(nativeRows[2].getAttribute('aria-selected'), 'true', 'leaving the workbench restores DSH selection')
+    assert.equal(nativeRows[2].getAttribute('data-dsh-workbench-background-session'), undefined)
+    groupListBehavior = 'pending'
+    workspacePath = cwd
+    workspaceChanged()
+    await flushSidebar()
+    disposeGroupRows()
+    assert.equal(unmounted, true)
+    await new Promise(setImmediate)
+    assert.equal(groupListRead.signal.aborted, true, 'disposal cancels a pending sidebar read')
+    assert.equal(timers.size, 0, 'disposal clears the request deadline')
+    assert.equal(findAction(section, '打开工作台 归档组合'), undefined)
+  })
+
+  const projectBody = element()
+  const projectDocument = dialogDocument(projectBody)
+  const providers = new Map()
+  const openedMenus = []
+  const requests = []
+  const navigation = []
+  const recoveryState = []
+  const recoveryEffects = []
+  let renderingRecovery = false
+  let nextHook = 0
+  let selected = null
+  const historyReact = {
+    ...dialogReact,
+    useRef: current => ({current}),
+    useState(initial) {
+      if (!renderingRecovery) return dialogReact.useState(initial)
+      const index = nextHook++
+      if (!(index in recoveryState)) recoveryState[index] = typeof initial === 'function' ? initial() : initial
+      return [recoveryState[index], next => {
+        recoveryState[index] = typeof next === 'function' ? next(recoveryState[index]) : next
+      }]
+    },
+    useEffect(effect) { if (renderingRecovery) recoveryEffects.push(effect) },
+  }
+  const group = {id: 'saved', entry: 'standalone', title: '已保存的工作台', sourceCwd: cwd, phase: 'ready', members: []}
+  const menus = {
+    register(spec) { providers.set(spec.target, spec); return () => providers.delete(spec.target) },
+    open(target) { openedMenus.push(target) },
+  }
+  const workspace = {openSession(sessionId) { navigation.push(['session', sessionId]) }}
+  const historyClient = await loadClient(historyReact, {
+    document: projectDocument, AbortController, AbortSignal,
+    async fetch(url, {body, signal}) {
+      const payload = JSON.parse(body)
+      requests.push({url, payload, signal})
+      let value
+      if (url.endsWith('/workbench.recovered')) {
+        value = [{id: 'lost', sourceCwd: cwd, members: [{sessionId: 'recovered', createdAt: 1, archived: false}]}]
+      } else if (url.endsWith('/workbench.delete.preview')) {
+        value = {title: group.title, directories: [cwd], workbenches: [group.title], token: 'reviewed', sessionCount: 1}
+      } else if (url.endsWith('/workbench.delete')) value = {status: 'removed'}
+      else assert.fail('unexpected request ' + url)
       return {status: 200, text: async () => JSON.stringify({ok: true, value})}
     },
   }, {
-    panelInfo: {
-      getSnapshot: () => ({activePanelId: activePanel}),
-      subscribe(listener) { panelChanged = listener; return () => { panelChanged = undefined } },
-    },
-    selectPanel(id) {
-      activePanel = id
-      navigation.push(['panel', id])
-      panelChanged?.()
-    },
+    panelInfo: {getSnapshot: () => ({activePanelId: selected})},
+    selectPanel(id) { selected = id; navigation.push(['panel', id]) },
   }, {
-    sessions: {list: {getSnapshot: () => ({byId: {
-      'archive-exclusive': {updatedAt: memberUpdatedAt, running: sessionRunning,
-        retainedBy: {mainView: Number(activeNativeSessionId === 'archive-exclusive')}},
-      'archive-pinned': {updatedAt: memberUpdatedAt + 3_600_000, blank: true,
-        retainedBy: {mainView: Number(activeNativeSessionId === 'archive-pinned')}},
-    }, projectionsBySession: {
-      'archive-exclusive': {values: {subagentCatalog: [{id: 'child'}]}},
-      'archive-source': {values: {subagentCatalog: [{id: 'child'}]}},
-    }}), subscribe(listener) { sessionListChanged = listener; return () => { sessionListChanged = undefined } }}},
-    get(name) {
-      if (name === 'uiWorkspace') return {openSession(id) {
-        navigation.push(['session', id])
-        activeNativeSessionId = id
-        if (sessionStatuses.has(id)) setSessionStatuses([...sessionStatuses].filter(([sessionId]) => sessionId !== id))
-      }}
-      if (name === 'contextMenus' && nativeMenusAvailable) return menus
-      if (name === 'workspaces') return {list: {
-        getSnapshot: () => ({pinnedSessionIds: ['archive-pinned'], items: [{workspaceId: 'project', path: workspacePath}]}),
-        subscribe(listener) { workspaceChanged = listener; return () => { workspaceChanged = undefined } },
-      }}
-    },
-    inject(names, callback) {
-      if (names.includes('contextMenus')) callback({get: () => menus, effect: (register) => register()})
-      if (names.includes('uiSession')) callback({get: () => ({sessionStatus: nativeSessionStatus}), effect: (register) => register()})
-    },
-    effect(callback, label) {
-      if (label === 'multipane: project workbench rows') disposeGroupRows = callback()
-      else if (label === 'multipane: panel selection') callback()
+    get: key => key === 'contextMenus' ? menus : key === 'uiWorkspace' ? workspace : undefined,
+    sessions: {list: {getSnapshot: () => ({byId: {recovered: {displayTitle: '恢复出的原生会话'}}})}},
+    effect() {},
+    inject(keys, callback) {
+      if (keys.includes('contextMenus')) callback({get: () => menus, effect: register => register()})
     },
   })
-  function findElement(node, matches) {
-    if (matches(node)) return node
-    return node.children.map((child) => findElement(child, matches)).find(Boolean)
-  }
-  const findAction = (node, label) => findElement(node, (child) => child.getAttribute('aria-label') === label)
-  function showGroup(title, runId) {
-    findAction(section, '打开工作台 ' + title).click()
-    assert.equal(activePanel, 'multipane')
-    const {props} = groupPanels.get(activePanel)({})
-    assert.equal(props.intent.runId, runId)
-    props.onVisibleRun(props.intent.key, runId)
-    navigation.length = 0
-    return props
-  }
+  const workbenchList = providers.get('workspace').resolve({path: cwd}).find(item => item.id === 'workbench-list')
+  assert.equal(workbenchList.label, '工作台列表')
+  workbenchList.run()
+  assert.equal(selected, historyClient.panelId)
+  const history = historyClient.panels.get(selected)({})
+  assert.equal(history.props.intent.cwd, cwd)
+  assert.equal(history.props.intent.startInHistory, true)
+  assert.equal(history.props.intent.runId, undefined)
+  assert.deepEqual(requests, [], 'opening project history does not create or restore a workbench')
 
-  const currentDialog = () => findNode(groupBody, (node) => node.tagName === 'DIALOG')
-  const dialogButton = (text) => findNode(currentDialog(), (node) => node.tagName === 'BUTTON' && node.textContent === text)
-  const dialogHeading = () => findNode(currentDialog(), (node) => node.tagName === 'H2')
-  const dialogDescription = () => findNode(currentDialog(), (node) => node.tagName === 'P')
-  const dialogDetails = () => {
-    const dialog = currentDialog()
-    return dialog && (dialog.children[0].children[1].children.find((node) => node.className === 'dsh-comparison__session-delete-details'))
-  }
-  const settleGroupDialog = () => new Promise(setImmediate)
-
-  async function prepareGroupDeletion(title) {
-    const action = findAction(section, '删除组合会话「' + title + '」')
-    assert.equal(action.type, 'button')
-    action.click()
-    assert.ok(currentDialog()?.open, 'the native confirmation opens as a modal')
-    return {
-      heading: dialogHeading,
-      description: dialogDescription,
-      details: dialogDetails,
-      settle: settleGroupDialog,
+  function findReact(node, predicate) {
+    if (!node || typeof node !== 'object') return
+    if (Array.isArray(node)) {
+      for (const child of node) {
+        const found = findReact(child, predicate)
+        if (found) return found
+      }
+      return
     }
+    return predicate(node) ? node : findReact(node.children, predicate)
   }
-
-  await flushSidebar()
-  const firstGroupRead = groupListRead
-  assert.equal(runSidebarTimer(), 12_000)
-  await new Promise(setImmediate)
-  assert.equal(firstGroupRead.signal.aborted, true, 'a stalled first read is cancelled')
-  const retryGroupList = () => findAction(section, '重试加载工作台')
-  assert.match(section.textContent, /无法加载工作台/)
-  assert.equal(nativeRows[0].getAttribute('data-dsh-workbench-grouped-session'), undefined)
-  retryGroupList().click()
-  retryGroupList().click()
-  await flushSidebar()
-  assert.notEqual(groupListRead, firstGroupRead)
-  assert.match(section.textContent, /正在重新加载工作台/)
-  assert.equal(retryGroupList().getAttribute('aria-disabled'), 'true')
-  retryGroupList().click()
-  groupListBehavior = 'ready'
-  groupListRead.respond(groupFixtures)
-  await new Promise(setImmediate)
-  assert.equal(retryGroupList(), undefined)
-  assert.equal(timers.size, 0, 'repeated retry clicks do not queue more requests')
-  const archiveGroupRow = findAction(section, '打开工作台 归档组合')
-  assert.ok(archiveGroupRow)
-  firstGroupRead.respond([])
-  await new Promise(setImmediate)
-  assert.equal(findAction(section, '打开工作台 归档组合'), archiveGroupRow, 'late timed-out data cannot replace recovered rows')
-  const requestsBeforeActivity = groupRequests.length
-  sessionRunning = true
-  sessionListChanged()
-  workspaceChanged()
-  await new Promise(setImmediate)
-  assert.equal(timers.size, 0, 'session activity and unchanged workspace structure do not schedule a list reload')
-  assert.equal(groupRequests.length, requestsBeforeActivity)
-  sessionRunning = false
-  sessionListChanged()
-  groupListBehavior = 'error'
-  workspacePath = cwd + '/updated-project'
-  workspaceChanged()
-  await flushSidebar()
-  assert.match(section.textContent, /工作台列表未更新/)
-  assert.doesNotMatch(section.textContent, /无法加载工作台/)
-  assert.ok(findAction(section, '打开工作台 归档组合'), 'already loaded workbenches are still available')
-  assert.equal(nativeRows[0].getAttribute('data-dsh-workbench-grouped-session'), '')
-  assert.deepEqual(archiveNotices, [], 'a background failure does not show a toast')
-  groupListBehavior = 'pending'
-  retryGroupList().click()
-  await flushSidebar()
-  assert.equal(retryGroupList().getAttribute('aria-disabled'), 'true')
-  assert.ok(findAction(section, '打开工作台 归档组合'))
-  groupListBehavior = 'ready'
-  groupListRead.respond(groupFixtures)
-  await new Promise(setImmediate)
-  assert.equal(retryGroupList(), undefined)
-  const groupTime = () => findElement(findAction(section, '打开工作台 归档组合'), node => node.tagName === 'TIME')
-  const groupStatus = () => findAction(section, '打开工作台 归档组合').getAttribute('data-dsh-workbench-status')
-  assert.equal(groupStatus(), undefined, 'idle does not display a status')
-  assert.equal(groupTime().textContent, '1小时')
-  assert.equal(groupTime().getAttribute('datetime'), new Date(memberUpdatedAt).toISOString(), 'recent activity includes non-blank members')
-  setSessionStatuses([['archive-exclusive', {running: true, completionUnread: false}]])
-  await new Promise(setImmediate)
-  assert.equal(groupStatus(), 'ongoing')
-  assert.equal(groupTime().textContent, '1小时', 'running marker does not replace the time')
-  setSessionStatuses([
-    ['archive-exclusive', {running: false, completionUnread: true}],
-    ['archive-source', {running: true, completionUnread: false}],
-  ])
-  await new Promise(setImmediate)
-  assert.equal(groupStatus(), 'ongoing', 'a running member takes priority')
-  assert.match(findAction(section, '打开工作台 归档组合').getAttribute('aria-description'), /有成员完成待查看/)
-  setSessionStatuses([
-    ['archive-exclusive', {running: false, completionUnread: true, pendingInteraction: {kind: 'approval'}}],
-    ['archive-source', {running: true, completionUnread: false, pendingInteraction: {kind: 'question'}}],
-    ['child', {running: true, completionUnread: false}],
-  ])
-  await new Promise(setImmediate)
-  assert.equal(groupStatus(), 'warning', 'pending interactions outrank running and completed')
-  const warning = findAction(section, '打开工作台 归档组合')
-  assert.match(warning.getAttribute('aria-description'), /待回答.*待审批.*进行中.*1 个子智能体运行中.*有成员完成待查看/)
-  assert.match(warning.textContent, /2 项待处理/)
-  assert.equal(groupTime(), undefined, 'pending label replaces the time')
-  setSessionStatuses([['child', {running: true, completionUnread: false}]])
-  await new Promise(setImmediate)
-  assert.equal(groupStatus(), 'ongoing', 'a subagent can keep a group active by itself')
-  setSessionStatuses([['archive-exclusive', {running: false, completionUnread: true}]])
-  await new Promise(setImmediate)
-  assert.equal(groupStatus(), 'done')
-  assert.equal(groupTime().textContent, '1小时', 'time returns after pending interactions finish')
-  assert.equal(findAction(section, '展开 归档组合').getAttribute('aria-expanded'), 'false')
-  findAction(section, '展开 归档组合').click()
-  const completedMember = findAction(section, '打开会话 专属会话')
-  assert.equal(completedMember.getAttribute('data-dsh-workbench-status'), 'done')
-  assert.equal(findElement(completedMember, node => node.tagName === 'TIME').textContent, '1小时')
-  completedMember.click()
-  await new Promise(setImmediate)
-  assert.deepEqual(navigation.pop(), ['session', 'archive-exclusive'])
-  assert.equal(groupStatus(), undefined, 'the host clears the completion after opening the session')
-  assert.equal(findAction(section, '打开会话 专属会话').getAttribute('data-dsh-workbench-status'), undefined)
-  assert.equal(findAction(section, '打开会话 专属会话').getAttribute('aria-current'), 'true')
-  assert.equal(timers.size, 0, 'session status updates do not refetch groups')
-
-  const completion = {running: false, completionUnread: true}
-  const exclusiveCompletion = ['archive-exclusive', completion]
-  const sourceCompletion = ['archive-source', completion]
-  const memberStatus = title => findAction(section, '打开会话 ' + title).getAttribute('data-dsh-workbench-status')
-  setSessionStatuses([exclusiveCompletion, sourceCompletion])
-  const archiveView = showGroup('归档组合', 'archive')
-  archiveView.onVisibleSession(archiveView.intent.key, 'archive-exclusive')
-  await new Promise(setImmediate)
-  assert.equal(memberStatus('专属会话'), undefined, 'the viewed pane is acknowledged even while its native flag remains set')
-  assert.equal(memberStatus('来源会话'), 'done', 'the other pane remains unread')
-  assert.equal(groupStatus(), 'done')
-
-  groupDocument.visibilityState = 'hidden'
-  documentEvents.dispatchEvent(new Event('visibilitychange'))
-  archiveView.onVisibleSession(archiveView.intent.key, 'archive-source')
-  await new Promise(setImmediate)
-  assert.equal(groupStatus(), 'done', 'a hidden workbench does not acknowledge its selected pane')
-  groupDocument.visibilityState = 'visible'
-  documentEvents.dispatchEvent(new Event('visibilitychange'))
-  await new Promise(setImmediate)
-  assert.equal(groupStatus(), undefined, 'reading the last unread pane clears the group marker')
-  assert.equal(groupTime().textContent, '1小时')
-
-  setSessionStatuses([exclusiveCompletion, ['archive-source', {running: true, completionUnread: false}]])
-  await new Promise(setImmediate)
-  changeEvents.dispatchEvent(new Event('blur'))
-  assert.equal(groupDocument.visibilityState, 'visible')
-  setSessionStatuses([exclusiveCompletion, sourceCompletion])
-  await new Promise(setImmediate)
-  assert.equal(memberStatus('来源会话'), 'done', 'a pane completing while the DSH window is blurred remains unread')
-  assert.equal(groupStatus(), 'done')
-  changeEvents.dispatchEvent(new Event('focus'))
-  await new Promise(setImmediate)
-  assert.equal(groupStatus(), undefined, 'a focused conversation acknowledges its completion')
-
-  setSessionStatuses([['archive-exclusive', {running: true, completionUnread: false}], sourceCompletion])
-  await new Promise(setImmediate)
-  assert.equal(groupStatus(), 'ongoing')
-  setSessionStatuses([exclusiveCompletion, sourceCompletion])
-  await new Promise(setImmediate)
-  assert.equal(memberStatus('专属会话'), 'done', 'a later completion can notify again')
-  archiveView.onVisibleSession(archiveView.intent.key, 'archive-exclusive')
-  await new Promise(setImmediate)
-  assert.equal(groupStatus(), undefined)
-  findAction(section, '收起 归档组合').click()
-
-  for (const [id, title] of [['legacy', '旧组合'], ['adopted', '已采用组合']]) {
-    showGroup(title, id)
-    await new Promise(setImmediate)
-    assert.equal(findAction(section, '打开工作台 ' + title).getAttribute('aria-current'), 'true')
-    const groupDialog = await prepareGroupDeletion(title)
-    assert.equal(dialogButton('永久删除组合会话').disabled, true)
-    await settleGroupDialog()
-    assert.equal(groupDialog.heading().textContent, '永久删除组合会话「' + title + '」？')
-    assert.match(groupDialog.description().textContent, /2 个会话的聊天消息/)
-    assert.match(groupDialog.details().textContent, /独立的来源会话.*共 1 个/)
-    assert.match(groupDialog.details().textContent, /原项目、工作树、分支和未提交的改动都会保留/)
-    assert.ok(findNode(groupDialog.details(), (node) => node.textContent === '/project'))
-    assert.deepEqual(groupRequests.at(-1), {method: 'comparison.workbench.delete.preview', payload: {runId: id}})
-    dialogButton('永久删除组合会话').click()
-    await settleGroupDialog()
-    assert.deepEqual(groupRequests.at(-1), {method: 'comparison.workbench.delete', payload: {runId: id, token: id + '-token'}})
-    if (id === 'legacy') {
-      assert.deepEqual(navigation, [], 'pending deletion keeps the visible group open')
-      assert.ok(currentDialog(), 'pending deletion keeps the dialog open')
-      assert.equal(groupDialog.description().textContent, '重新核对后再确认删除。')
-      assert.match(currentDialog().textContent, /删除尚未完成，请重新核对后再试。/)
-      assert.doesNotMatch(currentDialog().textContent, /重启|退出并重新打开|已安排/)
-      assert.equal(dialogButton('永久删除组合会话').disabled, true)
-      const status = findNode(currentDialog(), (node) => node.getAttribute?.('role') === 'status')
-      assert.equal(status.hidden, true, 'pending deletion hides the in-progress announcement')
-      assert.equal(groupDocument.activeElement, dialogButton('重新核对'), 'incomplete deletion focuses retry')
-      dialogButton('取消').click()
-    } else {
-      assert.deepEqual(navigation, [['panel', null]], 'removing the visible standalone group returns to the native panel')
-    }
-    await settleGroupDialog()
-    assert.equal(currentDialog(), undefined)
-    await flushSidebar()
-    assert.equal(groupRequests.at(-1).method, 'comparison.workbenches')
-    assert.equal(Boolean(findAction(section, '删除组合会话「' + title + '」')), id === 'legacy')
+  const historyTree = history.type(history.props)
+  const list = findReact(historyTree, node => typeof node.props?.onOpenGroupMenu === 'function')
+  assert.ok(list, 'the existing grouped list is rendered through the main slot with its native actions')
+  const recovery = findReact(historyTree, node => node.type === history.props.renderRecoveredWorkbenches().type)
+  assert.ok(recovery, 'recovery is mounted only inside the grouped list')
+  const renderRecovered = () => {
+    nextHook = 0
+    renderingRecovery = true
+    try { return recovery.type(recovery.props) } finally { renderingRecovery = false }
   }
-  assert.ok(findElement(section, (child) => child.textContent === '待删除'))
-  assert.equal(findAction(section, '打开工作台 旧组合').disabled, true)
-  assert.equal(findAction(section, '打开会话 旧组合成员').disabled, true)
-  const retry = await prepareGroupDeletion('旧组合')
-  assert.deepEqual(groupRequests.at(-1), {method: 'comparison.workbench.delete.preview', payload: {runId: 'legacy'}})
-  dialogButton('取消').click()
-  await settleGroupDialog()
-
-  showGroup('删除失败组合', 'failed')
-  const failed = await prepareGroupDeletion('删除失败组合')
-  await settleGroupDialog()
-  dialogButton('永久删除组合会话').click()
-  await settleGroupDialog()
-  assert.ok(currentDialog(), 'a failed deletion keeps the dialog open')
-  assert.match(findNode(currentDialog(), (node) => node.getAttribute?.('role') === 'alert').textContent, /删除失败/)
-  assert.deepEqual(navigation, [], 'failed deletion keeps the visible group open')
-  dialogButton('取消').click()
-  await settleGroupDialog()
-
-  const background = await prepareGroupDeletion('后台组合')
-  await settleGroupDialog()
-  dialogButton('永久删除组合会话').click()
-  await settleGroupDialog()
-  assert.equal(currentDialog(), undefined)
-  assert.deepEqual(navigation, [], 'removing a background group keeps the visible group open')
-  await flushSidebar()
-
-  showGroup('任务组合', 'task')
-  const taskDialog = await prepareGroupDeletion('任务组合')
-  await settleGroupDialog()
-  assert.ok(taskDialog.heading())
-  dialogButton('永久删除组合会话').click()
-  await settleGroupDialog()
-  assert.deepEqual(navigation, [['panel', null], ['session', 'task-source']], 'removing the visible task returns to its source')
-  await flushSidebar()
-
-  const lateView = showGroup('延迟删除组合', 'late')
-  const late = await prepareGroupDeletion('延迟删除组合')
-  await settleGroupDialog()
-  dialogButton('永久删除组合会话').click()
-  assert.equal(groupRequests.at(-1).payload.runId, 'late')
-  let escapePrevented = false
-  currentDialog().dispatch('cancel', {preventDefault() { escapePrevented = true }})
-  assert.equal(escapePrevented, true)
-  assert.equal(currentDialog().open, true, 'Escape cannot close the dialog while deletion is in progress')
-  lateView.onExit()
-  assert.equal(activePanel, null)
-  releaseLateDelete()
-  await settleGroupDialog()
-  assert.equal(currentDialog(), undefined)
-  assert.deepEqual(navigation, [['panel', null]], 'a late deletion result does not navigate again after leaving the panel')
-  await flushSidebar()
-
-  nativeMenusAvailable = true
-  changeEvents.dispatchEvent(new Event('qask-workbenches-changed'))
-  await flushSidebar()
-  const menuTarget = registeredMenus.get('qask.workbench')
-  assert.deepEqual(Array.from(menuTarget.resolve({runId: 'archive'}), action => action.label),
-    ['重命名', '归档', '解散组合，保留会话', '永久删除组合会话'])
-  assert.deepEqual(Array.from(menuTarget.resolve({runId: 'legacy'}), action => action.label), ['永久删除组合会话'])
-  const name = findAction(section, '打开工作台 归档组合')
-  const label = name.children[0]
-  Object.assign(label, {scrollLeft: 0, scrollWidth: 150, clientWidth: 100})
-  name.dispatch('focus')
-  assert.equal(label.scrollLeft, 50, 'keyboard focus reveals the end immediately with reduced motion')
-  name.dispatch('blur')
-  assert.equal(label.scrollLeft, 0)
-  reducedMotion = false
-  const nameRow = findElement(section, child => child.children.includes(name))
-  nameRow.dispatch('pointerenter', {pointerType: 'mouse'})
-  nextFrame(100)
-  nextFrame(1100)
-  assert.equal(label.scrollLeft, 30, 'pointer hover scrolls at the native speed')
-  nextFrame(2100)
-  assert.equal(label.scrollLeft, 50)
-  nameRow.dispatch('pointerleave')
-  assert.equal(label.scrollLeft, 0)
-  let keyboardMenuHandled = false
-  name.dispatch('keydown', {key: 'F10', shiftKey: true, stopPropagation() {}, preventDefault() { keyboardMenuHandled = true }})
-  assert.equal(keyboardMenuHandled, true)
-  assert.deepEqual(openedMenus.at(-1), {target: {kind: 'qask.workbench', value: {runId: 'archive', displayTitle: '归档组合'}},
-    point: {x: 12, y: 34}})
-  const exclusiveMember = findAction(section, '打开会话 专属会话')
-  exclusiveMember.dispatch('contextmenu', {clientX: 31, clientY: 51, preventDefault() {}, stopPropagation() {}})
-  assert.deepEqual(openedMenus.at(-1), {target: {kind: 'session', value: {sessionId: 'archive-exclusive', displayTitle: '专属会话'}},
-    point: {x: 31, y: 51}})
-  findAction(section, '更多操作 专属会话').click()
-  assert.deepEqual(openedMenus.at(-1), {target: {kind: 'session', value: {sessionId: 'archive-exclusive', displayTitle: '专属会话'}},
-    point: {x: 12, y: 34}})
-  assert.equal(nativeRows[0].getAttribute('data-dsh-workbench-grouped-session'), '')
-  const beforeArchiveEvent = changeCount
-  findAction(section, '归档组合会话 归档组合').click()
+  assert.equal(renderRecovered(), null)
+  const disposers = recoveryEffects.splice(0).map(effect => effect())
   await new Promise(setImmediate)
-  assert.deepEqual(groupRequests.at(-1), {method: 'comparison.workbench.archive', payload: {runId: 'archive'}})
-  assert.equal(changeCount, beforeArchiveEvent + 1, 'successful archive refreshes both views through the shared event')
-  await flushSidebar()
-  assert.equal(findAction(section, '打开工作台 归档组合'), undefined)
-  assert.ok(findAction(section, '打开工作台 共享所在组合'))
-  assert.deepEqual(nativeRows.map(session => session.getAttribute('data-dsh-workbench-grouped-session')), [undefined, undefined, undefined, undefined])
+  assert.equal(requests[0].url, '/qask/api/workbench.recovered')
+  const openRecovered = findReact(renderRecovered(), node => node.props?.title === '恢复出的原生会话')
+  assert.ok(openRecovered)
+  openRecovered.props.onClick()
+  assert.deepEqual(navigation.at(-1), ['session', 'recovered'])
+  assert.equal(requests.length, 1, 'a recovered conversation uses native navigation only')
+  for (const dispose of disposers) dispose?.()
+  assert.equal(requests[0].signal.aborted, true, 'closing history disposes its recovery request')
 
-  const recoveredMember = groupFixtures.find(group => group.id === 'archive').members[0]
-  recoveredMember.showSeparately = true
-  assert.equal(archiveNotices.at(-1).success, true)
-  assert.equal(archiveNotices.at(-1).action.label, '撤销')
-  await archiveNotices.at(-1).action.run()
-  assert.deepEqual(groupRequests.at(-1), {method: 'comparison.workbench.unarchive',
-    payload: {runId: 'archive', archivedAt: '2026-11-19T09:00:00.000Z'}})
-  await flushSidebar()
-  assert.ok(findAction(section, '打开工作台 归档组合'))
-  assert.ok(findAction(section, '打开会话 专属会话'))
-  assert.equal(nativeRows[0].getAttribute('data-dsh-workbench-grouped-session'), undefined)
-  assert.equal(registeredMenus.has('session'), false, 'DSH must not contribute a worktree recovery action')
-
-  showGroup('待解散组合', 'dissolve')
-  findAction(section, '组合会话操作 待解散组合').click()
-  const nativeGroupMenu = openedMenus.at(-1)
-  assert.deepEqual(nativeGroupMenu.target, {kind: 'qask.workbench', value: {runId: 'dissolve', displayTitle: '待解散组合'}})
-  const action = menuTarget.resolve(nativeGroupMenu.target.value).find(item => item.id === 'dissolve')
-  const requestCount = groupRequests.length
-  action.run()
-  assert.equal(dialogHeading().textContent, '解散「待解散组合」？')
-  assert.match(dialogDescription().textContent, /保留各个会话、归档状态和工作树/)
-  dialogButton('取消').click()
-  await settleGroupDialog()
-  assert.equal(groupRequests.length, requestCount, 'opening and cancelling the confirmation leaves the combination alone')
-  action.run()
-  const confirmDissolve = dialogButton('解散组合')
-  assert.equal(confirmDissolve.textContent, '解散组合')
-  confirmDissolve.click()
-  await settleGroupDialog()
-  assert.ok(currentDialog())
-  assert.match(findNode(currentDialog(), (node) => node.getAttribute?.('role') === 'alert').textContent, /会话仍在执行/)
-  assert.deepEqual(navigation, [])
-  dialogButton('解散组合').click()
-  await settleGroupDialog()
-  assert.equal(currentDialog(), undefined)
-  assert.deepEqual(navigation, [['panel', null]])
-  assert.deepEqual(groupRequests.slice(requestCount), [
-    {method: 'comparison.workbench.dissolve', payload: {runId: 'dissolve'}},
-    {method: 'comparison.workbench.dissolve', payload: {runId: 'dissolve'}},
+  history.props.onOpenGroup(group)
+  const groupPanel = historyClient.panels.get(selected)({})
+  assert.equal(groupPanel.props.intent.runId, group.id)
+  groupPanel.props.onVisibleRun(groupPanel.props.intent.key, group.id)
+  const archived = []
+  const renamed = []
+  assert.equal(list.props.onOpenGroupMenu(group, {x: 2, y: 4}, {
+    rename: () => renamed.push(group.id), setArchived: value => { archived.push(value) },
+  }), true)
+  const target = openedMenus.at(-1)
+  assert.equal(target.kind, 'qask.workbench')
+  const groupActions = Array.from(providers.get(target.kind).resolve(target.value))
+  assert.deepEqual(groupActions.map(action => action.id), ['rename', 'archive', 'dissolve', 'delete'])
+  groupActions.find(action => action.id === 'rename').run()
+  await groupActions.find(action => action.id === 'archive').run()
+  assert.deepEqual(renamed, [group.id])
+  assert.deepEqual(archived, [true])
+  groupActions.find(action => action.id === 'delete').run()
+  await new Promise(setImmediate)
+  const groupDialog = findNode(projectBody, node => node.tagName === 'DIALOG')
+  assert.ok(groupDialog?.open)
+  const removeGroup = findNode(groupDialog, node => node.tagName === 'BUTTON' && node.textContent === '永久删除组合会话')
+  assert.equal(removeGroup.disabled, false)
+  removeGroup.click()
+  await new Promise(setImmediate)
+  assert.deepEqual(requests.slice(1).map(({url, payload}) => ({url, payload})), [
+    {url: '/qask/api/workbench.delete.preview', payload: {runId: group.id}},
+    {url: '/qask/api/workbench.delete', payload: {runId: group.id, token: 'reviewed'}},
   ])
-  await flushSidebar()
-  assert.equal(findAction(section, '打开工作台 待解散组合'), undefined)
-  groupListBehavior = 'pending'
-  workspacePath = cwd
-  workspaceChanged()
-  await flushSidebar()
-  disposeGroupRows()
-  await new Promise(setImmediate)
-  assert.equal(groupListRead.signal.aborted, true, 'disposal cancels a pending sidebar read')
-  assert.equal(timers.size, 0, 'disposal clears the request deadline')
-  assert.equal(findAction(section, '打开工作台 归档组合'), undefined)
+  assert.deepEqual(navigation.at(-1), ['panel', null])
+  assert.equal(findNode(projectBody, node => node.tagName === 'DIALOG'), undefined)
+
   console.log('client loader and protocol OK')
 }

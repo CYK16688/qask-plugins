@@ -1,9 +1,11 @@
+import {savedRun, savedRoute} from './fixtures/persisted-comparison.mjs'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { lstatSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fixtureRoot, testWithWorkbenchData as test } from './fixtures/workbench-data.mjs'
+import { createWorkbenchDataScope, workbenchProfileData } from '../lib/data-home.js'
 import { createNativeSessionDeletion } from '../lib/session-delete-native.js'
 import { createSessionDeletion, createWorkbenchSessionDeletion } from '../lib/session-deletion.js'
 import { ComparisonService } from '../lib/comparison.js'
@@ -240,15 +242,15 @@ test('deleting an adopted group keeps shared chats, Git commits, worktrees and s
   }, comparisons)
   const mainline = 'ordinary-source'
   const shared = 'session-comparison-shared-1'
-  const route = (id, sessionId, cwd) => ({id, sessionId, attempt: 1, cwd, dispatches: [], phase: 'completed'})
+  const route = (id, sessionId, cwd) => savedRoute(id, {sessionId, cwd, phase: 'completed'})
   const selected = {routeId: 'owned', sessionId: f.id, priorSessionId: mainline, selectedAt: new Date().toISOString()}
   await store.update(db => {
     db.runs.push({
-      id: 'adopted-group', taskId: mainline, sourceSessionId: mainline, sourceCwd: f.cwd, entry: 'task',
+      ...savedRun('adopted-group'), taskId: mainline, sourceSessionId: mainline, sourceCwd: f.cwd, entry: 'task',
       conversationStarted: true, workbenchName: 'Adopted result', phase: 'ready', selection: selected,
       routes: [route('owned', f.id, linked), route('shared', shared, f.cwd), route('mainline', mainline, f.cwd)],
     }, {
-      id: 'dependent-group', taskId: shared, sourceSessionId: shared, sourceCwd: f.cwd, entry: 'task',
+      ...savedRun('dependent-group'), taskId: shared, sourceSessionId: shared, sourceCwd: f.cwd, entry: 'task',
       parentRunId: 'adopted-group', conversationStarted: true, phase: 'ready',
       routes: [route('mainline', shared, f.cwd)],
     })
@@ -291,9 +293,9 @@ test('group deletion blocks retained sessions, and recovery rechecks a confirmed
   }
   const first = setup()
   await store.update(db => db.runs.push({
-    id: 'legacy-group', taskId: 'standalone-legacy-group', sourceSessionId: 'standalone-legacy-group',
+    ...savedRun('legacy-group'), taskId: 'standalone-legacy-group', sourceSessionId: 'standalone-legacy-group',
     sourceCwd: f.cwd, entry: 'standalone', conversationStarted: true, phase: 'ready',
-    routes: [{id: 'owned', attempt: 1, sessionId: f.id, cwd: f.cwd, dispatches: []}],
+    routes: [savedRoute('owned', {sessionId: f.id, cwd: f.cwd})],
   }))
   f.state.live = f.state.busy = true
   await assert.rejects(first.deletion.preview('legacy-group'), {code: 'busy'})
@@ -421,4 +423,58 @@ test('only a specifically verified parent permits deleting a cold subagent sessi
   const preview = await allowed.preview(f.id)
   await allowed.remove(f.id, {expectedRevision: preview.revision})
   assert.equal(lstatSync(f.path, {throwIfNoEntry: false}), undefined)
+})
+
+test('custom sibling workbench scopes isolate session-deletion-indices while profile layouts stay compatible', async t => {
+  const root = await mkdtemp(join(fixtureRoot(t), 'sibling-scopes-'))
+  const mkScope = (name) => createWorkbenchDataScope({
+    stateDirectory: join(root, 'state-' + name),
+    snapshotVault: join(root, 'vault-' + name),
+    sessionDeletionDirectory: join(root, 'deletions-' + name),
+  })
+  const scopeA = mkScope('a')
+  const scopeB = mkScope('b')
+  const id = 'shared-session-id'
+  const setupScoped = async (scope) => {
+    const f = await fixture(t, id)
+    f.ctx.sessionProjectionCache.table.delete = async () => false
+    const deletion = scope.run(() => createNativeSessionDeletion(f.ctx))
+    return { f, deletion }
+  }
+  const { f: fa, deletion: delA } = await setupScoped(scopeA)
+  const { f: fb, deletion: delB } = await setupScoped(scopeB)
+  const prevA = await delA.preview(id)
+  await assert.rejects(delA.remove(id, { expectedRevision: prevA.revision }), /会话投影缓存/)
+  assert.equal((await delB.preview(id)).requiresRestart, false,
+    'pending index cleanup marker in sibling scope A must not mark scope B as requiresRestart')
+  assert.equal(lstatSync(fa.path, { throwIfNoEntry: false }), undefined)
+  assert.ok(lstatSync(fb.path, { throwIfNoEntry: false })?.isFile())
+
+  const profileHome = join(root, 'profile-home')
+  const legacyDir = join(profileHome, 'plugin-data', 'qask', 'session-deletion-indices')
+  const profileDeletion = workbenchProfileData(profileHome).run(() => createNativeSessionDeletion(fb.ctx))
+  const prevProfile = await profileDeletion.preview(id)
+  await assert.rejects(profileDeletion.remove(id, { expectedRevision: prevProfile.revision }), /会话投影缓存/)
+  assert.ok((await readdir(legacyDir)).length > 0, 'profile scope preserves legacy session-deletion-indices location')
+})
+
+test('permanent removal retires the deleted session and removes its host records only after log deletion', async t => {
+  const {createComparisonNative} = await import('../lib/comparison-native.js')
+  const f = await fixture(t)
+  const records = new Map([['adoption:' + f.id, [{text: 'original'}]], ['test-witnesses:' + f.id, [{}]],
+    ['candidate:' + f.id, {inheritedAdoptions: [{text: 'inherited'}]}], ['adoption:shared', [{text: 'preserved'}]]])
+  let failed = false
+  const storage = {async updateRecords(change) {
+    if (!failed) { failed = true; throw Error('write failed') }
+    change({get: key => records.get(key), set: (key, value) => value === undefined ? records.delete(key) : records.set(key, value)})
+  }}
+  const native = createComparisonNative(f.ctx, undefined, undefined, undefined, storage)
+  const deletion = native.nativeSessionDeletion
+  const {revision} = await deletion.preview(f.id)
+  await assert.rejects(deletion.remove(f.id, {expectedRevision: 'stale'}), {code: 'stale'})
+  assert.equal(failed, false)
+  await assert.rejects(deletion.remove(f.id, {expectedRevision: revision}), {code: 'pending'})
+  assert.equal(lstatSync(f.path, {throwIfNoEntry: false}), undefined)
+  await deletion.remove(f.id, {expectedRevision: revision})
+  assert.deepEqual(Object.fromEntries(records), {'adoption:shared': [{text: 'preserved'}], ['retired-candidate:' + f.id]: true})
 })

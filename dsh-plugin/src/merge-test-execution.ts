@@ -3,17 +3,20 @@ import {isAbsolute, resolve} from 'node:path'
 import {isDeepStrictEqual} from 'node:util'
 import {inspectTestCheckout} from '../../workbench-core/src/merge-test-checkout.js'
 import {testCommand} from '../../workbench-core/src/broadcast-results.js'
-import {TEST_CHECKOUT_RECORD} from '../../workbench-core/src/test-evidence.js'
+import type {TestCheckoutWitness} from '../../workbench-core/src/test-evidence.js'
 
 /** Observe the DSH foreground shell dispatch inside its normal approval and sandbox policies. */
 export function mergeTestExecution(
   eligible: (cwd: string, command: string) => Promise<boolean>,
-  append: (session: any, type: string, data: unknown) => Promise<void>,
+  save: (witness: TestCheckoutWitness) => Promise<void>,
 ) {
   return async (exec: any, next: () => Promise<any>) => {
     const session = exec.agent?.session
+    const sessionId = session?.header?.id
+    const callId = exec.callId
     const args = exec.arguments
-    if ((exec.name !== 'bash' && exec.name !== 'pwsh') || !session?.header?.id || !exec.callId || !args || args.run_in_background ||
+    if ((exec.name !== 'bash' && exec.name !== 'pwsh') || typeof sessionId !== 'string' || !sessionId ||
+        typeof callId !== 'string' || !callId || !args || args.run_in_background ||
         typeof args.command !== 'string') return next()
     const command = args.command.trim()
     if (!testCommand({name: exec.name, arguments: args}, command)?.standalone) return next()
@@ -31,11 +34,11 @@ export function mergeTestExecution(
         !Number.isSafeInteger(value.exitCode) || value.exitCode < 0 || value.exitCode > 255) return result
     // Evidence collection must never change the tool's original result.
     try {
-      if (await realpath(value.cwd) === cwd && isDeepStrictEqual(before, await inspectTestCheckout(cwd))) {
-        await append(session, TEST_CHECKOUT_RECORD, {sessionId: session.header.id, callId: exec.callId, command,
+      if (typeof value.cwd === 'string' && await realpath(value.cwd) === cwd && isDeepStrictEqual(before, await inspectTestCheckout(cwd))) {
+        await save({sessionId, callId, command,
           cwd: value.cwd, exitCode: value.exitCode, checkout: before.checkout})
       }
-    } catch { /* Unsupported records or an unreadable checkout leave the receipt pending. */ }
+    } catch { /* Unavailable storage or an unreadable checkout leaves the receipt pending. */ }
     return result
   }
 }

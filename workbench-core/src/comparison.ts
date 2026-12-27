@@ -1,53 +1,42 @@
+import {broadcastContent, broadcastReceipts, broadcastTarget, type BroadcastTarget} from './broadcast-delivery.js'
+import {AdoptionCleanupQueue} from './adoption-cleanup-queue.js'
+import { assertCommitPeersIdle } from './comparison-commit-peers.js'
+import { refreshMainlineEvidence, verifyMainlineApplication } from './comparison-mainline.js'
 import { directCleanupKey, windowCleanupId, retainedCleanupId, gitCleanupPrefix, gitCleanupId, scopedCheckoutFingerprint,
   recheckedBranchOnlyFingerprint, projectCleanupScope, inProjectCleanup, type DirectCleanupSelection, type DismissCleanupSelection,
   type IntegrationAlternativeScope, type AdoptionAlternativeScope, type CleanupAlternativeScope,
 } from './comparison-cleanup-scope.js'
 import { createHash, randomUUID } from 'node:crypto'
-import { lstat, mkdir, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { inspectManagedRoute, inspectQuarantinedRoute, cleanupManagedRoute, restoreManagedRoute, purgeManagedRoute, findQuarantinedRoute,
-  findManagedRouteProvenance, assertManagedRouteUnused, type ManagedRouteTarget } from './comparison-cleanup.js'
-import { inspectLinkedRoute, findQuarantinedLinkedRoute, cleanupLinkedRoute, restoreLinkedRoute, purgeLinkedRoute, removeLinkedRoute,
-  inspectLinkedBranch, inspectLinkedWorktreeBranch, inspectUnattachedLinkedBranch, inspectMergedWorktreeBranch, deleteMergedWorktreeBranch,
-  createDismissBranchCheckoutCheck, inspectDismissBranch, deleteDismissBranch } from './comparison-linked-cleanup.js'
+import type { ManagedRouteTarget } from './comparison-cleanup.js'
 import { BRAND_NAME } from './brand.js'
 import { comparisonPreferences, defaultWorktreePreferences } from './comparison-settings.js'
-import { ComparisonStore, ComparisonSnapshotUnavailableError, readSnapshotReference, storedSnapshotId, type ComparisonDatabase, type ReleasedGitCheckout,
-  type WorktreeRelease } from './comparison-store.js'
-import { ComparisonProcessCoordination } from './comparison-store-lock.js'
+import { ComparisonSnapshotUnavailableError, storedSnapshotId, type ComparisonDatabase, type ReleasedGitCheckout, type WorktreeRelease } from './comparison-store.js'
 import { exclusiveWorkbenchMembers, removeSessionFromComparisons, removeWorkbenchConversation, runReferencesSession, sessionWorkDirectories, workbenchDeletionScope } from './session-removal.js'
-import { forgetPanesSession, panesSessionRemovalImpact } from './store.js'
 import { latestSafeBoundary, validateBoundary } from './native-events.js'
 import type { ComparisonNative, ComparisonNativeEvent, ComparisonNativeObservation, WorkbenchHostPort } from './host.js'
 import { ADOPTION_CONTEXT_RECORD } from './host.js'
-import { assertCommittedWorkbenchCompatibility, assertCommittedWorkbenchDirectory, captureCommittedComparisonSnapshot, captureComparisonSnapshot, captureResultSnapshot, compareSnapshots, comparisonRouteLayoutPath,
-  comparisonRouteLocation, comparisonStorageGit, comparisonStorageRoot, comparisonWorktreeName, inspectSnapshotSource,
-  materializeComparisonSnapshot, readComparisonRepositoryIdentity, type ComparisonSnapshot } from './comparison-snapshot.js'
-import { assertReservedNamedWorktree, createNamedWorktree, ensureReservedNamedWorktree, gitWorktreeBranch, gitWorktreeHead, gitWorktreeRoot,
-  listLocalBranches, listWorktrees, recreateReleasedWorktree, reserveNamedWorktree, switchLocalBranch } from './worktree.js'
-import { createGitWorktreeRemovalLookup, gitWorktreeChooserEntries, inspectGitWorktreeRemoval, removeGitWorktree } from './git-worktree-removal.js'
-import { runGitText } from './safe-git.js'
-import { durableWorktreeDirectoryIdentity, matchesReleasedWorktreeRepository, matchesRenumberedWorktreeDirectory,
-  readWorktreeRepositoryEvidence } from './worktree-identity.js'
-import { applyWindowCommit, previewWindowCommit } from './comparison-window-commit.js'
-import { comparisonGitStatus } from './comparison-git-status.js'
-import { inspectWorkbenchGit, previewInitialGitCommit, createInitialGitCommit, type WorkbenchGitState } from './comparison-git-setup.js'
-import { applyIntegration as applyIntegrationGit, integrationBranchContains, isExactMergeTarget, readMergedCheckoutHead,
-  previewIntegration as previewIntegrationGit, type IntegrationPreview } from './comparison-git-merge.js'
-import { broadcastMessageMatches, contentText, readBroadcastProgress, readNativeWorktreeDiff, type WorktreeDiff } from './broadcast-results.js'
-import { previewComparisonApplication, applyComparisonApplication, checkComparisonApplication, withTargetWorktreeLock } from './comparison-apply.js'
+import { defineWorkbenchPolicy, type WorkbenchPolicy } from './workbench-policy.js'
+import type { WorkbenchRuntime, WorkbenchStore } from './workbench-runtime.js'
+import { comparisonWorktreeName, type ComparisonSnapshot } from './comparison-snapshot.js'
+import { matchesReleasedWorktreeRepository, matchesRenumberedWorktreeDirectory } from './worktree-identity.js'
+import type { LaunchCommitBinding } from './comparison-window-commit.js'
+import { LAUNCH_COMMIT_MESSAGE } from './comparison-launch-message.js'
+import type { WorkbenchGitState } from './comparison-git-setup.js'
+import type { IntegrationPreview } from './comparison-git-merge.js'
+import { broadcastMessageMatches, contentText, readBroadcastProgress, captureRoundDiff } from './broadcast-results.js'
 import { LAYOUT_PRESET_LIST, TASK_LAYOUT_CHOICES, type LayoutPresetId } from './layout.js'
-import { adoptionRoundCandidates, adoptionRoundReady, comparisonAdoptionRoundProgress, hasPreparedRoundBinding, isNativeMainline,
+import { reviewWindow, MAX_BROADCAST_CHARS, type AdoptionCleanupJob, type AssignmentPreview, adoptionRoundCandidates, adoptionRoundReady, adoptionRoundMergeReceipt, comparisonAdoptionRoundProgress, hasPreparedRoundBinding, isNativeMainline,
   canCancelComparisonDispatch, unfinishedComparisonPhases as unfinished, hasRetainedWorktrees, hasWorkbenchConversation,
   comparisonAdoptionEligibility, inheritedWorkspaceReplyEnds, orderedWorkbenchWindowIds, worktreeDeletionNotice } from './comparison-types.js'
-import { verifiedTestStatus } from './test-evidence.js'
-import type { ComparisonAdoptionRoundProgress, ComparisonBroadcast, ComparisonBroadcastSubmission, ComparisonDispatch, ComparisonMainline, ComparisonModel, ComparisonPrepare, ComparisonProject, ComparisonResult, ComparisonRoute, ComparisonRun, ComparisonSelection,
+import { IntegrationReceiptVerifier } from './comparison-receipts.js'
+import type { ComparisonAdoptionRoundProgress, ComparisonBroadcast, ComparisonBroadcastSubmission, ComparisonDispatch, ComparisonModel, ComparisonPrepare, ComparisonProject, ComparisonResult, ComparisonRoute, ComparisonRun, ComparisonSelection,
   ComparisonSettings, ComparisonStart, ComparisonStandaloneSlot, ComparisonStandaloneStart, ComparisonCleanupPreview,
   ComparisonApplicationIntent, ComparisonAppliedResult, ComparisonMainlineVerification, ComparisonMergeRecord, ComparisonIntegrationRecord, ComparisonMergeIntegration,
   ComparisonWorkspaceChoice, WorkbenchArchiveFilter, WorkbenchGroup, WorkbenchSessionDeletion, TaskAdoptionCleanupPreview, TaskAdoptionCleanupItem,
   ComparisonWorktreeAllocation, RetainedComparisonWorktree, ProjectCleanupItem, ProjectCleanupPreview, ProjectComparisonWorktree, ReleasedWorkbenchSession,
-  ComparisonDismissCleanupItem, ComparisonDismissCleanupResult, ComparisonWindowCleanupProgress } from './comparison-types.js'
+  ComparisonDismissCleanupItem, ComparisonDismissCleanupResult, ComparisonWindowCleanupProgress, ComparisonLaunchDirty } from './comparison-types.js'
 import { ComparisonError,
   ownsSession, isWorkbenchRouteSession, workbenchUserMessage, isWorkbenchMessage, sourceWorkbenchTitle, workbenchMembers, workbenchWorkspaceId,
   workbenchGroup, activeSourceWorkbench, waitingForWorkbenchPreparation, forgetRunBlocker, selectionKey, continuationCheckpoint,
@@ -58,29 +47,33 @@ export { ComparisonError } from './comparison-helpers.js'
 import { listWorkbenches, listWorkbenchGroups, type ReadModelContext } from './comparison-read-model.js'
 import { text, requireLayout, layoutModelChanges, writeLayoutModel, newerLayoutModel, parseSlots,
   workspaceChoice, assertWorkspaceMode, within, routeBaseline, recordAttempt, command, directorySetting,
-  validateComparisonSettings, validateComparisonSlots, registeredWorktrees } from './comparison-validation.js'
+  validateComparisonSettings, validateComparisonSlots, comparisonLaunchDirty } from './comparison-validation.js'
 export { validateComparisonSlots, validateComparisonSettings } from './comparison-validation.js'
 
 type Native = ComparisonNative
 type ResultEvidenceJob = () => Promise<void>
 type TaskHandoff = NonNullable<ComparisonRun['taskAdoption']>
 type WorktreeCreation = Extract<ComparisonWorkspaceChoice, {mode: 'create'}>
-type DirectRouteProof = {worktree: string; branch: Awaited<ReturnType<typeof inspectLinkedWorktreeBranch>>; branchCommit?: string}
-type GitCleanupReview = Map<string, ReturnType<typeof createGitWorktreeRemovalLookup>>
-type RepositoryEvidence = Awaited<ReturnType<typeof readWorktreeRepositoryEvidence>>
+type DirectRouteProof = {worktree: string; branch: Awaited<ReturnType<WorkbenchRuntime['cleanup']['inspectLinkedWorktreeBranch']>>; branchCommit?: string}
+type GitCleanupReview = Map<string, ReturnType<WorkbenchRuntime['worktrees']['createGitWorktreeRemovalLookup']>>
+type RepositoryEvidence = Awaited<ReturnType<WorkbenchRuntime['worktrees']['readWorktreeRepositoryEvidence']>>
 type DismissBranchReview = {db: ComparisonDatabase; repository: RepositoryEvidence;
-  checkCheckouts: ReturnType<typeof createDismissBranchCheckoutCheck>}
+  checkCheckouts: ReturnType<WorkbenchRuntime['cleanup']['createDismissBranchCheckoutCheck']>}
 type BoundWorktreeOwner = {run: ComparisonRun; route: ComparisonRoute}
 type ReleasedWorktree = NonNullable<ComparisonRoute['releasedWorktree']>
 type RouteDirectory = {cwd: string; repoRoot: string; branch?: string; workspaceSnapshot?: ComparisonSnapshot}
 type RouteProjectRoot = (sourceRoot: string) => Promise<string>
 type RouteAllocationQueue = (prepare: (projectRoot: RouteProjectRoot) => Promise<RouteDirectory | undefined>) => Promise<RouteDirectory | undefined>
-type WorkbenchPreparation = {completion: Promise<void>; modelWrites?: Set<Promise<unknown>>}
-type BroadcastTarget = {route: ComparisonRoute; dispatch: ComparisonDispatch; roundDecisionId?: string}
+type WorkbenchPreparation = {
+  completion: Promise<void>
+  modelWrites?: Set<Promise<unknown>>
+  bound?: number
+  readers: Set<() => void>
+}
+
 type DispatchReceipt = {phase: ComparisonDispatch['phase']; error?: string}
 type BroadcastAdmission = {operation: Promise<void>; started: boolean}
 const INTEGRATION_READ_CONCURRENCY = 3
-const INTEGRATION_FINGERPRINT_REFRESH_MS = 30_000
 const ACTIVE_HOST_TICK_MS = 2_000
 const IDLE_HOST_TICK_MS = 10_000
 const SESSION_EVENT_TICK_MS = 200
@@ -91,10 +84,6 @@ type NativeWorktreeRecovery = {
   inspect: (quarantinePath?: string) => Promise<{worktreePath: string; cwd: string; fingerprint: string}>
 }
 const now = () => new Date().toISOString()
-const pathExists = (path: string) => lstat(path).then(() => true, error => {
-  if (error.code === 'ENOENT') return false
-  throw error
-})
 
 function taskLayout(choice: unknown) {
   const preset = TASK_LAYOUT_CHOICES.find(preset => preset.id === choice)
@@ -120,9 +109,11 @@ const message = (error: unknown) => error instanceof Error ? error.message : Str
 
 
 
-export class ComparisonService {
+export class ComparisonService<Store extends WorkbenchStore = WorkbenchStore> {
   readonly native: Native
-  readonly store: ComparisonStore
+  readonly store: Store
+  readonly policy: WorkbenchPolicy
+  private readonly runtime: WorkbenchRuntime
   private locks = new Map<string, Promise<unknown>>()
   private windowCleanups = new Map<string, {
     request: string; progress: ComparisonWindowCleanupProgress; result: Promise<{results: ComparisonDismissCleanupResult[]; dismissedAt?: string}>
@@ -140,25 +131,52 @@ export class ComparisonService {
   private sessionEventTimer?: ReturnType<typeof setTimeout>
   private watchingSessionEvents = false
   private layoutChecks = new Map<string, number>()
-  private integrationVersionChecks = new Map<string, {receiptId: string; identity: string; contentFingerprint: string; at: number}>()
+  private readonly receipts: IntegrationReceiptVerifier
   private lastSnapshotTempSweep = 0
   private tickWork?: Promise<void>
   private disposed = false
   private allowedSources = new Set<string>()
+  private readonly cleanupQueue: AdoptionCleanupQueue
   private modelWrites = new Set<Promise<unknown>>()
   private conversationWrite = Promise.resolve()
   private legacyConversationChecks = new Map<string, Promise<boolean>>()
   constructor(readonly host: WorkbenchHostPort, readonly options: {
-    store: ComparisonStore; native: Native; validateModel(model: ComparisonModel): Promise<void>
+    store: Store; native: Native; runtime: WorkbenchRuntime; validateModel(model: ComparisonModel): Promise<void>
     models?(): Promise<Array<ComparisonModel & {name?: string}>>
-    keepOtherWindowsOnAdoption?: boolean
+    policy?: WorkbenchPolicy
   }) {
     this.store = options.store
     this.native = options.native
+    this.policy = options.policy ?? defineWorkbenchPolicy()
+    this.runtime = options.runtime
+    this.cleanupQueue = new AdoptionCleanupQueue({
+      exclusive: (id, work) => this.locked(id, () => this.locked('worktree:allocation', work)),
+      read: id => this.readRunMetadata(id),
+      remove: (id, integrationId) => this.cleanupAfterIntegrationLocked(id, integrationId, true),
+      remaining: (id, integrationId) => this.remainingAdoptionCheckout(id, integrationId),
+      save: (id, job) => this.writeAdoptionCleanup(id, job),
+    })
+    this.receipts = new IntegrationReceiptVerifier(this.native, this.runtime, host)
+  }
+
+  private get directWorktreeCleanupOnly(): boolean {
+    return this.policy.worktrees.cleanup === 'direct'
   }
 
   private get supportsWorkbenchCleanup(): boolean {
-    return Boolean(this.host.directWorktreeCleanupOnly || this.host.workbenchCleanupActions)
+    return this.policy.worktrees.cleanup !== 'legacy'
+  }
+
+  private assertWorkbenchLaunchAllowed(chatOnly: boolean): void {
+    if (chatOnly && this.policy.worktrees.launch === 'required') {
+      throw new ComparisonError('git-setup-required', '新窗口需要独立工作树。请重新打开工作台以准备 Git。')
+    }
+  }
+
+  private workbenchLaunchInput<T extends ComparisonStart | ComparisonStandaloneStart>(input: T): T {
+    if (input.nativeWorkbench !== true || this.policy.worktrees.launch !== 'required') return input
+    this.assertWorkbenchLaunchAllowed('chatOnly' in input && input.chatOnly === true)
+    return {...input, requireGitChoice: true, requireDirtyChoice: true}
   }
 
   activate(): () => Promise<void> {
@@ -178,10 +196,12 @@ export class ComparisonService {
       }
     })
     this.watchingSessionEvents = typeof unwatch === 'function'
-    const maintenance = Promise.all([this.maintainSnapshotStorage(true), this.recoverWorkbenchArchives()]).catch(() => undefined)
+    const maintenance = Promise.all([this.store.backupState().catch(() => undefined),
+      this.maintainSnapshotStorage(true), this.recoverWorkbenchArchives(), this.resumeAdoptionCleanups()]).catch(() => undefined)
     void this.tick().catch(() => undefined).finally(() => this.scheduleHostTick())
     return async () => {
       this.disposed = true
+      this.cleanupQueue.dispose()
       if (typeof unwatch === 'function') unwatch()
       if (this.timer) clearTimeout(this.timer)
       if (this.sessionEventTimer) clearTimeout(this.sessionEventTimer)
@@ -245,13 +265,13 @@ export class ComparisonService {
 
   private locked<T>(id: string, fn: () => Promise<T>): Promise<T> {
     const next = (this.locks.get(id) ?? Promise.resolve()).catch(() => undefined)
-      .then(() => this.host.enableSnapshotCleanup ? this.store.withSnapshotActivity(fn) : this.store.data.run(fn))
+      .then(() => this.policy.worktrees.collectSnapshots ? this.store.withSnapshotActivity(fn) : this.store.data.run(fn))
     this.locks.set(id, next)
     void next.finally(() => { if (this.locks.get(id) === next) this.locks.delete(id) }).catch(() => undefined)
     return next
   }
 
-  private prepareWorkbenchInBackground(id: string, prepare: () => Promise<void>): Promise<void> {
+  private prepareWorkbenchInBackground(id: string, prepare: () => Promise<void>, freshStandalone = false): Promise<void> {
     const completion = this.locked(id, async () => {
       const modelWrites = new Set<Promise<unknown>>()
       preparation.modelWrites = modelWrites
@@ -262,16 +282,17 @@ export class ComparisonService {
         await Promise.allSettled(modelWrites)
       }
     }).catch(error => this.fail(id, error))
-    const preparation: WorkbenchPreparation = {completion}
+    const preparation: WorkbenchPreparation = {completion, bound: freshStandalone ? 0 : undefined, readers: new Set()}
     this.workbenchPreparations.set(id, preparation)
     void completion.finally(() => {
       if (this.workbenchPreparations.get(id) === preparation) this.workbenchPreparations.delete(id)
+      for (const wake of preparation.readers) wake()
     })
     return completion
   }
 
   private maintainSnapshotStorage(startup = false): Promise<unknown> {
-    if (!this.host.enableSnapshotCleanup) return startup ? this.store.maintenance() : Promise.resolve()
+    if (!this.policy.worktrees.collectSnapshots) return startup ? this.store.maintenance() : Promise.resolve()
     // Stale file scans run hourly. A released snapshot can leave the queue as soon as the host is idle.
     const cleanTemp = Date.now() - this.lastSnapshotTempSweep >= 60 * 60_000
     if (cleanTemp) this.lastSnapshotTempSweep = Date.now()
@@ -303,7 +324,21 @@ export class ComparisonService {
       if (!run) throw new ComparisonError('not-found', '找不到这次方案对比。', 404)
       change(run, db); run.updatedAt = now()
       return structuredClone(run)
-    }, releaseSnapshots && this.host.enableSnapshotCleanup, view === 'workbench' ? false : id)
+    }, releaseSnapshots && this.policy.worktrees.collectSnapshots, view === 'workbench' ? false : id)
+  }
+
+  private async reviewDirectory(id: string, sessionId: string) {
+    const run = await this.readRunMetadata(id)
+    this.requireActiveRun(run)
+    const cwd = reviewWindow(run, sessionId)?.cwd
+    if (!cwd || (await this.native.observe(sessionId)).cwd !== cwd) {
+      throw new ComparisonError('bad-state', '所选窗口已变化，请重新核对。')
+    }
+    return cwd
+  }
+
+  async reviewChanges(id: string, sessionId: string, paths?: unknown) {
+    return this.runtime.git.readReviewChanges(await this.reviewDirectory(id, sessionId), paths)
   }
 
   async gitStatus(id: string, routeId?: string, activeOnly = false, includeTarget = true) {
@@ -322,7 +357,7 @@ export class ComparisonService {
         sharedCheckouts.add(path)
       }
     }
-    return comparisonGitStatus(run, sharedCheckouts, route, activeOnly, includeTarget)
+    return this.runtime.git.comparisonGitStatus(run, sharedCheckouts, route, activeOnly, includeTarget)
   }
 
   private async windowCommitBinding(id: string, routeId: string) {
@@ -330,6 +365,7 @@ export class ComparisonService {
     const run = this.requireReadableRun(db.runs.find(candidate => candidate.id === id))
     this.requireActiveRun(run)
     const route = run.routes.find(item => item.id === routeId)
+    this.requireEditableCheckout(run, route)
     const allocation = route?.allocatedWorktree
     const root = route?.repoRoot
     if (!run.nativeWorkbench || !route?.cwd || !root || !allocation?.linked?.ready || !allocation.linked.directoryIdentity ||
@@ -339,15 +375,13 @@ export class ComparisonService {
         route.workspaceTransition || route.implementationPreparation || route.observedWorkspace || run.restoration) {
       throw new ComparisonError('bad-state', '只能向此窗口当前独占的独立工作树提交。', 409)
     }
-    const others = this.worktreeBindings(db, root).some(owner => !owner.route.releasedWorktree &&
-      owner.route.sessionId !== route.sessionId)
-    const refs = await this.native.readSessionReferences(root)
-    if (others || refs.some(ref => !ref.archived && ref.sessionId !== route.sessionId)) {
-      throw new ComparisonError('in-use', '其他会话仍在使用此工作树。', 409)
-    }
+    const bound = this.worktreeBindings(db, root).filter(owner => !owner.route.releasedWorktree)
+      .map(owner => owner.route.sessionId)
+    await assertCommitPeersIdle(this.native, db.runs, root, {runId: id, sessionId: route.sessionId, cwd: route.cwd},
+      bound, sessionId => this.broadcastAdmissionPending(sessionId))
     await this.idleWorkspaceSession(route, route.cwd)
     const changed = () => new ComparisonError('stale-preview', '窗口工作树或分支已变化，请重新核对。', 409)
-    const [proof, observedRoot] = await Promise.all([inspectLinkedWorktreeBranch(allocation, root), gitWorktreeRoot(route.cwd)])
+    const [proof, observedRoot] = await Promise.all([this.runtime.cleanup.inspectLinkedWorktreeBranch(allocation, root), this.runtime.worktrees.gitWorktreeRoot(route.cwd)])
       .catch(() => { throw changed() })
     if (observedRoot !== root) throw changed()
     return {runId: id, routeId, sessionId: route.sessionId, sessionCwd: route.cwd, cwd: root, branch: allocation.branch, head: proof.commit,
@@ -355,7 +389,7 @@ export class ComparisonService {
   }
 
   async previewCandidateCommit(id: string, routeId: string) {
-    return previewWindowCommit(await this.windowCommitBinding(id, routeId))
+    return this.runtime.git.previewWindowCommit(await this.windowCommitBinding(id, routeId))
   }
 
   async candidateConflictReady(id: string, routeId: string, sourceHead: string, targetHead: string) {
@@ -364,8 +398,8 @@ export class ComparisonService {
       return {ready: false}
     }
     const [parent, conflicts] = await Promise.all([
-      comparisonStorageGit(binding.cwd, ['rev-parse', '--verify', 'MERGE_HEAD']).catch(() => ''),
-      comparisonStorageGit(binding.cwd, ['ls-files', '--unmerged', '-z']),
+      this.runtime.snapshots.comparisonStorageGit(binding.cwd, ['rev-parse', '--verify', 'MERGE_HEAD']).catch(() => ''),
+      this.runtime.snapshots.comparisonStorageGit(binding.cwd, ['ls-files', '--unmerged', '-z']),
     ])
     return {ready: parent === targetHead && conflicts.length > 0}
   }
@@ -373,16 +407,35 @@ export class ComparisonService {
   async commitCandidateFiles(id: string, routeId: string, fingerprint: string, paths: unknown, message: string) {
     return this.locked(id, async () => {
       const initial = await this.windowCommitBinding(id, routeId)
-      return withTargetWorktreeLock(initial.cwd, root => {
+      return this.runtime.git.withTargetWorktreeLock(initial.cwd, root => {
         if (root !== initial.cwd) throw new ComparisonError('stale-preview', '窗口工作树或分支已变化，请重新核对。', 409)
-        return applyWindowCommit(() => this.windowCommitBinding(id, routeId), fingerprint, paths, message)
+        return this.runtime.git.applyWindowCommit(() => this.windowCommitBinding(id, routeId), fingerprint, paths, message)
       })
     })
   }
 
-  async settings(): Promise<ComparisonSettings> { return this.store.readSettings() }
+  // Older profiles stored the explicit-request default even if the setting was never touched.
+  agentLaunchMode(mode: ComparisonSettings['automatic']): ComparisonSettings['automatic'] {
+    return this.policy.proactiveByDefault && mode === 'explicit' ? 'proactive' : mode
+  }
+
+  async settings(): Promise<ComparisonSettings> {
+    const settings = await this.store.readSettings()
+    settings.automatic = this.agentLaunchMode(settings.automatic)
+    return settings
+  }
+  async stateBackups() { return this.store.stateBackups() }
+  async stateHealth() { return this.store.stateHealth() }
+  async forgetOrphanedState(token: string) {
+    return this.store.forgetOrphans(token)
+  }
+  async restoreStateBackup(id: string, expectedRevision: string, digest: string, confirmLegacyScope = false) {
+    const restored = await this.store.restoreStateBackup(id, expectedRevision, digest, confirmLegacyScope)
+    return {restored: true as const, ...restored}
+  }
   async saveSettings(value: unknown, modelChanges?: unknown): Promise<ComparisonSettings> {
-    const settings = validateComparisonSettings(value)
+    const settings = validateComparisonSettings(value, this.policy.agentModelFallback)
+    settings.automatic = this.agentLaunchMode(settings.automatic)
     const changes = layoutModelChanges(modelChanges)
     let keepCustomDirectory = false
     if (settings.worktree?.location === 'custom') {
@@ -417,28 +470,23 @@ export class ComparisonService {
     return operation
   }
 
-  private async layoutRunForSession(sessionId: string): Promise<ComparisonRun | undefined> {
-    return (await this.store.readMetadata()).runs.find(run => run.entry === 'standalone' && run.layout && !run.dismissedAt &&
-      run.routes.some(route => route.sessionId === sessionId && route.cwd && !route.cleanedAt))
-  }
-
   private async rememberLayoutModel(sessionId: string): Promise<void> {
-    const run = await this.layoutRunForSession(sessionId)
+    const run = await this.store.readModelRun(sessionId, 'standalone')
     if (run) await this.rememberLayoutModels(run, sessionId)
   }
 
   private async rememberLayoutModels(run: ComparisonRun, sessionId?: string): Promise<void> {
     const layout = run.layout
     if (run.entry !== 'standalone' || !layout || run.dismissedAt) return
-    const db = await this.store.readMetadata()
+    const revisions = await this.store.readLayoutRevisions()
     const updates = await Promise.all(run.routes.filter(route => !route.cleanedAt && !route.detachedAt).map(async (route, index) => {
-      if (!route.cwd || route.cleanedAt || route.detachedAt || (sessionId && sessionId !== route.sessionId)) return
+      if (!route.cwd || (sessionId && sessionId !== route.sessionId)) return
       const slot = route.layoutModelSlot ?? {layout, index}
       const selection = await this.native.readLayoutModelSelection(route.sessionId)
       if (!selection || !Number.isSafeInteger(selection.time) || !Number.isSafeInteger(selection.seq)) return
       if (!sessionId && route.layoutModelSince !== undefined && selection.time <= route.layoutModelSince) return
       const revision = {time: selection.time, sessionId: route.sessionId, seq: selection.seq}
-      if (newerLayoutModel(revision, db.layoutModelRevisions?.[slot.layout]?.[slot.index])) return {slot, model: selection.model, revision}
+      if (newerLayoutModel(revision, revisions?.[slot.layout]?.[slot.index])) return {slot, model: selection.model, revision}
     }))
     if (!updates.some(Boolean)) return
     await this.store.update(state => {
@@ -480,7 +528,7 @@ export class ComparisonService {
 
   selectLayoutModel(sessionId: string, selection: unknown) {
     return this.trackModelWrite((async () => {
-      const run = await this.layoutRunForSession(sessionId)
+      const run = await this.store.readModelRun(sessionId, 'standalone')
       if (!run) throw new ComparisonError('not-found', '找不到此布局中的窗口。', 404)
       return this.changeWindowModel(run, sessionId, async current => {
         const result = await this.native.selectLayoutModel(sessionId, selection)
@@ -495,8 +543,7 @@ export class ComparisonService {
   }
 
   async selectTaskModel(sessionId: string, selection: unknown) {
-    const run = (await this.store.read()).runs.find(candidate => candidate.nativeWorkbench && candidate.entry === 'task' &&
-      candidate.routes.some(route => route.sessionId === sessionId && !isNativeMainline(candidate, route)))
+    const run = await this.store.readModelRun(sessionId, 'task')
     if (!run) throw new ComparisonError('not-found', '找不到此任务中的外援窗口。', 404)
     return this.changeWindowModel(run, sessionId, async () => {
       const result = await this.native.selectTaskModel(sessionId, selection)
@@ -516,8 +563,8 @@ export class ComparisonService {
     const value = directorySetting(path, '工作空间')
     if (!value) throw new ComparisonError('workspace-required', '请选择工作空间。')
     try {
-      const directory = await realpath(value)
-      if ((await stat(directory)).isDirectory()) return directory
+      const directory = await this.runtime.filesystem.realpath(value)
+      if ((await this.runtime.filesystem.stat(directory)).isDirectory()) return directory
     } catch { /* Report an actionable path error without switching to another directory. */ }
     throw new ComparisonError('bad-request', '目录不存在或无法访问，请重新选择：' + value)
   }
@@ -556,15 +603,7 @@ export class ComparisonService {
     if (value === undefined && contextSessionId) {
       const sessionId = text(contextSessionId, '当前项目会话', 240)
       const workspace = (await this.registeredProjects()).find(item => item?.sessionIds?.includes(sessionId))
-      const {runs} = await this.store.readMetadata()
-      let original = runs.find(run => run.routes.some(route => ownsSession(route, sessionId)))
-      const visited = new Set<string>()
-      while (original?.parentRunId && !visited.has(original.id)) {
-        visited.add(original.id)
-        const parent = runs.find(run => run.id === original!.parentRunId)
-        if (!parent) break
-        original = parent
-      }
+      const original = typeof workspace?.path === 'string' ? undefined : await this.store.readOriginalRun(sessionId)
       const observed = typeof workspace?.path !== 'string' && !original
         ? await this.native.observe(sessionId).catch(error => { if (!nativeWorkbench) throw error })
         : undefined
@@ -587,7 +626,7 @@ export class ComparisonService {
     const workspace = this.standaloneDirectory(cwd, contextSessionId, nativeWorkbench).then(async directory => {
       if (!directory.cwd) return {directory}
       if (nativeWorkbench) return {directory, git: await this.inspectGit(directory.cwd)}
-      try { return {directory, code: await inspectSnapshotSource(directory.cwd)} }
+      try { return {directory, code: await this.runtime.snapshots.inspectSnapshotSource(directory.cwd)} }
       catch (error) { return {directory, codeError: message(error)} }
     })
     const [{directory, ...inspection}, settings, models] = await Promise.all([
@@ -612,42 +651,122 @@ export class ComparisonService {
 
   async inspectGit(cwd: string, options?: {includeDirty?: boolean}) {
     const directory = await this.checkedDirectory(cwd)
-    try { return await inspectWorkbenchGit(directory, options) }
+    try { return await this.runtime.git.inspectWorkbenchGit(directory, options) }
     catch (error) {
-      if (!this.host.validateWorkbenchGitBeforeCreation || error instanceof ComparisonError) throw error
+      if (!this.policy.worktrees.validateBeforeCreation || error instanceof ComparisonError) throw error
       throw new ComparisonError('workspace-git-invalid', '当前项目的 Git 状态无法读取。请先检查仓库是否完整，或选择其他项目。')
     }
   }
 
-  async previewInitialGit(cwd: string) { return previewInitialGitCommit(await this.checkedDirectory(cwd)) }
+  async previewInitialGit(cwd: string) { return this.runtime.git.previewInitialGitCommit(await this.checkedDirectory(cwd)) }
 
   async commitInitialGit(cwd: string, fingerprint: string, paths: unknown) {
     if (!Array.isArray(paths) || !paths.every(path => typeof path === 'string')) {
       throw new ComparisonError('bad-request', '请确认首个提交的文件。')
     }
     const directory = await this.checkedDirectory(cwd)
-    const {root} = await inspectWorkbenchGit(directory, {includeDirty: false})
-    return this.locked(`git:init:${root}`, () => createInitialGitCommit(directory, fingerprint, paths))
+    const {root} = await this.runtime.git.inspectWorkbenchGit(directory, {includeDirty: false})
+    return this.locked(`git:init:${root}`, () => this.runtime.git.createInitialGitCommit(directory, fingerprint, paths))
+  }
+
+  /** The launch commit binds to the repository checkout, not to a window that does not exist yet. */
+  private async launchCommitBinding(cwd: string): Promise<LaunchCommitBinding> {
+    const git = await this.inspectGit(cwd, {includeDirty: true})
+    if (git.status !== 'ready' || !git.head) {
+      throw new ComparisonError('git-setup-required', '请先为项目创建首个 Git 提交，再保存原目录的改动。')
+    }
+    if (!git.branch) throw new ComparisonError('git-detached', '当前不在本地分支上，请先切换分支，再重新打开工作台。')
+    return {cwd: git.root, branch: git.branch, head: git.head, directoryIdentity: await this.runtime.filesystem.realpath(git.root),
+      repositoryIdentity: await this.runtime.snapshots.readComparisonRepositoryIdentity(git.root)}
+  }
+
+  async previewLaunchCommit(cwd: string) {
+    try { return await this.runtime.git.previewLaunchCommit(await this.launchCommitBinding(await this.checkedDirectory(cwd))) }
+    catch (error) {
+      if (error instanceof ComparisonError) throw error
+      throw await this.runtime.diagnostics.launchPreviewFailure(this.store.directory, error, cwd)
+    }
+  }
+
+  /**
+   * A dirty source checkout only creates worktrees once the user says how to handle
+   * the changes. Without that answer the caller gets a conflict and nothing is created.
+   */
+  private async resolveLaunchDirty(git: WorkbenchGitState, cwd: string,
+    input: {requireDirtyChoice?: boolean; launchDirty?: ComparisonLaunchDirty},
+    { agent = false, resizeBase }: {agent?: boolean; resizeBase?: {branch: string; head: string}} = {}): Promise<WorkbenchGitState> {
+    // A checkout that became clean after the preview needs no commit; its head already carries the changes.
+    if (git.status !== 'ready' || !git.head || git.dirty !== true) return git
+    const answer = input.launchDirty
+    if (!answer) {
+      // Callers that did not ask for the dirty rule keep the older launch behaviour.
+      if (input.requireDirtyChoice !== true) return git
+      if (agent) throw await this.agentDirtyError(git)
+      throw new ComparisonError('dirty-confirm-required', '原目录有未提交改动。请先选择是否提交这些改动，再新建窗口。', 409)
+    }
+    if (answer.choice === 'head') return git
+    if (answer.choice !== 'commit') throw new ComparisonError('bad-request', '请选择如何处理原目录的未提交改动。')
+    try {
+      const readBinding = async () => {
+        const binding = await this.launchCommitBinding(cwd)
+        if (resizeBase && (binding.branch !== resizeBase.branch || binding.head !== resizeBase.head)) {
+          throw new ComparisonError('stale-preview', '请先在项目目录切回预览中的主线分支和提交，再提交扩容所需的改动。')
+        }
+        return binding
+      }
+      const initial = await readBinding()
+      const commit = answer.commit
+      const message = commit?.message ?? LAUNCH_COMMIT_MESSAGE
+      if (!message.trim() || message.length > 4096 || message.includes('\0')) {
+        throw new ComparisonError('bad-request', '请重新核对要提交的改动，并重新填写提交信息。')
+      }
+      if (commit && !/^[a-f0-9]{64}$/.test(commit.fingerprint)) {
+        throw new ComparisonError('bad-request', '请重新核对要提交的改动，并重新填写提交信息。')
+      }
+      if (!commit && !agent) throw new ComparisonError('bad-request', '请重新核对要提交的改动，并重新填写提交信息。')
+      const saved = await this.locked(`git:launch:${initial.cwd}`, () => this.runtime.git.withTargetWorktreeLock(initial.cwd, root => {
+        if (root !== initial.cwd) throw new ComparisonError('stale-preview', '原目录已变化，请重新核对。', 409)
+        return commit
+          ? this.runtime.git.applyLaunchCommit(readBinding, commit.fingerprint, message)
+          : this.runtime.git.commitLaunchChanges(readBinding, message)
+      }))
+      if (resizeBase) return {...git, head: saved.head}
+    } catch (error) {
+      if (error instanceof ComparisonError) throw error
+      throw await this.runtime.diagnostics.launchCommitFailure(this.store.directory, error, cwd)
+    }
+    return await this.inspectGit(cwd, {includeDirty: true})
+  }
+
+  /** An agent launch with uncommitted work gets a fix it can act on instead of a user-facing prompt. */
+  private async agentDirtyError(git: WorkbenchGitState) {
+    const status = await this.runtime.git.readGitStatus(git.root).catch(() => undefined)
+    const files = status && !status.unavailable ? status.changed : '?'
+    return new ComparisonError('agent-dirty-required',
+      `原目录有未提交改动（${files} 个文件），仓库根：${git.root}。请先提交这些改动，或传 dirty: "head" 基于当前提交发起，或传 dirty: "commit" 让插件提交后再发起。`, 409)
   }
 
   private async recordGitLaunch(git: WorkbenchGitState) {
     if (git.status !== 'ready' || !git.head) throw new ComparisonError('git-setup-required', '请确认项目的首个 Git 提交，以便创建独立工作树。')
     const cwdRelative = relative(git.root, git.cwd).split(sep).join('/') || '.'
-    if (this.host.validateWorkbenchGitBeforeCreation) await assertCommittedWorkbenchCompatibility(git.root, cwdRelative, git.head)
-    else await assertCommittedWorkbenchDirectory(git.root, cwdRelative, git.head)
-    return {mergeTarget: {cwd: git.root, branch: git.branch, repositoryIdentity: await readComparisonRepositoryIdentity(git.root)},
+    if (this.policy.worktrees.validateBeforeCreation) await this.runtime.snapshots.assertCommittedWorkbenchCompatibility(git.root, cwdRelative, git.head)
+    else await this.runtime.snapshots.assertCommittedWorkbenchDirectory(git.root, cwdRelative, git.head)
+    return {mergeTarget: {cwd: git.root, branch: git.branch, repositoryIdentity: await this.runtime.snapshots.readComparisonRepositoryIdentity(git.root)},
       gitWarning: git.dirty ? '新窗口从共同提交开始，不包含原目录的未提交改动。原目录及其改动会保留。' : undefined}
   }
 
   private worktreeParent(preferences: NonNullable<ComparisonRun['worktree']>, projectRoot: string): string {
     if (preferences.location === 'custom') return preferences.directory!
     if (preferences.location === 'adjacent') return join(dirname(projectRoot), '.dsh-worktrees')
+    if (this.store.directory === this.store.data.paths.stateDirectory && this.store.data.paths.managedWorktrees) {
+      return this.store.data.paths.managedWorktrees
+    }
     return join(this.store.directory, 'worktrees')
   }
 
   private async launchWorktreeError(git: WorkbenchGitState, preferences: NonNullable<ComparisonRun['worktree']>, initialCwd?: string) {
     if (!this.native.worktreeLocationError) return
-    const primary = preferences.location === 'adjacent' && git.status !== 'missing' ? (await listWorktrees(git.root))[0]?.path : undefined
+    const primary = preferences.location === 'adjacent' && git.status !== 'missing' ? (await this.runtime.worktrees.listWorktrees(git.root))[0]?.path : undefined
     return this.native.worktreeLocationError(this.worktreeParent(preferences, primary ?? git.root), git.cwd, initialCwd)
   }
 
@@ -660,10 +779,10 @@ export class ComparisonService {
   }
 
   private async addWorktreeOptions(result: ComparisonPrepare): Promise<void> {
-    const root = result.code?.repoRoot ?? await gitWorktreeRoot(result.source.cwd).catch(() => undefined)
+    const root = result.code?.repoRoot ?? await this.runtime.worktrees.gitWorktreeRoot(result.source.cwd).catch(() => undefined)
     if (!root) return
     const [branch, worktrees] = await Promise.all([
-      gitWorktreeBranch(root).catch(() => undefined), registeredWorktrees(root).catch(() => undefined),
+      this.runtime.worktrees.gitWorktreeBranch(root).catch(() => undefined), this.runtime.worktrees.registeredWorktrees(root).catch(() => undefined),
     ])
     result.source.branch = branch
     result.worktrees = worktrees
@@ -672,7 +791,7 @@ export class ComparisonService {
   async worktreeOptions(id: string) {
     const db = await this.store.readMetadata()
     const run = this.requireReadableRun(db.runs.find(candidate => candidate.id === id))
-    const root = await gitWorktreeRoot(run.sourceCwd).catch(() => undefined)
+    const root = await this.runtime.worktrees.gitWorktreeRoot(run.sourceCwd).catch(() => undefined)
     if (!root) return {git: false, canCreate: false, worktrees: []}
     // Two windows in one checkout silently overwrite each other, so name the window
     // that already owns each tree. This only informs: reusing one stays allowed.
@@ -710,15 +829,15 @@ export class ComparisonService {
     }
     // Keep the chooser read lightweight. A candidate ID allows the normal project
     // preview to inspect Git and live references for the exact checkout.
-    const checkouts = (this.host.directWorktreeCleanupOnly || this.host.manageProjectGitWorktrees) ? gitWorktreeChooserEntries(root)
-      : registeredWorktrees(root, {includeRoot: true}).then(worktrees => ({worktrees, removalPaths: new Set<string>()}))
+    const checkouts = (this.directWorktreeCleanupOnly || this.policy.worktrees.projectCheckouts) ? this.runtime.worktrees.gitWorktreeChooserEntries(root)
+      : this.runtime.worktrees.registeredWorktrees(root, {includeRoot: true}).then(worktrees => ({worktrees, removalPaths: new Set<string>()}))
     const projectPathsForChooser = () => this.registeredProjectPaths().catch(() => undefined)
     const [head, mainlineRoot, branches, {worktrees, removalPaths}, resumableBranches, projectPaths] = await Promise.all([
-      gitWorktreeHead(root),
+      this.runtime.worktrees.gitWorktreeHead(root),
       run.mainline?.cwd && run.mainline.phase !== 'unavailable'
-        ? run.mainline.cwd === run.sourceCwd ? root : gitWorktreeRoot(run.mainline.cwd).catch(() => undefined)
+        ? run.mainline.cwd === run.sourceCwd ? root : this.runtime.worktrees.gitWorktreeRoot(run.mainline.cwd).catch(() => undefined)
         : undefined,
-      listLocalBranches(root),
+      this.runtime.worktrees.listLocalBranches(root),
       checkouts,
       this.supportsWorkbenchCleanup ? this.resumableCheckoutBranches(root, db) : undefined,
       cleanupTargets.size ? projectPathsForChooser()
@@ -761,28 +880,57 @@ export class ComparisonService {
       entry.quarantinePath && !entry.purgedAt ? [entry.quarantinePath] : []))
   }
 
+  private requireEditableCheckout(run: ComparisonRun, route?: ComparisonRoute): void {
+    if (this.policy.worktrees.readOnlyStandalone && run.entry === 'standalone' && run.chatOnly && !route?.implementationEnabled) {
+      throw new ComparisonError('bad-state', '当前窗口仅供只读讨论。请先采纳方案并准备实施，或新建并行修改工作台。', 409)
+    }
+  }
+
   async createProjectWorktree(id: string, input: unknown) {
     const choice = workspaceChoice(input)
     if (choice.mode !== 'create') throw new ComparisonError('bad-request', '请选择新建工作树。')
     return this.locked(id, async () => {
       const run = await this.readRunMetadata(id)
       this.requireActiveRun(run)
-      const sourceRoot = await gitWorktreeRoot(run.sourceCwd).catch(() => undefined)
+      this.requireEditableCheckout(run)
+      const sourceRoot = await this.runtime.worktrees.gitWorktreeRoot(run.sourceCwd).catch(() => undefined)
       if (!sourceRoot) throw new ComparisonError('unavailable', '新建工作树需要 Git 项目。')
       return this.locked('worktree:allocation', async () => {
-        const [head, worktrees] = await Promise.all([gitWorktreeHead(sourceRoot), listWorktrees(sourceRoot)])
+        const [head, worktrees] = await Promise.all([this.runtime.worktrees.gitWorktreeHead(sourceRoot), this.runtime.worktrees.listWorktrees(sourceRoot)])
         if (!head) throw new ComparisonError('git-setup-required', '请先为项目创建首个 Git 提交。')
         const primary = worktrees[0]?.path
-        const projectRoot = (primary && await realpath(primary).catch(() => undefined)) || sourceRoot
+        const projectRoot = (primary && await this.runtime.filesystem.realpath(primary).catch(() => undefined)) || sourceRoot
         const {path, branch} = await this.worktreeDestination(run, sourceRoot, projectRoot,
           {title: '工作树', createdAt: now(), suffix: randomUUID().slice(0, 12), choice})
         // A manually created worktree belongs to the repository, not to a window's cleanup scope.
-        return createNamedWorktree(sourceRoot, path, branch, choice.baseRef ?? head)
+        return this.runtime.worktrees.createNamedWorktree(sourceRoot, path, branch, choice.baseRef ?? head)
       })
     })
   }
 
-  async openStandalone(input: ComparisonStandaloneStart): Promise<ComparisonRun> {
+  private async restoreLayoutModel(saved: ComparisonModel | null | undefined, required = false):
+    Promise<Pick<ComparisonRoute, 'model' | 'modelRestoreFailure'>> {
+    if (!saved) return {}
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await this.options.validateModel(saved)
+        return {model: saved}
+      } catch (error) {
+        // Explicit review models must never silently turn into empty windows.
+        if (required) throw error
+        if (error instanceof ComparisonError && error.code === 'model-unavailable') {
+          return {modelRestoreFailure: 'unavailable'}
+        }
+        if (attempt || !(error instanceof ComparisonError) || error.code !== 'unavailable') {
+          return {modelRestoreFailure: 'temporary'}
+        }
+      }
+    }
+  }
+
+  async openStandalone(input: ComparisonStandaloneStart): Promise<ComparisonRun & {createdReview?: true}> {
+    input = input.nativeWorkbench && input.chatOnly && this.policy.worktrees.readOnlyStandalone
+      ? {...input, mode: 'plan', requireGitChoice: true} : this.workbenchLaunchInput(input)
     const key = `standalone:${text(input.clientRequestId, '请求标识', 120)}`
     return this.locked(key, async () => {
       const nativeWorkbench = input.nativeWorkbench === true
@@ -799,20 +947,32 @@ export class ComparisonService {
       if (mode !== 'plan' && mode !== 'trial') throw new ComparisonError('bad-request', '运行方式无效。')
       const {cwd, confirmed} = await this.standaloneDirectory(input.cwd, input.contextSessionId, nativeWorkbench)
       if (!cwd || confirmed === false) throw new ComparisonError('workspace-required', '请选择工作空间后再打开窗口。')
-      const git = gitLaunch && input.chatOnly !== true ? await this.inspectGit(cwd) : undefined
+      const {reviewFromRunId, reviewFromSessionId} = input
+      if (reviewFromRunId !== undefined || reviewFromSessionId !== undefined) {
+        if (!gitLaunch || !input.chatOnly || !reviewFromRunId || !reviewFromSessionId ||
+            await this.reviewDirectory(reviewFromRunId, reviewFromSessionId) !== cwd) {
+          throw new ComparisonError('bad-state', '所选窗口已变化，请重新核对。')
+        }
+      }
+      let git = gitLaunch && input.chatOnly !== true ? await this.inspectGit(cwd) : undefined
+      if (git) git = await this.resolveLaunchDirty(git, cwd, input)
       const locationError = git && await this.launchWorktreeError(git, preferences.worktree)
       if (locationError) throw new ComparisonError('worktree-location', locationError, 400)
       const launch = git && await this.recordGitLaunch(git)
       const gitRoot = !gitLaunch && nativeWorkbench && layout && layout.count > 1 && preferences.standaloneWorktree === 'create'
-        ? await gitWorktreeRoot(cwd).catch(() => undefined) : undefined
-      const separateWorktrees = gitLaunch ? Boolean(launch) : Boolean(gitRoot && await gitWorktreeHead(gitRoot))
-      const savedModels = layout ? preferences.layoutModels[layout.id] : undefined
+        ? await this.runtime.worktrees.gitWorktreeRoot(cwd).catch(() => undefined) : undefined
+      const separateWorktrees = gitLaunch ? Boolean(launch) : Boolean(gitRoot && await this.runtime.worktrees.gitWorktreeHead(gitRoot))
+      if (input.reviewModels !== undefined && (!gitLaunch || !input.chatOnly || layout?.id !== 'dual' ||
+          !Array.isArray(input.reviewModels) || input.reviewModels.length !== 2)) {
+        throw new ComparisonError('bad-request', '请为两个只读窗口分别选择评审模型。')
+      }
+      const reviewModels = input.reviewModels && parseSlots(input.reviewModels.map(model => ({model})), false, 2).map(slot => slot.model)
+      const savedModels = reviewModels ?? (layout ? preferences.layoutModels[layout.id] : undefined)
       const slots: ComparisonStandaloneSlot[] = layout ? await Promise.all(Array.from({length: layout.count}, async (_, index) => {
-        const saved = savedModels?.[index]
-        const model = saved && await this.options.validateModel(saved).then(() => saved, () => undefined)
+        const restored = await this.restoreLayoutModel(savedModels?.[index], Boolean(reviewModels))
         const useProject = nativeWorkbench ? (!gitLaunch && index === 0) || !separateWorktrees
           : mode === 'plan' && preferences.standaloneWorktree === 'current'
-        return {title: `窗口 ${index + 1}`, generatedTitle: true, instruction: '', ...(model ? {model} : {}),
+        return {title: `窗口 ${index + 1}`, generatedTitle: true, instruction: '', ...restored,
           ...(useProject ? {workspace: {mode: 'current'}} : {})}
       })) : parseSlots(input.slots ?? preset?.slots ?? [{}, {}], true)
       if (!nativeWorkbench) for (const slot of slots) assertWorkspaceMode(slot.workspace, mode)
@@ -833,6 +993,8 @@ export class ComparisonService {
         conversationStarted: false,
         ...(nativeWorkbench ? {nativeWorkbench: true, sourceAtSeq: -1} : {}),
         ...(gitLaunch ? {gitLaunch: true, ...(launch || {chatOnly: true})} : {}),
+        ...(reviewModels && {keepClosedDraft: true as const}),
+        ...(reviewFromRunId && reviewFromSessionId ? {reviewOrigin: {runId: reviewFromRunId, sessionId: reviewFromSessionId}} : {}),
         createdAt: now(), updatedAt: now(), trigger: 'manual', triggerKey: key, phase: 'preparing', question: '',
         mode, presetId: preset?.id, testCommand: command(input.testCommand ?? preset?.testCommand), attachments: [],
         worktree: structuredClone(preferences.worktree), stopOthersOnSelect: db.settings.stopOthersOnSelect,
@@ -842,33 +1004,43 @@ export class ComparisonService {
           sessionId: `session-comparison-${routeId}-1`, phase: 'pending', attempt: 1, dispatches: []} })}
       await this.store.update(state => {state.runs.push(run); state.settings.standaloneCwd = cwd}, false, false)
       const prepare = () => this.advance(id, input.expectedFingerprint)
-      if (nativeWorkbench) this.prepareWorkbenchInBackground(id, prepare)
+      if (nativeWorkbench) this.prepareWorkbenchInBackground(id, prepare, true)
       else void this.locked(id, prepare).catch(error => this.fail(id, error))
-      return run
+      // Only this response owns pre-send disposal. Replaying a request reads the saved run without this flag.
+      return reviewModels ? {...run, createdReview: true as const} : run
     })
   }
 
   async prepare(sourceSessionId: string, nativeWorkbench = false): Promise<ComparisonPrepare> {
     const source = await this.native.observe(text(sourceSessionId, '来源会话', 240))
+    const inspection = nativeWorkbench
+      ? this.inspectGit(source.cwd).then(git => ({git}))
+      : this.runtime.snapshots.inspectSnapshotSource(source.cwd).then(code => ({code}), error => ({codeError: message(error)}))
+    const [settings, models, workspace] = await Promise.all([
+      this.settings(), this.options.models?.().catch(() => []) ?? [], inspection,
+    ])
     const result: ComparisonPrepare = {
       ...(nativeWorkbench && this.native.canCreateWorkbench() ? {nativeWorkbench: true} : {}),
       source: {sessionId: source.sessionId, cwd: source.cwd,
-      active: source.activeTurnStartSeq !== null || source.status==='running', model: source.model, children:source.children,
-      childrenKnown:source.childrenKnown, latestCompletedSeq:latestSafeBoundary(source.events)}, settings: await this.settings(),
-      models: await this.options.models?.().catch(() => []) ?? [], capabilities: this.native.capabilities() }
-    if (nativeWorkbench) {
-      result.git = await this.inspectGit(source.cwd)
-      result.worktreeError = await this.launchWorktreeError(result.git, comparisonPreferences(result.settings).worktree, source.initialCwd)
+        active: source.activeTurnStartSeq !== null || source.status==='running', model: source.model, children:source.children,
+        childrenKnown:source.childrenKnown, latestCompletedSeq:latestSafeBoundary(source.events)},
+      settings, models, ...workspace, capabilities: this.native.capabilities(),
     }
-    else {
-      try { result.code = await inspectSnapshotSource(source.cwd) }
-      catch (error) { result.codeError = message(error) }
-    }
-    await this.addWorktreeOptions(result)
+    if (result.git) {
+      const git = result.git
+      result.source.branch = git.branch
+      const [error, trees] = await Promise.all([
+        this.launchWorktreeError(git, comparisonPreferences(settings).worktree, source.initialCwd),
+        git.status === 'missing' ? undefined : this.runtime.worktrees.registeredWorktrees(git.root).catch(() => undefined),
+      ])
+      result.worktreeError = error
+      result.worktrees = trees
+    } else await this.addWorktreeOptions(result)
     return result
   }
 
-  async start(input: ComparisonStart, trigger: {kind: 'manual' | 'tool'; key?: string; callId?: string} = {kind: 'manual'}): Promise<ComparisonRun> {
+  async start(input: ComparisonStart, trigger: {kind: 'manual' | 'tool'; key?: string; callId?: string; initiative?: boolean} = {kind: 'manual'}): Promise<ComparisonRun> {
+    input = this.workbenchLaunchInput(input)
     const sourceId = text(input.sourceSessionId, '来源会话', 240)
     return this.locked(`source:${sourceId}`, async () => {
       const db = await this.store.readMetadata()
@@ -886,7 +1058,19 @@ export class ComparisonService {
         if (existing) return (await this.store.readRun(existing.id, db))!
       }
       if (trigger.kind === 'tool') {
-        if (db.settings.automatic === 'manual') throw new ComparisonError('disabled', '自动调用已关闭，请使用手动方案对比入口。')
+        const mode = this.agentLaunchMode(db.settings.automatic)
+        if (mode === 'manual') throw new ComparisonError('disabled', '自动调用已关闭，请使用手动方案对比入口。')
+        if (trigger.initiative && mode !== 'proactive') {
+          throw new ComparisonError('disabled', '当前仅允许按用户明确要求发起外援。')
+        }
+        const question = typeof input.question === 'string' && input.question.trim()
+        if (input.nativeWorkbench && question) {
+          const active = db.runs.find(run => activeSourceWorkbench(run, sourceId) && run.trigger === 'tool' &&
+            run.question === question && (!input.presetId || input.presetId === run.presetId) &&
+            (!input.windowCount || input.windowCount === run.routes.length) &&
+            ['waiting_layout', 'waiting_source', 'preparing', 'running'].includes(run.phase))
+          if (active) throw new ComparisonError('busy', `外援任务 ${active.id} 已在等待或执行中，请用 get_comparison 查看进度，不要重复发起。`, 409)
+        }
         const existing = !input.nativeWorkbench && db.runs.find(r => !r.archivedAt && r.sourceSessionId === sourceId &&
           ((trigger.key && r.triggerKey === trigger.key) || ['waiting_source', 'preparing', 'running'].includes(r.phase)))
         if (existing) return (await this.store.readRun(existing.id, db))!
@@ -944,7 +1128,7 @@ export class ComparisonService {
         collapseUnselected: preferences.collapseUnselected, remindWorktreeCleanup: preferences.remindWorktreeCleanup,
         attachments, includeUntracked: input.includeUntracked ?? [], parentRunId: parent?.id,
         mainline:{sessionId:sourceId,title:'原主线',generatedTitle:true,cwd:source.cwd,model:source.model,
-          branch:await gitWorktreeBranch(source.cwd).catch(() => undefined),
+          branch:await this.runtime.worktrees.gitWorktreeBranch(source.cwd).catch(() => undefined),
           phase:sourceBusy(source)?'running':'idle',children:source.children??[],childrenKnown:source.childrenKnown===true},
         routes: slots.map(slot => { const routeId = randomUUID(); return {...slot, id: routeId,
           sessionId: `session-comparison-${routeId}-1`, phase: 'pending', attempt: 1, dispatches: []} })}
@@ -990,9 +1174,10 @@ export class ComparisonService {
     const requestedMode = (gitLaunch || !tool ? input.mode : undefined) ?? preset?.mode ?? (gitLaunch ? 'trial' : 'plan')
     if (requestedMode !== 'plan' && requestedMode !== 'trial') throw new ComparisonError('bad-request', '运行方式无效。')
     const cwd = await this.checkedDirectory(source.cwd)
-    const git = gitLaunch && this.host.validateWorkbenchGitBeforeCreation ? await this.inspectGit(cwd) : undefined
-    const gitRoot = git ? (git.status === 'missing' ? undefined : git.root) : await gitWorktreeRoot(cwd).catch(() => undefined)
-    const committed = git ? git.head : gitRoot && await gitWorktreeHead(gitRoot)
+    let git = gitLaunch && this.policy.worktrees.validateBeforeCreation ? await this.inspectGit(cwd) : undefined
+    if (gitLaunch) git = await this.resolveLaunchDirty(git ?? await this.inspectGit(cwd), cwd, input, {agent: tool})
+    const gitRoot = git ? (git.status === 'missing' ? undefined : git.root) : await this.runtime.worktrees.gitWorktreeRoot(cwd).catch(() => undefined)
+    const committed = git ? git.head : gitRoot && await this.runtime.worktrees.gitWorktreeHead(gitRoot)
     const locationError = gitLaunch && requestedMode === 'trial' && this.native.worktreeLocationError &&
       await this.launchWorktreeError(git ?? await this.inspectGit(cwd), preferences.worktree, source.initialCwd)
     if (locationError) throw new ComparisonError('worktree-location', locationError, 400)
@@ -1001,22 +1186,26 @@ export class ComparisonService {
     if (mode === 'trial' && this.host.requiresTrialSandbox === true && !this.native.capabilities().trial) {
       throw new ComparisonError('unavailable', '当前系统没有可验证的候选工作区写入沙箱。')
     }
+    // Never replace an explicitly configured model with a different provider.
+    const fallback = tool && !preset && this.policy.agentModelFallback && source.model
+      ? await this.options.validateModel(source.model).then(() => source.model, () => undefined)
+      : undefined
     const configured = Array.from({length: layout.count - 1}, (_, index) => preset?.slots[index])
     const routes = await Promise.all(configured.map(async (slot, index): Promise<ComparisonRoute> => {
       const routeId = randomUUID()
-      const model = slot?.model && await this.options.validateModel(slot.model).then(() => slot.model, () => undefined)
+      const model = slot?.model ? await this.options.validateModel(slot.model).then(() => slot.model, () => undefined) : fallback
       return {id: routeId, title: slot?.title ?? `窗口 ${index + 1}`, instruction: slot?.instruction ?? '', model,
         generatedTitle: slot ? slot.generatedTitle : true,
         workspace: gitLaunch ? undefined : committed ? slot?.workspace : {mode: 'current'}, sessionId: `session-comparison-${routeId}-1`,
         phase: 'pending', attempt: 1, dispatches: []}
     }))
-    const branch = gitRoot && await gitWorktreeBranch(cwd).catch(() => undefined)
+    const branch = gitRoot && await this.runtime.worktrees.gitWorktreeBranch(cwd).catch(() => undefined)
     const children = source.children ?? []
     const waitForTeam = tool || input.startFrom !== 'latest-completed'
     routes.unshift({id: 'mainline', title: '主线', generatedTitle: true, sessionId: sourceId, model: source.model, instruction: '', cwd, repoRoot: gitRoot ?? cwd,
       branch, workspace: {mode: 'current'}, phase: 'idle', attempt: 1, dispatches: []})
     const id = randomUUID()
-    const needsLayoutConfirm = tool && preferences.agentAutoLayout === 'ask'
+    const needsLayoutConfirm = tool && !this.policy.directAgentLayout && preferences.agentAutoLayout === 'ask'
     const run: ComparisonRun = {id, entry: 'task', nativeWorkbench: true, layout: needsLayoutConfirm ? undefined : layout.layout, taskId: sourceId, sourceSessionId: sourceId, sourceCwd: cwd,
       ...(gitLaunch ? {gitLaunch: true, ...launch} : {}),
       conversationStarted: false, workbenchSourceSeq: lastSourceEvent(source) ?? -1,
@@ -1034,7 +1223,7 @@ export class ComparisonService {
         phase: sourceBusy(source) ? 'running' : 'idle', children, childrenKnown: source.childrenKnown === true},
       stopOthersOnSelect: settings.stopOthersOnSelect, collapseUnselected: preferences.collapseUnselected,
       remindWorktreeCleanup: preferences.remindWorktreeCleanup}
-    // When an agent opens the workbench, wait for the user to confirm the layout
+    // On hosts with layout confirmation enabled, wait for the user to confirm the layout
     // before ANY of the heavy nodes run (context snapshot, git commit, worktree
     // creation, session creation). Nothing is created until confirmLayout() advances
     // the run; advance() then re-validates the source freshly, so a stale wait is safe.
@@ -1069,7 +1258,7 @@ export class ComparisonService {
         throw new ComparisonError('unavailable', '当前系统没有可验证的候选工作区写入沙箱。')
       }
       const targetCandidates = choice.count - 1
-      const hasCommit = !run.gitLaunch && Boolean(await gitWorktreeHead(run.sourceCwd).catch(() => undefined))
+      const hasCommit = !run.gitLaunch && Boolean(await this.runtime.worktrees.gitWorktreeHead(run.sourceCwd).catch(() => undefined))
       const mainline = run.routes.find(r => isNativeMainline(run, r))
       const currentCandidates = run.routes.filter(r => !isNativeMainline(run, r))
       const nextRoutes = await Promise.all(Array.from({length: targetCandidates}, async (_, index): Promise<ComparisonRoute> => {
@@ -1176,8 +1365,8 @@ export class ComparisonService {
       let snapshot: ComparisonSnapshot | undefined
       if (!run.layout || run.routes.some(route => route.workspace?.mode !== 'current')) {
         try {
-          await inspectSnapshotSource(run.sourceCwd)
-          snapshot = await captureComparisonSnapshot(run.sourceCwd, {id: `base-${id}-${randomUUID()}`,
+          await this.runtime.snapshots.inspectSnapshotSource(run.sourceCwd)
+          snapshot = await this.runtime.snapshots.captureComparisonSnapshot(run.sourceCwd, {id: `base-${id}-${randomUUID()}`,
             includeUntracked: run.includeUntracked, expectedFingerprint})
         } catch (error) {
           if (run.mode === 'trial' || !/not a git repository/i.test(message(error))) throw error
@@ -1226,10 +1415,10 @@ export class ComparisonService {
       const beforeHead = lastSourceEvent(source)
       let snapshot: ComparisonSnapshot | undefined
       let gitSource = false
-      try { await inspectSnapshotSource(source.cwd); gitSource = true } catch (error) {
+      try { await this.runtime.snapshots.inspectSnapshotSource(source.cwd); gitSource = true } catch (error) {
         if (run.mode === 'trial' || !/not a git repository/i.test(message(error))) throw new Error(`无法建立共同代码起点。${message(error)}`)
       }
-      if (gitSource) snapshot = await captureComparisonSnapshot(source.cwd, {id: `base-${id}-${randomUUID()}`,
+      if (gitSource) snapshot = await this.runtime.snapshots.captureComparisonSnapshot(source.cwd, {id: `base-${id}-${randomUUID()}`,
         includeUntracked: run.includeUntracked,
         expectedFingerprint:parallel && sourceBusy(source) ? undefined : expectedFingerprint})
       const after = await this.native.observe(run.sourceSessionId)
@@ -1264,9 +1453,9 @@ export class ComparisonService {
     if (cancelled()) return
     if (run.gitSetupRequired) return
     if (run.entry === 'standalone' && !run.snapshot && run.routes.some(route => !route.workspace)) {
-      const root = await gitWorktreeRoot(run.sourceCwd).catch(() => undefined)
-      const commit = root && await gitWorktreeHead(root)
-      const snapshot = commit ? await captureCommittedComparisonSnapshot(run.sourceCwd) : undefined
+      const root = await this.runtime.worktrees.gitWorktreeRoot(run.sourceCwd).catch(() => undefined)
+      const commit = root && await this.runtime.worktrees.gitWorktreeHead(root)
+      const snapshot = commit ? await this.runtime.snapshots.captureCommittedComparisonSnapshot(run.sourceCwd) : undefined
       if (run.gitLaunch) await this.assertLaunchSnapshot(run.mergeTarget, snapshot)
       if (cancelled()) return
       run = await this.mutate(id, saved => {
@@ -1274,7 +1463,11 @@ export class ComparisonService {
         saved.snapshotId = snapshot?.id
         saved.baseCommit = snapshot?.baseCommit
         saved.snapshotCapturedAt = snapshot && now()
-        if (!snapshot) for (const route of saved.routes) route.workspace = {mode: 'current'}
+        // Record the initial transition with its baseline, before allocating any checkout.
+        for (const route of saved.routes) {
+          if (!snapshot) route.workspace = {mode: 'current'}
+          if (route.phase === 'pending' && !route.error) route.phase = 'preparing'
+        }
       })
     }
     if (run.sourceAtSeq === undefined) {
@@ -1302,14 +1495,14 @@ export class ComparisonService {
       if (waitForTeam && source.latestCompletedSeq !== null && boundary !== source.latestCompletedSeq) {
         throw new ComparisonError('source-changed', '暂时无法确认主线汇总后的完整上下文，请从当前任务重新发起。')
       }
-      const root = await gitWorktreeRoot(run.sourceCwd).catch(() => undefined)
-      const commit = root && await gitWorktreeHead(root)
+      const root = await this.runtime.worktrees.gitWorktreeRoot(run.sourceCwd).catch(() => undefined)
+      const commit = root && await this.runtime.worktrees.gitWorktreeHead(root)
       if (run.gitLaunch && !run.chatOnly && !commit) {
         await this.mutate(id, saved => { saved.gitSetupRequired = true; saved.phase = 'preparing'; saved.waitReason = undefined })
         return
       }
       const launch = run.gitLaunch && !run.chatOnly && !run.mergeTarget ? await this.recordGitLaunch(await this.inspectGit(run.sourceCwd)) : undefined
-      const snapshot = commit && !run.chatOnly ? await captureCommittedComparisonSnapshot(run.sourceCwd) : undefined
+      const snapshot = commit && !run.chatOnly ? await this.runtime.snapshots.captureCommittedComparisonSnapshot(run.sourceCwd) : undefined
       if (run.gitLaunch && !run.chatOnly) await this.assertLaunchSnapshot(launch?.mergeTarget ?? run.mergeTarget, snapshot)
       const after = await this.native.observe(run.sourceSessionId)
       if (after.cwd !== source.cwd ||
@@ -1359,7 +1552,7 @@ export class ComparisonService {
         const selectedBatch = batch
         await Promise.all(batch.routeIds.map(async routeId => {
           if (cancelled() || !initialReservation && !preparingRouteIds.has(routeId)) return
-          const target = this.broadcastTarget(reserved, selectedBatch.id, routeId)
+          const target = broadcastTarget(reserved, selectedBatch.id, routeId)
           if (target && ['not-sent', 'uncertain'].includes(target.dispatch.phase)) {
             if (target.dispatch.phase === 'not-sent' && !await this.native.readSelectedModel(target.route.sessionId).catch(() => undefined)) {
               await this.setDispatchPhase(id, routeId, target.dispatch.id, 'not-sent', '请在此窗口选择模型，然后继续本次请求。')
@@ -1379,6 +1572,7 @@ export class ComparisonService {
   }
 
   async resumeGitLaunch(id: string, chatOnly = false) {
+    this.assertWorkbenchLaunchAllowed(chatOnly)
     return this.locked(id, async () => {
       const run = await this.read(id)
       this.requireActiveRun(run)
@@ -1422,7 +1616,7 @@ export class ComparisonService {
   }
 
   private async appendWorkbenchWindows(run: ComparisonRun, count: number, amount: number, layout: LayoutPresetId, key: string,
-    workspaceSnapshot?: ComparisonSnapshot) {
+    workspaceSnapshot?: ComparisonSnapshot, roundDecisionId?: string) {
     const rememberModels = run.entry === 'standalone' && Boolean(run.layout)
     const models = rememberModels ? (await this.settings()).layoutModels?.[layout] : undefined
     const workspace = run.chatOnly || !routeBaseline(run, {}) ? {mode: 'current' as const} : undefined
@@ -1434,19 +1628,31 @@ export class ComparisonService {
       while (titles.has(`窗口 ${ordinal}`)) ordinal++
       const title = `窗口 ${ordinal++}`
       titles.add(title)
-      const model = models?.[index]
-      const validModel = model && await this.options.validateModel(model).then(() => model, () => undefined)
+      const restored = await this.restoreLayoutModel(models?.[index])
       return {id, title, generatedTitle: true, instruction: '', sessionId: `session-comparison-${id}-1`,
         phase: 'pending', attempt: 1, dispatches: [], additionRequestId: key, workspace,
         ...(workspaceSnapshot ? {workspaceSnapshot} : {}),
-        ...(rememberModels ? {layoutModelSlot: {layout, index}} : {}), ...(validModel ? {model: validModel} : {})}
+        ...(rememberModels ? {layoutModelSlot: {layout, index}} : {}), ...restored}
     }))
     const appended = await this.mutate(run.id, (saved, state) => {
+      if (roundDecisionId) {
+        this.assertRoundDecision(saved, roundDecisionId, state)
+        const openSessions = (value: ComparisonRun) => value.routes.filter(route => !route.cleanedAt && !route.detachedAt)
+          .map(route => [route.id, route.sessionId])
+        if (!isDeepStrictEqual(openSessions(saved), openSessions(run)) || !isDeepStrictEqual(saved.adoptionRound, run.adoptionRound)) {
+          throw new ComparisonError('stale', '窗口已变化，请重新选择布局。')
+        }
+      }
       this.rememberWorkbenchLayout(saved, layout)
       saved.routes.push(...routes)
       if (saved.entry === 'task') state.lastTaskWindowCount = count + amount
       saved.phase = 'preparing'
     })
+    if (roundDecisionId) {
+      // Already holding the round lock. Finish the new sessions before binding the round.
+      await this.advanceNativeWorkbench(appended)
+      return this.read(run.id)
+    }
     this.prepareWorkbenchInBackground(run.id, async () => {
       const pending = await this.read(run.id)
       if (pending.phase === 'preparing') await this.advanceNativeWorkbench(pending)
@@ -1483,12 +1689,13 @@ export class ComparisonService {
     const ref = run.mergeTarget && branch ? `refs/heads/${branch}` : 'HEAD'
     const revision = ['rev-parse', '--verify', '--end-of-options', ref + '^{commit}']
     const [repositoryIdentity, latestCommit] = await Promise.all([
-      readComparisonRepositoryIdentity(git.root),
-      ref === 'HEAD' ? git.head : comparisonStorageGit(git.root, revision).catch(() => undefined),
+      this.runtime.snapshots.readComparisonRepositoryIdentity(git.root),
+      ref === 'HEAD' ? git.head : this.runtime.snapshots.comparisonStorageGit(git.root, revision).catch(() => undefined),
     ])
     if (repositoryIdentity !== original.repositoryIdentity) throw sourceChanged()
     if (!latestCommit) throw new ComparisonError('source-changed', '无法读取主线分支的提交，请在 Git 中核对。')
-    return {original, branch, latestCommit, dirty: git.dirty === true, ref, revision}
+    return {original, branch, latestCommit, dirty: git.dirty === true, ref, revision,
+      canCommit: Boolean(branch && git.branch === branch && git.head === latestCommit)}
   }
 
   async previewWorkbenchResize(id: string, target: unknown, expected: unknown) {
@@ -1501,11 +1708,13 @@ export class ComparisonService {
       }
       const git = current.length < layout.count ? await this.workbenchResizeGit(run) : undefined
       return git ? {git: {originalCommit: git.original.baseCommit, latestCommit: git.latestCommit,
-        branch: git.branch, dirty: git.dirty}} : {}
+        branch: git.branch, dirty: git.dirty, canCommit: git.canCommit}} : {}
     })
   }
 
-  async resizeWorkbench(id: string, target: unknown, expected: unknown, removals: unknown, base?: unknown) {
+  async resizeWorkbench(id: string, target: unknown, expected: unknown, removals: unknown, base?: unknown,
+    launchDirty?: unknown, requireDirtyChoice = false) {
+    requireDirtyChoice ||= this.policy.worktrees.launch === 'required'
     const {layout, windowIds} = workbenchResizeLayout(target, expected)
     const adding = windowIds.length < layout.count
     if (!Array.isArray(removals) || new Set(removals).size !== removals.length || removals.some(routeId => !windowIds.includes(routeId)) ||
@@ -1518,6 +1727,10 @@ export class ComparisonService {
       throw new ComparisonError('bad-request', '请选择有效的扩容起点。')
     }
     const selection = base as {choice: 'original' | 'latest'; commit: string} | undefined
+    const answer = comparisonLaunchDirty(launchDirty)
+    if (selection?.choice === 'original' && answer?.choice === 'commit') {
+      throw new ComparisonError('bad-request', '从组合原起点扩容会保留原目录的改动。要先提交改动，请选择主线最新提交。')
+    }
     const additionKey = adding ? createHash('sha256').update(JSON.stringify([layout.id, windowIds, selection?.choice, selection?.commit])).digest('hex') : ''
     const removed = new Set<string>(removals)
     return this.locked(id, async () => {
@@ -1534,14 +1747,42 @@ export class ComparisonService {
       }
       if (adding) {
         let snapshot: ComparisonSnapshot | undefined
-        if (selection) {
+        let committedHead: string | undefined
+        // The original snapshot is immutable. Its checkout changes stay in their original directory.
+        if (selection?.choice !== 'original' && (requireDirtyChoice === true || answer)) {
+          const checked = await this.workbenchResizeGit(run)
+          if (checked) {
+            if (selection && selection.commit !== checked.latestCommit) throw staleResizeBase()
+            if (answer?.choice === 'commit' && (!checked.canCommit || !checked.branch)) {
+              throw new ComparisonError('stale-preview', '请先在项目目录切回预览中的主线分支和提交，再提交扩容所需的改动。')
+            }
+            const inspected = await this.inspectGit(run.sourceCwd)
+            const resolved = await this.resolveLaunchDirty(inspected, run.sourceCwd, {requireDirtyChoice, launchDirty: answer}, {
+              resizeBase: checked.branch ? {branch: checked.branch, head: checked.latestCommit} : undefined,
+            })
+            if (inspected.head && resolved.head && inspected.head !== resolved.head) committedHead = resolved.head
+          }
+        }
+        if (committedHead) {
+          // A committed resize always starts from the commit the user just made.
+          try {
+            const git = await this.workbenchResizeGit(run, {includeDirty: false})
+            if (!git) throw staleResizeBase()
+            snapshot = await this.runtime.snapshots.captureCommittedComparisonSnapshot(run.sourceCwd, {ref: git.ref})
+            if (snapshot.baseCommit !== committedHead || snapshot.repositoryIdentity !== git.original.repositoryIdentity) {
+              throw staleResizeBase()
+            }
+          } catch {
+            throw new ComparisonError('stale', `改动已提交为 ${committedHead.slice(0, 10)}，新窗口尚未添加。请重新核对起点。`, 409)
+          }
+        } else if (selection) {
           const git = await this.workbenchResizeGit(run, {includeDirty: false})
           if (!git || selection.commit !== (selection.choice === 'original' ? git.original.baseCommit : git.latestCommit)) {
             throw staleResizeBase()
           }
           if (selection.commit !== git.original.baseCommit) {
-            snapshot = await captureCommittedComparisonSnapshot(run.sourceCwd, {ref: git.ref}).catch(async error => {
-              const head = await comparisonStorageGit(git.original.repoRoot, git.revision).catch(() => undefined)
+            snapshot = await this.runtime.snapshots.captureCommittedComparisonSnapshot(run.sourceCwd, {ref: git.ref}).catch(async error => {
+              const head = await this.runtime.snapshots.comparisonStorageGit(git.original.repoRoot, git.revision).catch(() => undefined)
               if (head !== selection.commit) throw staleResizeBase()
               throw error
             })
@@ -1597,7 +1838,7 @@ export class ComparisonService {
       const run = await this.editableWorkbench(id)
       const route = run.routes.find(route => route.id === routeId)
       if (run.phase === 'preparing' || !route || !route.cwd || !this.canMoveWorkbenchWindow(run, route)) {
-        throw new ComparisonError('bad-state', '此会话暂不能移出或加回工作台。')
+        throw new ComparisonError('bad-state', '暂时无法从工作台移除此会话或重新添加此会话。')
       }
       if (attached === !route.detachedAt) return run
       if (attached) {
@@ -1606,9 +1847,9 @@ export class ComparisonService {
           const observation = await this.native.observe(route.sessionId)
           const cwd = await this.checkedDirectory(observation.cwd)
           if (cwd !== route.cwd) {
-            const projectRoot = await gitWorktreeRoot(run.sourceCwd).catch(() => undefined)
-            const repoRoot = await gitWorktreeRoot(cwd).catch(() => undefined)
-            if (!projectRoot || !repoRoot || !(await registeredWorktrees(projectRoot, {includeRoot: true})).some(tree => tree.path === repoRoot)) {
+            const projectRoot = await this.runtime.worktrees.gitWorktreeRoot(run.sourceCwd).catch(() => undefined)
+            const repoRoot = await this.runtime.worktrees.gitWorktreeRoot(cwd).catch(() => undefined)
+            if (!projectRoot || !repoRoot || !(await this.runtime.worktrees.registeredWorktrees(projectRoot, {includeRoot: true})).some(tree => tree.path === repoRoot)) {
               throw new ComparisonError('source-changed', '此会话已移到其他项目目录，请先切回本项目的工作树。')
             }
             if (repoRoot !== route.repoRoot) {
@@ -1639,15 +1880,24 @@ export class ComparisonService {
       return !route.workspace && snapshot?.repositoryIdentity && snapshot.commit === snapshot.baseCommit
     })
     const prepareRoutes = async (queueAllocation?: RouteAllocationQueue) => {
+      if (!routes.length || this.workbenchPreparationCancellations.has(run.id)) return
+      // Persist the shared phase transition once. Each allocation and session
+      // binding still has its own durable checkpoint for recovery.
+      const preparing = routes.every(route => route.phase === 'preparing' && !route.error)
+        ? run : await this.markRoutesPreparing(run.id, routes.map(route => route.id))
       const results = await Promise.allSettled(routes.map(route =>
-        this.prepareRoute(run.id, route.id, route.workspace?.mode === 'current' ? undefined : queueAllocation)))
+        this.prepareMarkedRoute(preparing, route.id, route.workspace?.mode === 'current' ? undefined : queueAllocation)))
       const failure = results.find(result => result.status === 'rejected')
       if (failure) throw failure.reason
     }
     if (linkedRoutes.length < 2) return prepareRoutes()
     await this.locked('worktree:allocation', async () => {
       // Keep cleanup and reassignment excluded until all session bindings are durable.
-      // Within the lock, serialize Git allocation and overlap the native session setup.
+      // Only fresh, plugin-named siblings have independent refs and paths. Keep
+      // resize, recovery, explicit checkouts and older allocations serialized.
+      const initial = run.entry === 'standalone' && run.gitLaunch && linkedRoutes.length === run.routes.length &&
+        linkedRoutes.every(route => !route.cwd && !route.allocatedWorktree && !route.additionRequestId && route.attempt === 1) &&
+        new Set(linkedRoutes.map(route => route.id.slice(0, 12))).size === linkedRoutes.length
       const projectRoots = new Map<string, Promise<string>>()
       const readProjectRoot: RouteProjectRoot = sourceRoot => {
         const existing = projectRoots.get(sourceRoot)
@@ -1656,21 +1906,39 @@ export class ComparisonService {
         projectRoots.set(sourceRoot, projectRoot)
         return projectRoot
       }
-      let pendingAllocation = Promise.resolve()
+      // Bound simultaneous checkouts even for a six-pane layout. A failed
+      // checkout must not prevent the remaining windows from starting.
+      const lanes = Array.from({length: initial ? 2 : 1}, () => Promise.resolve())
+      let cursor = 0
       const queueAllocation: RouteAllocationQueue = prepare => {
-        const next = pendingAllocation.then(() => prepare(readProjectRoot))
-        pendingAllocation = next.then(() => undefined, () => undefined)
+        const lane = cursor++ % lanes.length
+        const next = lanes[lane].then(() => prepare(readProjectRoot))
+        lanes[lane] = next.then(() => undefined, () => undefined)
         return next
       }
       await prepareRoutes(queueAllocation)
     })
   }
 
-  private async prepareRoute(id: string, routeId: string, queueAllocation?: RouteAllocationQueue): Promise<void> {
+  private markRoutesPreparing(id: string, routeIds: string[]) {
+    return this.mutate(id, run => {
+      for (const routeId of routeIds) {
+        const route = run.routes.find(candidate => candidate.id === routeId)!
+        route.phase = 'preparing'
+        route.error = undefined
+      }
+    })
+  }
+
+  private async prepareRoute(id: string, routeId: string): Promise<void> {
+    if (this.workbenchPreparationCancellations.has(id)) return
+    await this.prepareMarkedRoute(await this.markRoutesPreparing(id, [routeId]), routeId)
+  }
+
+  private async prepareMarkedRoute(run: ComparisonRun, routeId: string, queueAllocation?: RouteAllocationQueue): Promise<void> {
+    const id = run.id
     const cancelled = () => this.workbenchPreparationCancellations.has(id)
-    if (cancelled()) return
-    const run = await this.mutate(id, r => { const route = r.routes.find(c => c.id === routeId)!; route.phase = 'preparing'; route.error = undefined })
-    if (run.preparationCancelRequested) return
+    if (cancelled() || run.preparationCancelRequested) return
     const route = run.routes.find(c => c.id === routeId)!
     try {
       const prepareSession = async (directory: RouteDirectory, finishExistingTransaction = false) => {
@@ -1682,6 +1950,12 @@ export class ComparisonService {
               ? 'idle' : saved.attachments.length ? 'needs-attachments' : 'pending',
           })
         }, false, 'workbench')
+        // Notify the UI only after the session and its directory are durably bound.
+        const preparation = this.workbenchPreparations.get(id)
+        if (preparation?.bound !== undefined) {
+          preparation.bound++
+          for (const wake of preparation.readers) wake()
+        }
       }
       const prepare = async (readProjectRoot?: RouteProjectRoot) => {
         if (cancelled()) return
@@ -1729,7 +2003,7 @@ export class ComparisonService {
     if (!choice && snapshot) {
       if (route.cwd && route.repoRoot && !route.allocatedWorktree) return {cwd: route.cwd, repoRoot: route.repoRoot, branch: route.branch}
       if (!linkedSnapshot || (!route.allocatedWorktree && await this.hasLegacyRouteDirectory(snapshot, routeKey))) {
-        const checkout = await materializeComparisonSnapshot(snapshot, routeKey,
+        const checkout = await this.runtime.snapshots.materializeComparisonSnapshot(snapshot, routeKey,
           run.worktree ? {preferences: run.worktree, windowTitle: route.title, createdAt: run.createdAt,
             projectRoot: await this.originalProjectRoot(run)} : undefined)
         return {cwd: checkout.cwd, repoRoot: checkout.repoRoot, branch: checkout.branch}
@@ -1739,12 +2013,12 @@ export class ComparisonService {
       if (!run.nativeWorkbench && run.mode !== 'plan') throw new ComparisonError('unavailable', '并行试做需要 Git 项目。')
       const cwd = await this.checkedDirectory(run.sourceCwd)
       const [repoRoot, branch] = await Promise.all([
-        run.nativeWorkbench ? gitWorktreeRoot(cwd).catch(() => cwd) : cwd,
-        gitWorktreeBranch(cwd).catch(() => undefined),
+        run.nativeWorkbench ? this.runtime.worktrees.gitWorktreeRoot(cwd).catch(() => cwd) : cwd,
+        this.runtime.worktrees.gitWorktreeBranch(cwd).catch(() => undefined),
       ])
       return {cwd, repoRoot, branch}
     }
-    const sourceRoot = linkedSnapshot?.repoRoot ?? await gitWorktreeRoot(run.sourceCwd).catch(() => undefined)
+    const sourceRoot = linkedSnapshot?.repoRoot ?? await this.runtime.worktrees.gitWorktreeRoot(run.sourceCwd).catch(() => undefined)
     if (!sourceRoot) throw new ComparisonError('unavailable', '选择或新建工作树需要 Git 项目。')
     const persistAllocation = async (allocation: NonNullable<ComparisonRoute['allocatedWorktree']>) => {
       if (saveAllocation) await saveAllocation(allocation)
@@ -1773,14 +2047,14 @@ export class ComparisonService {
       const baseRef = creation?.baseRef ?? (run.nativeWorkbench && run.entry === 'task' ? run.baseCommit : undefined) ?? 'HEAD'
       if (linkedSnapshot?.repositoryIdentity || creation) {
         const [repositoryIdentity, commit] = await Promise.all([
-          linkedSnapshot?.repositoryIdentity ?? readComparisonRepositoryIdentity(sourceRoot),
-          linkedSnapshot?.commit ?? comparisonStorageGit(sourceRoot, ['rev-parse', '--verify', '--end-of-options', baseRef + '^{commit}']),
+          linkedSnapshot?.repositoryIdentity ?? this.runtime.snapshots.readComparisonRepositoryIdentity(sourceRoot),
+          linkedSnapshot?.commit ?? this.runtime.snapshots.comparisonStorageGit(sourceRoot, ['rev-parse', '--verify', '--end-of-options', baseRef + '^{commit}']),
         ])
         const allocation = {path, branch, createdBranch: branch, linked: {repoRoot: sourceRoot, repositoryIdentity, commit}}
-        await reserveNamedWorktree(allocation)
+        await this.runtime.worktrees.reserveNamedWorktree(allocation)
         await persistAllocation(allocation)
       } else {
-        const allocation = await createNamedWorktree(sourceRoot, path, branch, baseRef)
+        const allocation = await this.runtime.worktrees.createNamedWorktree(sourceRoot, path, branch, baseRef)
         path = allocation.path
         await persistAllocation(allocation)
       }
@@ -1790,15 +2064,15 @@ export class ComparisonService {
       if (allocation.linked.repoRoot !== sourceRoot || (linkedSnapshot
         ? allocation.linked.repositoryIdentity !== linkedSnapshot.repositoryIdentity || allocation.linked.commit !== linkedSnapshot.commit
         : choice?.mode !== 'create' ||
-          allocation.linked.repositoryIdentity !== await readComparisonRepositoryIdentity(sourceRoot))) {
+          allocation.linked.repositoryIdentity !== await this.runtime.snapshots.readComparisonRepositoryIdentity(sourceRoot))) {
         throw new ComparisonError('source-changed', '工作树与本次对比的共同起点不一致。')
       }
-      const ready = await ensureReservedNamedWorktree({...allocation, linked: allocation.linked})
+      const ready = await this.runtime.worktrees.ensureReservedNamedWorktree({...allocation, linked: allocation.linked})
       if (ready.linked !== allocation.linked) await persistAllocation(ready)
     }
     const tree = allocation?.linked
       ? path !== sourceRoot && !path.split(sep).includes('.qask-recycle') ? allocation : undefined
-      : (await registeredWorktrees(sourceRoot)).find(item => item.path === path)
+      : (await this.runtime.worktrees.registeredWorktrees(sourceRoot)).find(item => item.path === path)
     if (!tree || (route.allocatedWorktree && tree.branch !== route.allocatedWorktree.branch)) {
       throw new ComparisonError('bad-request', '所选目录已不是此项目的可用工作树。')
     }
@@ -1821,20 +2095,20 @@ export class ComparisonService {
       }
     }
     const cwd = await this.checkedDirectory(join(path, linkedSnapshot?.cwdRelative ?? relative(sourceRoot, run.sourceCwd)))
-    if (!within(path, cwd) || await gitWorktreeRoot(cwd) !== path) throw new ComparisonError('bad-request', '工作树不包含当前项目子目录。')
+    if (!within(path, cwd) || await this.runtime.worktrees.gitWorktreeRoot(cwd) !== path) throw new ComparisonError('bad-request', '工作树不包含当前项目子目录。')
     if (deferBaseline || linkedSnapshot || (run.nativeWorkbench && run.entry === 'standalone')) return {cwd, repoRoot: path, branch: tree.branch}
-    const baseline = await captureResultSnapshot(cwd, {id: `workspace-${route.id}-${route.attempt}-${randomUUID()}`})
+    const baseline = await this.runtime.snapshots.captureResultSnapshot(cwd, {id: `workspace-${route.id}-${route.attempt}-${randomUUID()}`})
     return {cwd, repoRoot: path, branch: tree.branch, workspaceSnapshot: baseline}
   }
 
   private async hasLegacyRouteDirectory(snapshot: ComparisonSnapshot, routeKey: string): Promise<boolean> {
-    const store = await realpath(comparisonStorageRoot())
-    const existing = (path: string) => lstat(path).then(() => true, error => {
+    const store = await this.runtime.filesystem.realpath(this.runtime.snapshots.comparisonStorageRoot())
+    const existing = (path: string) => this.runtime.filesystem.lstat(path).then(() => true, error => {
       if (error.code === 'ENOENT') return false
       throw error
     })
-    return await existing(comparisonRouteLayoutPath(store, snapshot.id, routeKey)) ||
-      await existing(comparisonRouteLocation(store, snapshot, routeKey).originalPath)
+    return await existing(this.runtime.snapshots.comparisonRouteLayoutPath(store, snapshot.id, routeKey)) ||
+      await existing(this.runtime.snapshots.comparisonRouteLocation(store, snapshot, routeKey).originalPath)
   }
 
   private async worktreeDestination(run: ComparisonRun, sourceRoot: string, projectRoot: string,
@@ -1844,8 +2118,8 @@ export class ComparisonService {
     const parent = preferences.location === 'custom' ? await this.checkedDirectory(location) : location
     this.assertWritableWorktreeLocation(run, parent)
     if (within(sourceRoot, parent) || within(projectRoot, parent)) throw new ComparisonError('bad-request', '工作树目录必须在项目之外。')
-    await mkdir(parent, {recursive: true, mode: 0o700})
-    const canonicalParent = await realpath(parent)
+    await this.runtime.filesystem.mkdir(parent, {recursive: true, mode: 0o700})
+    const canonicalParent = await this.runtime.filesystem.realpath(parent)
     if (within(sourceRoot, canonicalParent) || within(projectRoot, canonicalParent)) throw new ComparisonError('bad-request', '工作树目录必须在项目之外。')
     await this.assertWorktreeParentOutsideGit(canonicalParent)
     const branch = choice?.branch ?? preferences.branchPrefix + (preferences.branchPrefix.endsWith('/') ? '' : '-') + suffix
@@ -1860,27 +2134,19 @@ export class ComparisonService {
   }
 
   private async assertWorktreeParentOutsideGit(directory: string): Promise<void> {
-    if (await gitWorktreeRoot(directory).catch(() => undefined)) {
+    if (await this.runtime.worktrees.gitWorktreeRoot(directory).catch(() => undefined)) {
       throw new ComparisonError('bad-request', '请选择其他 Git 项目之外的工作树位置。')
     }
   }
 
   private async primaryCheckoutProjectRoot(run: ComparisonRun, sourceRoot: string): Promise<string> {
-    const primary = (await listWorktrees(sourceRoot))[0]?.path
-    return (primary && await realpath(primary).catch(() => undefined)) || this.originalProjectRoot(run)
+    const primary = (await this.runtime.worktrees.listWorktrees(sourceRoot))[0]?.path
+    return (primary && await this.runtime.filesystem.realpath(primary).catch(() => undefined)) || this.originalProjectRoot(run)
   }
 
   private async originalProjectRoot(run: ComparisonRun): Promise<string> {
-    const runs = run.parentRunId ? (await this.store.readMetadata()).runs : []
-    const visited = new Set<string>()
-    let current = run
-    while (current.parentRunId && !visited.has(current.id)) {
-      visited.add(current.id)
-      const parent = runs.find(item => item.id === current.parentRunId)
-      if (!parent) break
-      current = parent
-    }
-    const snapshot = await readSnapshotReference(current.snapshot).catch(() => undefined)
+    const current = run.parentRunId ? await this.store.readOriginalRun(run) ?? run : run
+    const snapshot = await this.runtime.snapshots.readSnapshotReference(current.snapshot).catch(() => undefined)
     return snapshot?.projectRoot ?? snapshot?.repoRoot ?? current.sourceCwd
   }
 
@@ -1985,152 +2251,11 @@ export class ComparisonService {
     })
   }
 
-  private async captureRoundDiff(sessionId: string, cwd: string, root: string | undefined,
-    execution: NonNullable<ReturnType<typeof readBroadcastProgress>['execution']>, sharedCheckout: boolean,
-    hasTeamWork: boolean): Promise<WorktreeDiff> {
-    const unavailable = (note: string): WorktreeDiff => ({ source: 'dsh-turn', note })
-    if (execution.sharedTurn) return unavailable('此轮包含其他消息，无法将文件改动单独归属给这次投递。')
-    if (sharedCheckout) return unavailable('此窗口共用工作目录，无法单独归属本轮改动。')
-    if (hasTeamWork) return unavailable('此结果包含子任务，单个 宿主 轮次无法代表完整改动。')
-    if (!root || execution.changeSeq === undefined) return unavailable('宿主 未提供可核实的本轮差异。')
-    try {
-      const service = this.host.workspaceChanges
-      const diff = service && await readNativeWorktreeDiff(service, sessionId, execution.changeSeq, { path: root, cwd })
-      if (diff) return diff
-    } catch { /* Keep unavailable native evidence separate from cumulative snapshots. */ }
-    return unavailable('宿主 本轮差异暂不可用。')
-  }
-
   private async refreshMainline(id: string, evidenceJobs?: ResultEvidenceJob[],
     view?: 'workbench'): Promise<Awaited<ReturnType<Native['observe']>> | undefined> {
     const run = await (view === 'workbench' ? this.readRunMetadata(id) : this.read(id))
-    if (run.entry === 'standalone' || run.restoration || (run.nativeWorkbench && !run.routes.some(route => isNativeMainline(run, route)))) return
-    let source: Awaited<ReturnType<Native['observe']>>
-    try {source=await this.native.observe(run.sourceSessionId)}
-    catch (error) {
-      const note = message(error)
-      if (run.mainline?.phase !== 'unavailable' || run.mainline.childrenKnown !== false || run.mainline.note !== note) {
-        await this.mutate(id, saved => {saved.mainline={...(saved.mainline??{sessionId:run.sourceSessionId,title:'原主线',generatedTitle:true,cwd:run.sourceCwd}),
-          phase:'unavailable',children:saved.mainline?.children??[],childrenKnown:false,note}}, false, view)
-      }
-      return
-    }
-    const children=source.children??[]
-    const busy=sourceBusy(source)
-    const lastEnd=[...source.events].reverse().find(event=>event.type==='turn/end')
-    const completeEvents=lastEnd ? source.events.slice(0,lastEnd.seq+1) : []
-    const {execution,endSeq}=mainlineReply(completeEvents, {sessionId:source.sessionId, testCommand:run.testCommand, initialCwd:source.cwd})
-    const turnStart = [...completeEvents].reverse().find(event => event.type === 'turn/start')?.time
-    const evidenceChildren = run.nativeWorkbench ? children.filter(child =>
-      (endSeq === run.sourceAtSeq && run.waitingChildren?.some(waiting => waiting.sessionId === child.sessionId)) ||
-      (Number.isFinite(turnStart) && Number.isFinite(child.lastTurnStartAt) && child.lastTurnStartAt! >= turnStart!))
-      : children
-    const settled=!busy && source.childrenKnown===true
-    const treeKey=JSON.stringify(evidenceChildren.map(child=>[child.sessionId,child.parentSessionId,child.lastEventSeq]).sort((a,b)=>String(a[0]).localeCompare(String(b[0]))))
-    const key=endSeq===undefined ? undefined : `${run.snapshotId??''}:${endSeq}:${settled?treeKey:'pending'}`
-    let result=run.mainline?.result
-    let evidenceKey=run.mainline?.evidenceKey
-    const retrySnapshot=settled && Boolean(run.snapshot) && !result?.snapshotId
-    // A running next turn does not rewrite an already fixed previous result.
-    const captureResult = execution && endSeq!==undefined && (key!==evidenceKey || retrySnapshot) &&
-        !(!settled && result?.endSeq===endSeq && result.snapshotId)
-    const finish = async () => {
-      if (captureResult && execution && endSeq!==undefined) {
-        const previousResult=result
-        result={id:randomUUID(),createdAt:now(),status:execution.status==='running'?'interrupted':execution.status,
-          replies:execution.replies,tests:execution.tests,model:execution.model,endSeq}
-        let baseline: ComparisonSnapshot | undefined
-        try { baseline = await readSnapshotReference(run.snapshot) }
-        catch (error) {
-          if (key === run.mainline?.evidenceKey && previousResult) result = {...previousResult}
-          result.note = `未固定主线代码结果：${message(error)}`
-        }
-        const root = baseline?.repoRoot
-        const shared = run.routes.some(route => !isNativeMainline(run, route) && (route.cwd === source.cwd || (root && route.repoRoot === root)))
-        const roundDiff = this.captureRoundDiff(source.sessionId, source.cwd, root, execution, shared, evidenceChildren.length > 0)
-        evidenceKey=key
-        if (settled && baseline && run.sourceAtSeq!==undefined) {
-          try {
-            if (run.nativeWorkbench && source.cwd !== run.sourceCwd) throw new Error('主线目录已变化。')
-            for (const child of evidenceChildren) {
-              if (child.active) continue
-              const childEvents=await this.native.readOwnEvents(child.sessionId)
-              const childEvidence=mainlineReply(childEvents, {sessionId:child.sessionId, testCommand:run.testCommand}).execution
-              if (childEvidence?.status==='running') throw new Error('子任务已继续执行。')
-              if (childEvidence) result.tests.push(...childEvidence.tests.map(test=>({...test,
-                output:`子任务：${child.title??child.sessionId}\n${test.output}`})))
-            }
-            const snapshot=await captureResultSnapshot(source.cwd,{id:`mainline-${result.id}`})
-            const after=await this.native.observe(run.sourceSessionId)
-            if (sourceBusy(after) || after.childrenKnown!==true || after.cwd!==source.cwd ||
-                lastSourceEvent(after)!==lastSourceEvent(source) || !isDeepStrictEqual(after.children??[],children)) {
-              throw new Error('捕获期间主线或子任务发生变化。')
-            }
-            const diff=await compareSnapshots(baseline,snapshot)
-            Object.assign(result,{snapshot,snapshotId:snapshot.id,patch:diff.patch,truncated:diff.truncated,
-              files:diff.files.map(file=>file.path),note:run.nativeWorkbench
-                ? '主线累计改动相对共同提交，可能包含启动前的未提交改动。'
-                : '主线及子任务空闲时的目录快照；差异相对新增窗口启动时的代码。'})
-          } catch(error) {
-            if (key===run.mainline?.evidenceKey && previousResult) result={...previousResult}
-            result.note=`未固定主线代码结果：${message(error)}`
-          }
-        } else result.note??=busy?'主线或子任务仍在执行，此处展示最近已结束回合；代码结果尚未固定。'
-          : source.childrenKnown!==true?'子任务状态未确认，代码结果尚未固定。':'尚未建立共同代码起点。'
-        result.roundDiff = await roundDiff
-      }
-      const phase:ComparisonMainline['phase']=source.activeTurnStartSeq!==null || source.status==='running' || children.some(child=>child.active) ? 'running'
-        : source.queued ? 'queued' : !source.childrenKnown ? 'idle' : execution?.status==='running' ? 'idle' : execution?.status??'idle'
-      const mainline:ComparisonMainline={sessionId:source.sessionId,title:run.nativeWorkbench ? '主线' : '原主线',generatedTitle:true,cwd:source.cwd,model:source.model,
-        branch:run.mainline?.cwd === source.cwd ? run.mainline.branch : await gitWorktreeBranch(source.cwd).catch(() => undefined),
-        phase,children,childrenKnown:source.childrenKnown===true,result,evidenceKey,results:run.mainline?.results??[],
-        note:source.childrenKnown!==true?'子任务状态未确认':busy?'主线及其子任务继续运行；新增窗口不会接管这些任务。':undefined}
-      if (result && result.id!==run.mainline?.result?.id) mainline.results=[...(run.mainline?.results??[]),result]
-      const verification = settled ? await this.verifyMainlineApplication(run, source, completeEvents) : undefined
-      const previous = run.mainline
-      // Compare metadata as stored, without serializing the result inventories on each poll.
-      const changed = !previous || !isDeepStrictEqual(previous.result, result) || !isDeepStrictEqual(previous.results, mainline.results) ||
-        JSON.stringify({...previous, result: undefined, results: undefined}) !== JSON.stringify({...mainline, result: undefined, results: undefined})
-      if (verification || changed) await this.mutate(id,saved=>{
-        saved.mainline=mainline
-        if (verification && saved.appliedResult) saved.appliedResult.verification = verification
-      }, false, view)
-    }
-    if (captureResult && run.nativeWorkbench && evidenceJobs) {
-      // The native mainline is also a pane. Gather pane replies before its cumulative Git capture.
-      evidenceJobs.push(finish)
-      return source
-    }
-    await finish()
-    return captureResult || run.appliedResult?.verification?.status === 'pending' ? undefined : source
-  }
-
-  private async verifyMainlineApplication(run: ComparisonRun, source: Awaited<ReturnType<Native['observe']>>,
-    completeEvents: ComparisonNativeEvent[]): Promise<ComparisonMainlineVerification | undefined> {
-    const verification = run.appliedResult?.verification
-    const targetSessionId = run.appliedResult?.targetSessionId ?? run.sourceSessionId
-    if (!verification?.version || source.sessionId !== targetSessionId || source.cwd !== run.sourceCwd) return
-    const end = completeEvents.at(-1)?.seq
-    if (end === undefined || end <= (verification.endSeq ?? verification.sourceAtSeq)) return
-    const { execution } = mainlineReply(completeEvents,
-      { testCommand: verification.command, sessionId: targetSessionId, initialCwd: run.sourceCwd })
-    const test = execution?.tests.filter(evidence => evidence.provenance?.standalone &&
-      evidence.provenance.sessionId === targetSessionId && evidence.provenance.cwd === run.sourceCwd &&
-      (evidence.provenance.callSeq ?? -1) > verification.sourceAtSeq &&
-      typeof evidence.provenance.exitCode === 'number' &&
-      (evidence.status === 'passed' || evidence.status === 'failed') &&
-      (!verification.command || evidence.command.trim() === verification.command.trim())).at(-1)
-    if (!test) return
-
-    const version = await inspectSnapshotSource(run.sourceCwd, {includeUntracked: 'all'}).catch(() => undefined)
-    const after = await this.native.observe(targetSessionId).catch(() => undefined)
-    if (!after || sourceBusy(after) || after.childrenKnown !== true || after.cwd !== source.cwd ||
-      lastSourceEvent(source) !== lastSourceEvent(after)) return
-    if (version?.head !== verification.version.head || version.contentFingerprint !== verification.version.contentFingerprint) {
-      return verification.status === 'pending' ? {...verification, endSeq: end, note: '目标目录代码已变化，此次测试未计入已应用的版本。'} : undefined
-    }
-    return {...verification, status: test.status === 'passed' ? 'passed' : 'failed', command: test.command,
-      evidence: test, endSeq: end, verifiedAt: now(), note: undefined}
+    return refreshMainlineEvidence(run, this.native, this.host, this.runtime,
+      change => this.mutate(id, change, false, view), evidenceJobs)
   }
 
   private async refresh(id: string, sourceOpen = false, view?: 'workbench', selectedRouteIds?: ReadonlySet<string>): Promise<void> {
@@ -2160,7 +2285,7 @@ export class ComparisonService {
       if (run.entry === 'standalone' && run.appliedResult?.targetSessionId === route.sessionId &&
           !sourceBusy(observed) && observed.childrenKnown === true) {
         const end = [...events].reverse().find(event => event.type === 'turn/end')
-        const verification = end && await this.verifyMainlineApplication(run, observed, events.slice(0, end.seq + 1))
+        const verification = end && await verifyMainlineApplication(this.native, this.runtime, run, observed, events.slice(0, end.seq + 1))
         if (verification) await persist(saved => {
           if (saved.appliedResult?.appliedAt === run.appliedResult?.appliedAt && saved.appliedResult) {
             saved.appliedResult.verification = verification
@@ -2170,7 +2295,7 @@ export class ComparisonService {
       if (run.nativeWorkbench) {
         const cwd = observed.cwd === route.cwd ? route.cwd : await this.checkedDirectory(observed.cwd).catch(() => undefined)
         if (cwd) {
-          const repoRoot = cwd === route.cwd && route.repoRoot ? route.repoRoot : await gitWorktreeRoot(cwd).catch(() => cwd)
+          const repoRoot = cwd === route.cwd && route.repoRoot ? route.repoRoot : await this.runtime.worktrees.gitWorktreeRoot(cwd).catch(() => cwd)
           if (route.repoRoot && route.repoRoot !== repoRoot && !isNativeMainline(run, route)) {
             const observation = {cwd, repoRoot}
             if (!isDeepStrictEqual(route.observedWorkspace, observation)) await persist(value => {
@@ -2178,11 +2303,11 @@ export class ComparisonService {
             })
             return
           }
-          const branch = await gitWorktreeBranch(repoRoot).catch(() => undefined)
+          const branch = await this.runtime.worktrees.gitWorktreeBranch(repoRoot).catch(() => undefined)
           if (route.branch !== branch || route.cwd !== cwd || route.repoRoot !== repoRoot || route.observedWorkspace) {
             const allocation = await this.rebindAllocation(route.allocatedWorktree, branch)
             const base = route.branch !== branch && branch && !isNativeMainline(run, route) && route.workspace?.mode !== 'current'
-              ? await captureCommittedComparisonSnapshot(cwd).catch(() => undefined) : undefined
+              ? await this.runtime.snapshots.captureCommittedComparisonSnapshot(cwd).catch(() => undefined) : undefined
             const saved = await persist(value => {
               const candidate = value.routes.find(item => item.id === route.id)!
               if (base) {
@@ -2295,7 +2420,7 @@ export class ComparisonService {
           const shared = sharedAcrossWorkbenches || (!run.nativeWorkbench && (route.cwd === run.sourceCwd || route.workspace?.mode === 'current')) ||
             run.routes.some(other => other.id !== route.id && !other.cleanedAt &&
               (other.cwd === route.cwd || (route.repoRoot && other.repoRoot === route.repoRoot)))
-          const roundDiff = this.captureRoundDiff(route.sessionId, cwd, route.repoRoot, execution, shared, relevantChildren.length > 0)
+          const roundDiff = captureRoundDiff(this.host, route.sessionId, cwd, route.repoRoot, execution, shared, relevantChildren.length > 0)
           const reference = routeBaseline(run, route)
           if (reference) {
             const afterBoundary = (event: ComparisonNativeEvent) => event.seq > (end?.seq ?? -1) &&
@@ -2304,13 +2429,13 @@ export class ComparisonService {
             else if (observed?.cwd !== route.cwd) result.note = '窗口的实际工作目录已变化，无法固定累计改动。'
             else if (end && !events.some(afterBoundary)) {
               try {
-                const baseline = (await readSnapshotReference(reference))!
-                const snapshot = await captureResultSnapshot(cwd, {id: `result-${result.id}`})
+                const baseline = (await this.runtime.snapshots.readSnapshotReference(reference))!
+                const snapshot = await this.runtime.snapshots.captureResultSnapshot(cwd, {id: `result-${result.id}`})
                 const team = await this.native.observe(route.sessionId)
                 if (team.events.some(afterBoundary)) throw new Error('捕获结果时窗口已继续执行或切换目录。')
                 if (team.cwd !== route.cwd || sourceBusy(team) || team.childrenKnown !== true || !isDeepStrictEqual(team.children, observed?.children)) throw new Error('捕获结果时窗口目录或团队状态发生变化。')
-                const diff = await compareSnapshots(baseline, snapshot)
-                Object.assign(result, {snapshot, workspaceBaseline: baseline, snapshotId: snapshot.id, patch: diff.patch, truncated: diff.truncated,
+                const diff = await this.runtime.snapshots.compareSnapshots(baseline, snapshot)
+                Object.assign(result, {snapshot, workspaceBaseline: baseline, baseCommit: baseline.baseCommit, snapshotId: snapshot.id, patch: diff.patch, truncated: diff.truncated,
                   files: diff.files.map((f: any) => typeof f === 'string' ? f : f.path ?? String(f))})
               } catch (error) { result.note = `无法固定这次代码结果：${message(error)}` }
             } else result.note = '窗口已继续执行，未将当前文件冒充本轮结束时的代码结果。'
@@ -2374,10 +2499,23 @@ export class ComparisonService {
   }
 
   async get(id: string, sourceOpen = false, includePreparationProgress = false, includeResultProgress = false,
-    view?: 'workbench'): Promise<ComparisonRun> {
+    view?: 'workbench', knownBoundWindows?: number): Promise<ComparisonRun> {
     const readDisplay = async () => view === 'workbench'
       ? this.requireReadableRun(await this.store.readWorkbenchView(id)) : this.read(id)
     const preparation = includePreparationProgress && this.workbenchPreparations.get(id)
+    if (preparation && view === 'workbench' && knownBoundWindows !== undefined && knownBoundWindows === preparation.bound) {
+      // Wait outside the run lock. A bounded wait keeps a slow Git operation
+      // observable and releases the reader even if the client navigates away.
+      await new Promise<void>(resolve => {
+        const wake = () => {
+          clearTimeout(timer)
+          preparation.readers.delete(wake)
+          resolve()
+        }
+        const timer = setTimeout(wake, 750)
+        preparation.readers.add(wake)
+      })
+    }
     if (preparation) {
       // Candidate bindings are saved independently. The UI can render a completed window while siblings prepare.
       const saved = await readDisplay()
@@ -2450,6 +2588,7 @@ export class ComparisonService {
       const run = await this.read(id)
       this.requireActiveRun(run)
       const route = run.routes.find(candidate => candidate.id === routeId)
+      this.requireEditableCheckout(run, route)
       if (route?.releasedWorktree) throw new ComparisonError('bad-state', '请先继续此窗口以重建工作树。')
       if (run.nativeWorkbench && route?.cwd) return this.setNativeWorktree(run, route, workspace, route.observedWorkspace?.cwd ?? route.cwd)
       if (!route || run.sourceAtSeq === undefined || run.restoration || run.selection || route.cleanedAt || route.result ||
@@ -2457,7 +2596,7 @@ export class ComparisonService {
         throw new ComparisonError('bad-state', '请在窗口发送第一条消息前选择工作树。')
       }
       if (!run.nativeWorkbench) assertWorkspaceMode(workspace, run.mode)
-      if (workspace.mode !== 'current' && !await gitWorktreeRoot(run.sourceCwd).catch(() => undefined)) {
+      if (workspace.mode !== 'current' && !await this.runtime.worktrees.gitWorktreeRoot(run.sourceCwd).catch(() => undefined)) {
         throw new ComparisonError('unavailable', '选择或新建工作树需要 Git 项目。')
       }
       const same = isDeepStrictEqual(route.workspace, workspace)
@@ -2506,6 +2645,20 @@ export class ComparisonService {
       return this.read(id)
     })
   }
+  private continuationProgress(event: ComparisonNativeEvent): boolean {
+    return event.type !== 'workspace/changes' && !this.host.isSessionResumeMarker?.(event)
+  }
+
+  private continuationBoundary(events: ComparisonNativeEvent[], savedSeq?: number): number {
+    // Never rewrite the saved cut or remove events from inside the hashed prefix.
+    // Only a trailing, non-conversational suffix can be ignored on retry.
+    for (let index = events.length - 1; index >= 0; --index) {
+      const event = events[index]
+      if (event.seq === savedSeq || this.continuationProgress(event)) return event.seq
+    }
+    return -1
+  }
+
   private async idleWorkspaceSession(route: ComparisonRoute, cwd: string) {
     const source = await this.native.observe(route.sessionId)
     if (this.broadcastAdmissionPending(route.sessionId) || sourceBusy(source) || source.childrenKnown !== true) {
@@ -2546,7 +2699,7 @@ export class ComparisonService {
       }
       const [source, saved] = await Promise.all([
         this.native.observe(sessionId),
-        this.store.readMetadata().then(db => db.releasedGitCheckouts?.[gitCleanupId(released.path)]),
+        this.store.readReleasedCheckout(gitCleanupId(released.path)),
       ])
       if (this.broadcastAdmissionPending(sessionId) || sourceBusy(source) || source.childrenKnown !== true) {
         throw new ComparisonError('busy', '请等此窗口及其待发消息、子任务空闲后再重建。')
@@ -2557,7 +2710,7 @@ export class ComparisonService {
       if (this.archivedWorkbenchSessions().has(sessionId)) {
         throw new ComparisonError('bad-state', '请先恢复此窗口的对话，再继续工作。')
       }
-      await this.restoreGitCheckout(saved ?? {...released, repository: await gitWorktreeRoot(run.sourceCwd)}, cwd)
+      await this.restoreGitCheckout(saved ?? {...released, repository: await this.runtime.worktrees.gitWorktreeRoot(run.sourceCwd)}, cwd)
       return this.read(id)
     }))
   }
@@ -2587,7 +2740,7 @@ export class ComparisonService {
         }
         if (!shouldRestore) throw new ComparisonError('bad-state', '工作树目录已删除，继续会话时会从原分支重建。')
         await this.restoreGitCheckout('record' in release ? release.record :
-          {...release.legacy, repository: await gitWorktreeRoot(release.sourceCwd)}, cwd)
+          {...release.legacy, repository: await this.runtime.worktrees.gitWorktreeRoot(release.sourceCwd)}, cwd)
       }
       return next()
     })
@@ -2608,12 +2761,12 @@ export class ComparisonService {
   ): Promise<void> {
     if (release.pending) throw new ComparisonError('busy', '工作树删除状态待核对，请稍后重试。')
     const [, repository] = await Promise.all([
-      this.assertDirectCheckoutUnregistered(release.path), readWorktreeRepositoryEvidence(release.repository),
+      this.assertDirectCheckoutUnregistered(release.path), this.runtime.worktrees.readWorktreeRepositoryEvidence(release.repository),
     ])
     if (!matchesReleasedWorktreeRepository(repository, release)) {
       throw new ComparisonError('source-changed', '原项目的 Git 仓库已变化，请先核对。')
     }
-    const directoryIdentity = await recreateReleasedWorktree(release.repository, {...release, repositoryIdentity: repository.identity}, cwd)
+    const directoryIdentity = await this.runtime.worktrees.recreateReleasedWorktree(release.repository, {...release, repositoryIdentity: repository.identity}, cwd)
     await this.store.update(db => {
       const id = gitCleanupId(release.path)
       const record = db.releasedGitCheckouts?.[id]
@@ -2648,12 +2801,12 @@ export class ComparisonService {
       const [events, model] = await Promise.all([
         this.native.readDurableEvents(route.sessionId), this.native.readSelectedModel(route.sessionId),
       ])
-      const atSeq = events.filter(event => event.type !== 'workspace/changes').at(-1)?.seq ?? -1
+      const atSeq = this.continuationBoundary(events, route.workspaceTransition?.atSeq)
       if (atSeq >= 0) validateBoundary(events, atSeq)
       const source = {sourceSessionId: route.sessionId, sourceCwd: observedCwd, atSeq, model}
       const roundBase = roundDecisionId && workspace.mode === 'create' ? workspace.baseRef : undefined
       const atRoundBase = (allocation: ComparisonRoute['allocatedWorktree'], head: string) => allocation?.linked?.ready &&
-        isExactMergeTarget(allocation.linked.repositoryIdentity, {cwd: allocation.path, branch: allocation.branch, head})
+        this.runtime.git.isExactMergeTarget(allocation.linked.repositoryIdentity, {cwd: allocation.path, branch: allocation.branch, head})
       let transition = route.workspaceTransition
       // A failed session fork can leave a real checkout available to other programs.
       // Retire changed checkouts like any other abandoned transition, preserving their files and branch.
@@ -2709,7 +2862,7 @@ export class ComparisonService {
       // Reject targets already in use before reading their files. Recheck before binding the new conversation.
       const [[head, repositoryIdentity]] = await Promise.all([
         workspace.mode === 'current' ? [undefined, undefined] : Promise.all([
-          gitWorktreeHead(destination.repoRoot), readComparisonRepositoryIdentity(destination.repoRoot),
+          this.runtime.worktrees.gitWorktreeHead(destination.repoRoot), this.runtime.snapshots.readComparisonRepositoryIdentity(destination.repoRoot),
         ]),
         checkDestination(),
       ])
@@ -2717,7 +2870,7 @@ export class ComparisonService {
       if (roundBase && !await atRoundBase(request.allocatedWorktree, roundBase)) {
         throw new ComparisonError('source-changed', '起点工作树的分支或提交已变化，请重新核对采纳结果。')
       }
-      const workspaceSnapshot = head ? await captureResultSnapshot(destination.cwd, run.entry === 'task' && destination.cwd === directory.cwd
+      const workspaceSnapshot = head ? await this.runtime.snapshots.captureResultSnapshot(destination.cwd, run.entry === 'task' && destination.cwd === directory.cwd
         ? {id: `workspace-${route.id}-${transition.attempt}-${randomUUID()}`} : undefined) : undefined
       if (transition.destinationCwd !== destination.cwd) await this.mutate(run.id, saved => {
         saved.routes.find(item => item.id === route.id)!.workspaceTransition!.destinationCwd = destination.cwd
@@ -2737,8 +2890,8 @@ export class ComparisonService {
       const [resumed, latest, git] = await Promise.all([
         this.native.observe(sessionId),
         this.native.readDurableEvents(route.sessionId),
-        head ? Promise.all([gitWorktreeBranch(destination.repoRoot).catch(() => undefined),
-          gitWorktreeHead(destination.repoRoot), readComparisonRepositoryIdentity(destination.repoRoot)]) : undefined,
+        head ? Promise.all([this.runtime.worktrees.gitWorktreeBranch(destination.repoRoot).catch(() => undefined),
+          this.runtime.worktrees.gitWorktreeHead(destination.repoRoot), this.runtime.snapshots.readComparisonRepositoryIdentity(destination.repoRoot)]) : undefined,
         this.idleWorkspaceSession(route, observedCwd),
         checkDestination(),
       ])
@@ -2747,7 +2900,7 @@ export class ComparisonService {
           resumed.events.some(event => event.seq > atSeq && (event.type === 'turn/start' || event.type === 'user/message')) ||
           (git && (git[0] !== (destination.branch || undefined) || git[1] !== head || git[2] !== repositoryIdentity)) ||
           !isDeepStrictEqual(events.slice(0, atSeq + 1), latest.slice(0, atSeq + 1)) ||
-          latest.slice(atSeq + 1).some(event => event.type !== 'workspace/changes')) {
+          latest.slice(atSeq + 1).some(event => this.continuationProgress(event))) {
         throw new ComparisonError('source-changed', '原会话或目标工作树已变化，已保留当前窗口，请重新选择。')
       }
       const updated = await this.store.update(db => {
@@ -2794,7 +2947,7 @@ export class ComparisonService {
 
   private assertRoundDecision(run: ComparisonRun, decisionId: string, db?: ComparisonDatabase): ComparisonSelection {
     this.requireActiveRun(run)
-    if (!this.host.adoption?.isolateNextRound || !run.nativeWorkbench || run.workbenchDeletion ||
+    if (!this.policy.adoption.isolateNextRound || !run.nativeWorkbench || run.workbenchDeletion ||
         !run.selection || selectionKey(run.selection) !== decisionId) {
       throw new ComparisonError('comparison-stale-selection', '采纳结果已变化，请重新打开当前工作台。')
     }
@@ -2810,10 +2963,7 @@ export class ComparisonService {
     if (run.integrationIntents?.some(belongs) || run.merges?.some(item => belongs(item) && item.status !== 'applied')) {
       throw new ComparisonError('round-not-ready', '请先完成本次采纳的合入，再准备新一轮。')
     }
-    const integration = [...run.integrations ?? []].reverse().find(item => belongs(item) &&
-      item.sources.length === 1 && item.sources[0].routeId === selection.routeId)
-    const merge = [...run.merges ?? []].reverse().find(item => belongs(item) && item.routeId === selection.routeId)
-    const receipt = integration ?? merge
+    const receipt = adoptionRoundMergeReceipt(run, selection)
     if (receipt?.continueInTarget && !receipt.continuation?.completedAt) {
       throw new ComparisonError('round-not-ready', '请先完成本次采纳的主线接续，再准备新一轮。')
     }
@@ -2822,39 +2972,41 @@ export class ComparisonService {
     if (!source || selected && selectedSession(run, selection) !== selected.sessionId) {
       throw new ComparisonError('round-not-ready', '无法确认已采纳窗口的当前工作树。')
     }
-    const git = await this.inspectGit(receipt?.target.cwd ?? source)
+    const git = await this.inspectGit(receipt?.target.cwd ?? source, {includeDirty: !receipt})
     if (git.status !== 'ready' || !git.head) {
       if (!run.mergeTarget && !run.baseCommit && !selected?.branch && !receipt) return
       throw new ComparisonError('round-not-ready', '无法确认已采纳的 Git 提交，请核对工作目录。')
     }
-    if (git.dirty) throw new ComparisonError('worktree-dirty', '新一轮的起点有未提交改动。请先提交要带入新一轮的改动，再重试。')
-    const identity = run.mergeTarget?.repositoryIdentity ?? await readComparisonRepositoryIdentity(run.sourceCwd)
-    const target = receipt ? {...receipt.target, head: receipt.continuation?.targetHead ?? integration?.after ?? receipt.target.head}
+    if (git.dirty) throw new ComparisonError('worktree-dirty', selection.roundSource && !selection.roundSource.pendingContentFingerprint
+      ? '采纳窗口有未提交改动。请先处理这些改动，再从采纳时的提交准备新一轮。'
+      : '采纳时的改动尚未提交。请按采纳时的内容提交，再准备新一轮。')
+    const identity = run.mergeTarget?.repositoryIdentity ?? await this.runtime.snapshots.readComparisonRepositoryIdentity(run.sourceCwd)
+    const target = receipt ? receipt.target
       : {cwd: selected?.repoRoot ?? git.root, branch: selected?.branch ?? git.branch, head: git.head}
     // The target can advance after integration. Fork from the recorded commit while
-    // Git can still prove it belongs to the same clean target branch and checkout.
-    if (receipt ? !await readMergedCheckoutHead(identity, target) : !await isExactMergeTarget(identity, target)) {
+    // Git must still prove it belongs to the same target branch and checkout. No later files are read into the fork.
+    if (receipt ? !await this.runtime.git.readMergedCheckoutHead(identity, target, {allowDirty: true}) : !await this.runtime.git.isExactMergeTarget(identity, target)) {
       throw new ComparisonError('source-changed', '起点工作树的分支或提交已变化，请重新核对采纳结果。')
     }
     if (receipt) return target.head
     const changed = () => new ComparisonError('source-changed', '工作树已偏离采纳时的结果，请核对当前修改后重新采纳。')
     if (selection.resultId && selected?.result && selection.resultId !== selected.result.id) throw changed()
-    const snapshot = selected?.result && await readSnapshotReference(selected.result.snapshot)
+    const snapshot = selected?.result && await this.runtime.snapshots.readSnapshotReference(selected.result.snapshot)
     const sourceHead = selection.roundSource?.head ?? snapshot?.baseCommit
     if (sourceHead && sourceHead !== git.head) {
-      await comparisonStorageGit(git.root, ['merge-base', '--is-ancestor', sourceHead, git.head]).catch(() => { throw changed() })
+      await this.runtime.snapshots.comparisonStorageGit(git.root, ['merge-base', '--is-ancestor', sourceHead, git.head]).catch(() => { throw changed() })
     }
     if (selection.roundSource) {
       if (!selection.roundSource.pendingContentFingerprint) return selection.roundSource.head
-      const current = await inspectSnapshotSource(source, {includeUntracked: 'all'})
+      const current = await this.runtime.snapshots.inspectSnapshotSource(source, {includeUntracked: 'all'})
       if (current.head !== git.head || current.contentFingerprint !== selection.roundSource.pendingContentFingerprint) throw changed()
     } else if (snapshot) {
       // Older decisions can recover the exact committed reply from its frozen snapshot.
       // A decision to continue from later, unrecorded changes has no equivalent proof.
       if (selection.continuedFromCurrent) throw changed()
       const matches = (tree: string) => tree === snapshot.tree || tree === snapshot.checkoutTree
-      if (matches(await comparisonStorageGit(git.root, ['rev-parse', snapshot.baseCommit + '^{tree}']))) return snapshot.baseCommit
-      if (!matches(await comparisonStorageGit(git.root, ['rev-parse', git.head + '^{tree}']))) throw changed()
+      if (matches(await this.runtime.snapshots.comparisonStorageGit(git.root, ['rev-parse', snapshot.baseCommit + '^{tree}']))) return snapshot.baseCommit
+      if (!matches(await this.runtime.snapshots.comparisonStorageGit(git.root, ['rev-parse', git.head + '^{tree}']))) throw changed()
     } else if (selected && !isNativeMainline(run, selected) && git.head !== selected.allocatedWorktree?.linked?.commit) {
       throw changed()
     }
@@ -2868,15 +3020,33 @@ export class ComparisonService {
     return comparisonAdoptionRoundProgress(run, decisionId, active?.decisionId === decisionId ? active.routeId : undefined)
   }
 
-  async prepareAdoptionRound(id: string, decisionId: string, routeIds?: unknown): Promise<ComparisonRun> {
-    const coordination = new ComparisonProcessCoordination(this.store.directory, 'adoption-round:' + id)
-    return this.locked(id, () => coordination.withOperation('write', () => this.prepareRoundWorktrees(id, decisionId, routeIds)))
+  async prepareAdoptionRound(id: string, decisionId: string, routeIds?: unknown, expansion?: unknown): Promise<ComparisonRun> {
+    return this.locked(id, () => this.runtime.withExclusiveOperation(this.store.directory, 'adoption-round:' + id,
+      () => this.prepareRoundWorktrees(id, decisionId, routeIds, expansion)))
   }
 
-  private async prepareRoundWorktrees(id: string, decisionId: string, requestedIds: unknown): Promise<ComparisonRun> {
-    let run = await this.read(id)
+  private async prepareRoundWorktrees(id: string, decisionId: string, requestedIds: unknown, expansion?: unknown): Promise<ComparisonRun> {
+    let run = expansion === undefined ? await this.read(id) : await this.editableWorkbench(id)
     const selection = this.assertRoundDecision(run, decisionId)
     const previous = run.adoptionRound?.decisionId === decisionId ? run.adoptionRound : undefined
+    let additionKey: string | undefined
+    let expansionBase: string | undefined
+    if (expansion !== undefined) {
+      const request = expansion as {layout?: unknown, windowIds?: unknown} | null
+      const {layout, windowIds} = workbenchResizeLayout(request?.layout, request?.windowIds)
+      const open = run.routes.filter(route => !route.cleanedAt && !route.detachedAt)
+      if (requestedIds !== undefined || run.phase === 'preparing' || layout.count <= open.length ||
+          !isDeepStrictEqual(windowIds, open.map(route => route.id))) {
+        throw new ComparisonError('stale', '窗口已变化，请重新选择布局。')
+      }
+      expansionBase = previous ? previous.baseCommit : await this.adoptionRoundBase(run, selection)
+      const snapshot = expansionBase
+        ? await this.runtime.snapshots.captureCommittedComparisonSnapshot(run.sourceCwd, {ref: expansionBase}) : undefined
+      if (snapshot && (snapshot.commit !== expansionBase || snapshot.baseCommit !== expansionBase ||
+          snapshot.repositoryIdentity !== (run.mergeTarget?.repositoryIdentity ?? routeBaseline(run, {})?.repositoryIdentity))) throw staleResizeBase()
+      additionKey = randomUUID()
+      run = await this.appendWorkbenchWindows(run, open.length, layout.count - open.length, layout.id, additionKey, snapshot, decisionId)
+    }
     const candidates = adoptionRoundCandidates(run)
     if (!candidates.length) throw new ComparisonError('round-not-ready', '请先恢复要参与新一轮的窗口。')
     const routeIds = candidates.map(route => route.id)
@@ -2890,7 +3060,7 @@ export class ComparisonService {
       return !binding || route.sessionId !== (binding.sessionId ?? binding.sourceSessionId)
     })
     if (!previous || additions.length || !isDeepStrictEqual(previous.routeIds, routeIds)) {
-      const baseCommit = previous ? previous.baseCommit : await this.adoptionRoundBase(run, selection)
+      const baseCommit = previous ? previous.baseCommit : additionKey ? expansionBase : await this.adoptionRoundBase(run, selection)
       run = await this.mutate(id, (saved, db) => {
         this.assertRoundDecision(saved, decisionId, db)
         if (!isDeepStrictEqual(saved.adoptionRound, run.adoptionRound) ||
@@ -2900,8 +3070,11 @@ export class ComparisonService {
         }
         const bindings = {...previous?.bindings}
         for (const route of additions) bindings[route.id] = {sourceSessionId: route.sessionId,
-          ...(!baseCommit && {sessionId: route.sessionId})}
-        saved.adoptionRound = {decisionId, baseCommit, ready: routeIds.every(id => bindings[id].sessionId), routeIds, bindings}
+          ...((!baseCommit || (additionKey && route.additionRequestId === additionKey && route.phase === 'idle' &&
+            route.allocatedWorktree?.linked?.ready && route.allocatedWorktree.linked.commit === baseCommit)) && {sessionId: route.sessionId})}
+        const round = {decisionId, baseCommit, ready: false, routeIds, bindings}
+        saved.adoptionRound = round
+        round.ready = adoptionRoundReady(saved)
       }, false, 'workbench')
     }
     const round = run.adoptionRound!
@@ -2958,21 +3131,22 @@ export class ComparisonService {
       const run = await this.read(id)
       this.requireActiveRun(run)
       const route = run.routes.find(item => item.id === routeId)
+      this.requireEditableCheckout(run, route)
       if (!run.nativeWorkbench || !route?.cwd || !route.repoRoot || run.restoration || (run.taskAdoption && !run.taskAdoption.confirmedAt) ||
           route.detachedAt || route.cleanedAt || route.releasedWorktree || route.observedWorkspace || route.implementationPreparation || isNativeMainline(run, route)) {
         throw new ComparisonError('bad-state', '请在空闲的独立工作树中切换分支。')
       }
-      await this.locked('worktree:allocation', () => withTargetWorktreeLock(route.repoRoot!, async root => {
-        const projectRoot = await gitWorktreeRoot(run.sourceCwd).catch(() => undefined)
+      await this.locked('worktree:allocation', () => this.runtime.git.withTargetWorktreeLock(route.repoRoot!, async root => {
+        const projectRoot = await this.runtime.worktrees.gitWorktreeRoot(run.sourceCwd).catch(() => undefined)
         const notIndependent = () => new ComparisonError('bad-state', '请在此窗口的独立工作树中切换分支。')
         if (!root || root !== route.repoRoot || !projectRoot || root === projectRoot || root === run.mergeTarget?.cwd ||
             root.split(sep).includes('.qask-recycle')) {
           throw notIndependent()
         }
-        const trees = await listWorktrees(projectRoot)
+        const trees = await this.runtime.worktrees.listWorktrees(projectRoot)
         const [primary, registered] = await Promise.all([
-          trees[0] && realpath(trees[0].path).catch(() => trees[0].path),
-          trees.some(tree => tree.path === root) || Promise.all(trees.map(tree => realpath(tree.path).catch(() => undefined)))
+          trees[0] && this.runtime.filesystem.realpath(trees[0].path).catch(() => trees[0].path),
+          trees.some(tree => tree.path === root) || Promise.all(trees.map(tree => this.runtime.filesystem.realpath(tree.path).catch(() => undefined)))
             .then(paths => paths.includes(root)),
         ])
         if (root === primary || !registered) throw notIndependent()
@@ -2985,7 +3159,7 @@ export class ComparisonService {
           throw new ComparisonError('in-use', '其他会话仍在使用此工作树。')
         }
         await this.idleWorkspaceSession(route, route.cwd!)
-        await switchLocalBranch(root, branch).catch(error => { throw new ComparisonError('bad-state', message(error)) })
+        await this.runtime.worktrees.switchLocalBranch(root, branch).catch(error => { throw new ComparisonError('bad-state', message(error)) })
       }))
       await this.refresh(id, false, undefined, affectedRoutes)
       return this.read(id)
@@ -3009,7 +3183,7 @@ export class ComparisonService {
   private async rebindAllocation(allocation: ComparisonRoute['allocatedWorktree'], branch: string | undefined) {
     if (!allocation?.linked?.ready || !branch || allocation.branch === branch) return allocation
     const rebound = {...allocation, branch}
-    return await assertReservedNamedWorktree(rebound).then(() => rebound, () => allocation)
+    return await this.runtime.worktrees.assertReservedNamedWorktree(rebound).then(() => rebound, () => allocation)
   }
 
   private retainOwnedWorktree(run: ComparisonRun, route: ComparisonRoute, input: {
@@ -3073,7 +3247,7 @@ export class ComparisonService {
     const routes = db.runs.flatMap(run => run.routes.flatMap(route => route.releasedWorktree && !route.purgedAt &&
       matchesBranch(route.releasedWorktree.branch) ? [route.releasedWorktree] : []))
     if (!released.length && !routes.length) return []
-    const repository = await readWorktreeRepositoryEvidence(cwd)
+    const repository = await this.runtime.worktrees.readWorktreeRepositoryEvidence(cwd)
     const required = new Set(routes.filter(record => matchesReleasedWorktreeRepository(repository, record)).map(record => record.branch!))
     const unverified: ReleasedGitCheckout[] = []
     for (const record of released) {
@@ -3119,6 +3293,7 @@ export class ComparisonService {
       sessionTitle: (sessionId) => this.host.sessionTitle?.(sessionId),
       workspaceProjects: () => this.registeredWorkbenchProjects(),
       workbenchConversation: (run) => this.workbenchConversation(run),
+      resolveDirectory: path => this.runtime.filesystem.realpath(path),
       directory,
       conversationSettled: () => this.conversationWrite.then(() => undefined),
     }
@@ -3159,7 +3334,7 @@ export class ComparisonService {
         route.cwd !== transition.sourceCwd || transition.attempt <= route.attempt) return false
     try {
       if (!await this.missingWorkspaceDestination(route) ||
-          (transition.destinationCwd !== transition.choice.path && await pathExists(transition.choice.path))) return false
+          (transition.destinationCwd !== transition.choice.path && await this.runtime.filesystem.pathExists(transition.choice.path))) return false
       await this.idleWorkspaceSession(route, transition.sourceCwd)
       // Candidate creation can succeed just before its receipt is persisted.
       return await this.native.sessionExists(`session-comparison-${route.id}-${transition.attempt}`) === false
@@ -3209,7 +3384,7 @@ export class ComparisonService {
             const latest = state.runs.find(item => item.id === id)!
             this.preserveDeletedWorkbenchResources(state, latest, ids)
             removeWorkbenchConversation(state, id, ids)
-          }, this.host.enableSnapshotCleanup, false)
+          }, this.policy.worktrees.collectSnapshots, false)
           this.legacyConversationChecks.delete(id)
           return {status: 'removed'}
         })
@@ -3244,10 +3419,10 @@ export class ComparisonService {
   }
 
   async sessionRemovalImpact(sessionId: string): Promise<{directories: string[]; workbenches: string[]}> {
-    const legacy = await panesSessionRemovalImpact(this.store.data.paths.legacyPanesDirectory, sessionId)
+    const legacy = await this.runtime.legacy.panesSessionRemovalImpact(this.store.data.paths.legacyPanesDirectory, sessionId)
     const directories = new Set(legacy.directories)
     const workbenches: string[] = []
-    const db = await this.store.read()
+    const db = await this.store.readMetadata()
     this.assertProjectSessionCleanupSettled(db, sessionId)
     for (const run of db.runs) {
       if (!runReferencesSession(run, sessionId)) continue
@@ -3281,10 +3456,10 @@ export class ComparisonService {
   async forgetSession(sessionId: string, remove?: () => Promise<void>, afterForget?: (db: ComparisonDatabase) => void): Promise<void> {
     // Serialize removals and prevent new runs using this session as their source.
     await this.locked('session:removal', () => this.locked(`source:${sessionId}`, async () => {
-      const ids = (await this.store.read()).runs.filter(run => runReferencesSession(run, sessionId)).map(run => run.id).sort()
+      const ids = (await this.store.readMetadata()).runs.filter(run => runReferencesSession(run, sessionId)).map(run => run.id).sort()
       const removeLocked = async (index: number): Promise<void> => {
         if (index < ids.length) return this.locked(ids[index], () => removeLocked(index + 1))
-        const db = await this.store.read()
+        const db = await this.store.readMetadata()
         this.assertProjectSessionCleanupSettled(db, sessionId)
         const runs = db.runs.filter(run => runReferencesSession(run, sessionId))
         for (const run of runs) this.assertSessionCleanupSettled(run, sessionId)
@@ -3308,12 +3483,12 @@ export class ComparisonService {
           const ids = removeSessionFromComparisons(db, sessionId)
           afterForget?.(db)
           return ids
-        }, this.host.enableSnapshotCleanup)
+        }, this.policy.worktrees.collectSnapshots)
         for (const id of touched) this.legacyConversationChecks.delete(id)
         this.allowedSources.delete(sessionId)
         this.native.allowComparisonSource?.(sessionId, false)
         await this.restoreContinuationPermissions()
-        await forgetPanesSession(this.store.data.paths.legacyPanesDirectory, sessionId)
+        await this.runtime.legacy.forgetPanesSession(this.store.data.paths.legacyPanesDirectory, sessionId)
       }
       await removeLocked(0)
     }))
@@ -3329,7 +3504,7 @@ export class ComparisonService {
       }
       const run = await this.mutate(id, saved => { saved.workbenchName = name })
       const workspaceId = await workbenchWorkspaceId(run.sourceCwd, await this.registeredWorkbenchProjects())
-      return workbenchGroup(run, workbenchMembers(run, this.archivedWorkbenchSessions()), {workspaceId})
+      return workbenchGroup(run, workbenchMembers(run, this.archivedWorkbenchSessions(), 'display'), {workspaceId})
     })
   }
 
@@ -3354,7 +3529,7 @@ export class ComparisonService {
       !run.workbenchStandaloneSessionIds?.includes(sessionId) &&
       workbenchMembers(run, new Set()).some(member => member.sessionId === sessionId && member.createdByWorkbench)
     const groupRestore = (db: ComparisonDatabase) => db.runs.some(run => run.workbenchArchiveRollback?.includes(sessionId))
-    const db = await this.store.read()
+    const db = await this.store.readMetadata()
     if (groupRestore(db) || !db.runs.some(eligible)) return
     await this.store.update(saved => {
       if (groupRestore(saved)) return
@@ -3390,7 +3565,7 @@ export class ComparisonService {
         return ids.includes(sessionId)
       }
       const setMember = async (sessionId: string, value: boolean) => {
-        if ((await panesSessionRemovalImpact(this.store.data.paths.legacyPanesDirectory, sessionId)).workbenchCount > 0) return false
+        if ((await this.runtime.legacy.panesSessionRemovalImpact(this.store.data.paths.legacyPanesDirectory, sessionId)).workbenchCount > 0) return false
         return changeMember!({runId: id, sessionId, archived: value})
       }
 
@@ -3448,13 +3623,7 @@ export class ComparisonService {
   }
 
   async notifications(sourceSessionId: string, since?: string, summaryOnly = false) {
-    const db = await (summaryOnly ? this.store.readMetadata() : this.store.read())
-    const saved = db.runs.filter(run => run.sourceSessionId === sourceSessionId && run.trigger === 'tool').at(-1)
-    const cursor = saved?.id ?? since ?? ''
-    if (!saved || saved.archivedAt || saved.id === since) return {run: undefined, cursor}
-    if (!summaryOnly) return {run: saved, cursor}
-    const {id, phase, createdAt, gitSetupRequired, sourceAtSeq} = saved
-    return {run: {id, sourceSessionId, phase, createdAt, gitSetupRequired, sourceAtSeq}, cursor}
+    return this.store.readNotification(sourceSessionId, since, summaryOnly)
   }
 
   async retry(id: string, routeId?: string, fromBaseline = false): Promise<ComparisonRun> {
@@ -3492,7 +3661,7 @@ export class ComparisonService {
       const route = run.routes.find(c => c.id === routeId)
       if (route?.releasedWorktree) throw new ComparisonError('bad-state', '请先继续此窗口以重建工作树。')
       if (route?.purgedAt) throw new ComparisonError('bad-state', '此窗口目录已永久删除，已保存的结果仍可查看。')
-      if (route?.cleanedAt) throw new ComparisonError('bad-state', this.host.directWorktreeCleanupOnly
+      if (route?.cleanedAt) throw new ComparisonError('bad-state', this.directWorktreeCleanupOnly
         ? '原工作树不可用。' : '此窗口已回收，请先在「清理工作树」恢复目录。')
       if (!route || !['failed', 'interrupted', 'cancelled', 'pending'].includes(route.phase)) throw new ComparisonError('bad-state', '此窗口不能直接重试。请先核实原生投递状态。')
       if (run.nativeWorkbench) {
@@ -3502,8 +3671,10 @@ export class ComparisonService {
         run = await this.mutate(id, saved => {
           const window = saved.routes.find(item => item.id === route.id)!
           window.phase = 'pending'; window.error = undefined; saved.phase = 'preparing'
+          saved.error = undefined
         })
-        await this.advanceNativeWorkbench(run)
+        try { await this.advanceNativeWorkbench(run) }
+        catch (error) { await this.fail(id, error); throw error }
         return this.read(id)
       }
       const last = route.dispatches.at(-1)
@@ -3551,8 +3722,8 @@ export class ComparisonService {
       const route = run.routes.find(candidate => candidate.id === routeId)
       if (route?.releasedWorktree) throw new ComparisonError('bad-state', '请先继续此窗口以重建工作树。')
       if (route?.purgedAt) throw new ComparisonError('bad-state', '此窗口目录已永久删除。')
-      if (route?.detachedAt) throw new ComparisonError('bad-state', '此会话已移出工作台，请先加回。')
-      if (route?.cleanedAt) throw new ComparisonError('bad-state', this.host.directWorktreeCleanupOnly
+      if (route?.detachedAt) throw new ComparisonError('bad-state', '此会话已移出工作台，请先重新添加。')
+      if (route?.cleanedAt) throw new ComparisonError('bad-state', this.directWorktreeCleanupOnly
         ? '原工作树不可用。' : '此窗口的目录已回收，请先恢复。')
       if (!route?.cwd || ['pending', 'preparing', 'needs-attachments', 'uncertain'].includes(route.phase)) {
         throw new ComparisonError('bad-state', '所选窗口尚未就绪。')
@@ -3567,7 +3738,7 @@ export class ComparisonService {
   private async assertBroadcastModels(routes: ComparisonRoute[], run: ComparisonRun): Promise<void> {
     const selections = await Promise.all(routes.map(route => this.native.readSelectedModel(route.sessionId, isNativeMainline(run, route))))
     const missing = routes.filter((_, index) => !selections[index])
-    if (missing.length) throw new ComparisonError('model-required', `请先为${missing.map(route => `「${route.title}」`).join('、')}选择模型，再发送广播。`)
+    if (missing.length) throw new ComparisonError('model-required', `请先为${missing.map(route => `「${route.title}」`).join('、')}选择模型。`)
   }
 
   async checkFollowup(id: string, routeIds: unknown): Promise<{ready: true}> {
@@ -3578,21 +3749,32 @@ export class ComparisonService {
     })
   }
 
-  private broadcastReceipts(value: unknown): string[] {
-    const receipts = value ?? []
-    if (!Array.isArray(receipts) || receipts.length > 16 ||
-      receipts.some(receipt => typeof receipt !== 'string' || !/^[0-9a-f-]{36}$/i.test(receipt))) {
-      throw new ComparisonError('bad-request', '广播附件凭据无效。')
-    }
-    return receipts
+  private assignmentFingerprint(route: ComparisonRoute, workspace: NonNullable<ComparisonDispatch['deliveryWorkspace']>,
+    model?: ComparisonModel): string {
+    return createHash('sha256').update(JSON.stringify([route.id, route.sessionId, workspace,
+      model?.provider, model?.model, model?.reasoningEffort])).digest('hex')
+  }
+
+  async previewAssignments(id: string, routeIds: unknown): Promise<AssignmentPreview[]> {
+    const run = await this.readRunMetadata(id)
+    const routes = this.broadcastRoutes(run, routeIds)
+    return Promise.all(routes.map(async route => {
+      if (!run.nativeWorkbench || isNativeMainline(run, route) || route.observedWorkspace || route.pendingWorkspace) {
+        throw new ComparisonError('bad-state', '分工窗口或工作目录已变化，请重新核对。')
+      }
+      const [workspace, model] = await Promise.all([this.readBroadcastWorkspace(route), this.native.readSelectedModel(route.sessionId, false)])
+      return {routeId:route.id, sessionId:route.sessionId, cwd:workspace.cwd, model,
+        branch:workspace.git?.head.replace(/^refs\/heads\//, ''),
+        fingerprint:this.assignmentFingerprint(route, workspace, model)}
+    }))
   }
 
   private async readBroadcastHead(root: string): Promise<string> {
     const options = {timeout: 2_000}
-    try { return await runGitText(root, ['symbolic-ref', '--quiet', 'HEAD'], options) }
+    try { return await this.runtime.git.runGitText(root, ['symbolic-ref', '--quiet', 'HEAD'], options) }
     catch (error) {
       if ((error as {code?: number}).code !== 1) throw error
-      return runGitText(root, ['rev-parse', '--verify', 'HEAD^{commit}'], options)
+      return this.runtime.git.runGitText(root, ['rev-parse', '--verify', 'HEAD^{commit}'], options)
     }
   }
 
@@ -3602,19 +3784,19 @@ export class ComparisonService {
     if (observed.sessionId !== route.sessionId || cwd !== route.cwd) {
       throw new Error('无法确认收件窗口的工作目录。')
     }
-    const root = await gitWorktreeRoot(cwd).catch(error => {
+    const root = await this.runtime.worktrees.gitWorktreeRoot(cwd).catch(error => {
       if (error.code !== 128 || route.branch || route.allocatedWorktree || route.workspaceSnapshot) throw error
       return undefined
     })
     if (!root) return {cwd}
     if (route.repoRoot && root !== route.repoRoot) throw new Error('无法确认收件窗口的工作树。')
     const [info, repositoryIdentity, head] = await Promise.all([
-      lstat(root, {bigint: true}),
-      readComparisonRepositoryIdentity(root),
+      this.runtime.filesystem.lstat(root, {bigint: true}),
+      this.runtime.snapshots.readComparisonRepositoryIdentity(root),
       this.readBroadcastHead(root),
     ])
     if (!info.isDirectory() || !head) throw new Error('无法确认收件窗口的 Git 分支。')
-    const directoryIdentity = durableWorktreeDirectoryIdentity(info) ?? `${info.dev}:${info.ino}`
+    const directoryIdentity = this.runtime.worktrees.durableWorktreeDirectoryIdentity(info) ?? `${info.dev}:${info.ino}`
     return {cwd, git: {root, repositoryIdentity, directoryIdentity, head}}
   }
 
@@ -3640,17 +3822,32 @@ export class ComparisonService {
     }
     if (allocation?.linked) {
       await Promise.all([
-        assertReservedNamedWorktree(allocation),
-        comparisonStorageGit(allocation.path, ['merge-base', '--is-ancestor', allocation.linked.commit, 'HEAD']),
+        this.runtime.worktrees.assertReservedNamedWorktree(allocation),
+        this.runtime.snapshots.comparisonStorageGit(allocation.path, ['merge-base', '--is-ancestor', allocation.linked.commit, 'HEAD']),
       ]).catch(() => { throw new ComparisonError('round-not-ready', '收件窗口的分支或会话已变化，请重新核对广播对象。') })
     }
+  }
+
+  async analysisModel(id: string, routeId: string, sessionId: string) {
+    const run = await this.readRunMetadata(id)
+    const [route] = this.broadcastRoutes(run, [routeId])
+    if (route.sessionId !== sessionId) throw new ComparisonError('broadcast-changed', '分析窗口或模型已变化，请重新选择。')
+    return {model: await this.native.readSelectedModel(sessionId, isNativeMainline(run, route))}
+  }
+
+  private async analysisTargetMatches(run: ComparisonRun, route: ComparisonRoute, target: NonNullable<ComparisonBroadcast['analysisTarget']>) {
+    if (route.sessionId !== target.sessionId || route.cwd !== target.cwd || route.pendingWorkspace ||
+        route.workspaceTransition || route.observedWorkspace || route.implementationPreparation) return false
+    const model = await this.native.readSelectedModel(route.sessionId, isNativeMainline(run, route))
+    return model?.provider === target.provider && model.model === target.model
   }
 
   private async reserveBroadcast(run: ComparisonRun, input: ComparisonBroadcastSubmission,
     {applyPreset = false, allowUnconfigured = false}: {applyPreset?: boolean; allowUnconfigured?: boolean} = {}): Promise<ComparisonBroadcast> {
     this.requireActiveRun(run)
     const id = input.clientRequestId === undefined ? randomUUID() : text(input.clientRequestId, '广播标识', 120)
-    if (typeof input.text !== 'string' || input.text.length > 40_000) throw new ComparisonError('bad-request', '追问内容无效。')
+    if (typeof input.text !== 'string') throw new ComparisonError('bad-request', '追问内容无效。')
+    if (input.text.length > MAX_BROADCAST_CHARS) throw new ComparisonError('bad-request', '广播内容超过 40,000 字，请缩短或分段发送。')
     const question = input.text.trim() ? input.text : ''
     const mode = input.mode ?? 'queue'
     if (mode !== 'queue' && mode !== 'steer') throw new ComparisonError('bad-request', '广播发送方式无效。')
@@ -3662,6 +3859,15 @@ export class ComparisonService {
     }
     const savedAttachments = attachments?.map(({ name, type, size, sha256 }) => ({ name, type, size, ...(sha256 ? {sha256} : {}) }))
     const existingReservation = (saved: ComparisonRun) => {
+      // Reconnects must be bound to the window reviewed before the first send too.
+      if (input.recipientCwd !== undefined || input.assignmentFingerprint !== undefined) {
+        const row = saved.routes.find(route => route.id === input.routeIds?.[0])
+        if (!input.assignmentFingerprint || input.routeIds.length !== 1 || !row || row.sessionId !== input.recipientSessionId ||
+            row.cwd !== input.recipientCwd || isNativeMainline(saved, row) ||
+            (saved.selection && selectionKey(saved.selection)) !== input.roundDecisionId) {
+          throw new ComparisonError('bad-state', '分工窗口或工作目录已变化，请重新核对。')
+        }
+      }
       const existing = saved.broadcasts?.find(batch => batch.id === id)
       if (!existing) return
       if (input.roundDecisionId !== undefined) {
@@ -3670,7 +3876,8 @@ export class ComparisonService {
           throw new ComparisonError('broadcast-changed', '本次广播的内容或对象已变化，请从结果页继续原批次。')
         }
       }
-      if (existing.question !== question || existing.mode !== mode || !isDeepStrictEqual(existing.routeIds, input.routeIds) ||
+      if (!isDeepStrictEqual(existing.analysisTarget, input.analysisTarget) || !isDeepStrictEqual(existing.reviewTargets, input.reviewTargets) ||
+        existing.extensionOf !== input.extensionOf || existing.question !== question || existing.mode !== mode || !isDeepStrictEqual(existing.routeIds, input.routeIds) ||
         !isDeepStrictEqual(existing.attachments, savedAttachments)) {
         throw new ComparisonError('broadcast-changed', '本次广播的内容或对象已变化，请从结果页继续原批次。')
       }
@@ -3678,9 +3885,28 @@ export class ComparisonService {
     }
     const existing = existingReservation(run)
     if (existing) return existing
+    // Keep the original reservation immutable. The extra send owns a fresh id and
+    // delivery receipts, while the comparison groups it with its original question.
+    const validateExtension = (saved: ComparisonRun) => {
+      if (input.extensionOf === undefined) return
+      const batch = saved.broadcasts?.find(item => item.id === input.extensionOf)
+      const target = saved.routes.find(route => route.id === input.routeIds?.[0])
+      if (!batch || batch.analysisTarget || batch.reviewTargets || batch.extensionOf || input.routeIds.length !== 1 || !target || target.sessionId !== input.recipientSessionId ||
+          isNativeMainline(saved, target) || batch.question !== question || mode !== 'queue' ||
+          !isDeepStrictEqual(batch.attachments ?? [], savedAttachments ?? []) ||
+          batch.selectionDecisionId !== (saved.selection && selectionKey(saved.selection)) ||
+          batch.roundDecisionId !== input.roundDecisionId ||
+          saved.broadcasts?.some(item => (item.id === batch.id || item.extensionOf === batch.id) && item.routeIds.includes(target.id))) {
+        throw new ComparisonError('bad-state', '本轮问题、附件或收件窗口已变化，请刷新后核对。')
+      }
+    }
+    validateExtension(run)
     if (run.routes.some(route => [...route.priorAttempts ?? [], route].some(attempt =>
       attempt.dispatches?.some(dispatch => dispatch.broadcastId === id)))) {
       throw new ComparisonError('broadcast-changed', '此广播标识已用于历史批次，请在结果页查看。')
+    }
+    if (allowUnconfigured && !Array.isArray(input.routeIds)) {
+      throw new ComparisonError('bad-request', '请选择广播窗口。')
     }
     const routes = allowUnconfigured
       ? run.routes.filter(route => input.routeIds.includes(route.id))
@@ -3694,18 +3920,33 @@ export class ComparisonService {
         const observed = await this.native.observe(route.sessionId).catch(() => undefined)
         await this.assertRoundBroadcastWorkspace(route, allocation, observed)
       }))
-    } else if (run.selection && this.host.adoption?.isolateNextRound && run.nativeWorkbench && !run.chatOnly &&
+    } else if (run.selection && this.policy.adoption.isolateNextRound && run.nativeWorkbench && !run.chatOnly &&
         (routes.length > 1 || routes.some(route => route.id !== run.selection!.routeId && !isNativeMainline(run, route)))) {
       throw new ComparisonError('round-not-ready', '请先完成各窗口的新一轮准备，再发送广播。')
     }
-    const legacyReceipts = routes.map(route => this.broadcastReceipts(input.attachmentReceipts?.[route.id]))
+    const legacyReceipts = routes.map(route => broadcastReceipts(
+      input.attachmentReceipts && Object.hasOwn(input.attachmentReceipts, route.id)
+        ? input.attachmentReceipts[route.id] : undefined))
     if (!question && !(savedAttachments?.length || (savedAttachments === undefined && legacyReceipts.every(receipts => receipts.length)))) {
       throw new ComparisonError('bad-request', '请输入追问或为每条接收窗口上传有效附件。')
     }
-    if (!allowUnconfigured) await this.assertBroadcastModels(routes, run)
+    if (input.reviewTargets) {
+      const targets = input.reviewTargets
+      if (input.analysisTarget || targets.length !== routes.length || routes.length > 2 ||
+          (routes.length === 2 && (!run.chatOnly || routes.some(route => route.implementationEnabled))) ||
+          !(await Promise.all(routes.map((route, i) => this.analysisTargetMatches(run, route, targets[i])))).every(Boolean)) {
+        throw new ComparisonError('broadcast-changed', '评审窗口或模型已变化，请重新选择。')
+      }
+    } else if (input.analysisTarget) {
+      if (routes.length !== 1 || !await this.analysisTargetMatches(run, routes[0], input.analysisTarget)) {
+        throw new ComparisonError('broadcast-changed', '分析窗口或模型已变化，请重新选择。')
+      }
+    } else if (!allowUnconfigured) await this.assertBroadcastModels(routes, run)
     const mainlineResultId = run.nativeWorkbench && run.entry === 'task' && !routes.some(route => isNativeMainline(run, route))
       ? run.mainline?.result?.id : undefined
-    const batch: ComparisonBroadcast = {id, question, mode, routeIds: routes.map(route => route.id), createdAt: now(), attachments: savedAttachments,
+    const batch: ComparisonBroadcast = {id, question, mode, ...(input.extensionOf && {extensionOf: input.extensionOf}), routeIds: routes.map(route => route.id), createdAt: now(), attachments: savedAttachments,
+      ...(input.analysisTarget && {analysisTarget: input.analysisTarget}),
+      ...(input.reviewTargets && {reviewTargets: input.reviewTargets}),
       ...(roundDecisionId && {roundDecisionId}),
       ...(mainlineResultId ? {mainlineResultId} : {}),
       ...(run.nativeWorkbench && run.selection ? {selectionDecisionId: selectionKey(run.selection)} : {})}
@@ -3713,17 +3954,24 @@ export class ComparisonService {
       const initial = !route.dispatches.length && (run.entry === 'standalone' ||
         (run.nativeWorkbench && !isNativeMainline(run, route)))
       const hasAttachments = Boolean(savedAttachments?.length ?? legacyReceipts[index].length)
-      const deliveryWorkspace = run.nativeWorkbench && hasAttachments
+      const deliveryWorkspace = run.nativeWorkbench && (hasAttachments || input.recipientCwd !== undefined)
         ? await this.readBroadcastWorkspace(route).catch(() => null) : undefined
+      if (input.assignmentFingerprint) {
+        const model = await this.native.readSelectedModel(route.sessionId, false)
+        if (!deliveryWorkspace || !model || this.assignmentFingerprint(route, deliveryWorkspace, model) !== input.assignmentFingerprint) {
+          throw new ComparisonError('assignment-changed', '分工窗口的模型、目录或分支已变化，请重新核对。')
+        }
+      }
       const dispatch: ComparisonDispatch = {id: randomUUID(), requestId: randomUUID(), question, broadcastId: batch.id,
         text: applyPreset && initial ? this.instruction(run, route, question) : question, mode, initial,
-        hasAttachments, deliveryWorkspace, phase: 'not-sent', createdAt: batch.createdAt}
+        hasAttachments, deliveryWorkspace, assignmentFingerprint:input.assignmentFingerprint, phase:'not-sent', createdAt:batch.createdAt}
       return {recipient: route, dispatch}
     }))
     const updated = await this.mutate(run.id, (value, db) => {
       // A second host can register the same client request while the first checks Git and native models.
       if (existingReservation(value)) return
       this.requireActiveRun(value)
+      validateExtension(value)
       if (run.nativeWorkbench && selectedDecision !== (value.selection && selectionKey(value.selection))) {
         throw new ComparisonError('comparison-stale-selection', '采纳结果已变化，请重新打开当前工作台。')
       }
@@ -3757,39 +4005,15 @@ export class ComparisonService {
     })
   }
 
-  private broadcastTarget(run: ComparisonRun, broadcastId: string, routeId: string, explicitRetry = false): BroadcastTarget | undefined {
-    const route = run.routes.find(candidate => candidate.id === routeId)
-    const dispatch = route && [...route.dispatches].reverse().find(candidate => candidate.broadcastId === broadcastId)
-    if (!route?.cwd || route.cleanedAt || route.releasedWorktree || !dispatch) return
-    const batch = run.broadcasts?.find(candidate => candidate.id === broadcastId)
-    if (run.selection && !explicitRetry) {
-      if (run.selection.routeId === route.id ? selectedSession(run, run.selection) !== route.sessionId
-        : batch?.selectionDecisionId !== selectionKey(run.selection)) return
-    }
-    // Batches saved before roundDecisionId was added already carry the selection they were reserved under.
-    const roundDecisionId = batch?.roundDecisionId ??
-      (batch?.selectionDecisionId === run.adoptionRound?.decisionId ? batch?.selectionDecisionId : undefined)
-    return {route, dispatch, roundDecisionId}
-  }
-
   private async sendBroadcastTarget(runId: string, batch: ComparisonBroadcast | undefined, route: ComparisonRoute,
     dispatch: ComparisonDispatch, rawReceipts: unknown, uploadError: unknown): Promise<void> {
-    if (route.detachedAt) throw new ComparisonError('bad-state', '此会话已移出工作台，请先加回。')
-    const {receipts, note} = this.broadcastContent(batch, dispatch, rawReceipts, uploadError)
+    if (route.detachedAt) throw new ComparisonError('bad-state', '此会话已移出工作台，请先重新添加。')
+    const {receipts, note} = broadcastContent(batch, dispatch, rawReceipts, uploadError)
     if (note) {
       await this.setDispatchPhase(runId, route.id, dispatch.id, dispatch.phase, note)
       return
     }
     await this.admitDispatch(runId, route, dispatch, receipts)
-  }
-
-  private broadcastContent(batch: ComparisonBroadcast | undefined, dispatch: ComparisonDispatch, rawReceipts: unknown, uploadError: unknown) {
-    const receipts = this.broadcastReceipts(rawReceipts)
-    const expected = batch?.attachments?.length
-    const needsAttachments = expected === undefined ? dispatch.hasAttachments && !receipts.length : receipts.length !== expected
-    const note = typeof uploadError === 'string' && uploadError.trim() ? uploadError.trim().slice(0, 1000)
-      : needsAttachments ? '请上传本次广播的原附件。' : undefined
-    return {receipts: receipts.length ? receipts : undefined, note}
   }
 
   private queueBroadcastTarget(runId: string, broadcastId: string, target: BroadcastTarget,
@@ -3800,12 +4024,13 @@ export class ComparisonService {
     if (this.disposed) throw new ComparisonError('unavailable', '工作台正在关闭。', 503)
     const operation: Promise<void> = this.locked(`broadcast:${route.sessionId}`, async () => {
       // Native observation and Git identity reads are independent for each recipient.
-      const workspace = dispatch.deliveryWorkspace && Array.isArray(rawReceipts) && rawReceipts.length && !uploadError
+      const workspace = dispatch.deliveryWorkspace && (!dispatch.hasAttachments ||
+        (Array.isArray(rawReceipts) && rawReceipts.length && !uploadError))
         ? await this.readBroadcastWorkspace(route).catch(() => undefined) : undefined
       const roundSession = roundDecisionId ? await this.native.observe(route.sessionId).catch(() => undefined) : undefined
       const started = await this.locked(runId, async () => {
         const run = await this.read(runId)
-        const current = this.broadcastTarget(run, broadcastId, route.id, explicitRetry)
+        const current = broadcastTarget(run, broadcastId, route.id, explicitRetry)
         const pending = this.broadcastAdmissions.get(dispatch.id)
         if (pending?.operation !== operation || run.dismissedAt ||
             !current || current.route.detachedAt || current.route.sessionId !== route.sessionId ||
@@ -3817,7 +4042,7 @@ export class ComparisonService {
             !(explicitRetry && dispatch.phase === 'cancelled' && saved.phase === 'cancelled')) return
         if (!explicitRetry && (saved.cancelledBeforeAdmission || saved.admissionCancelRequested)) return
         const batch = run.broadcasts?.find(candidate => candidate.id === broadcastId)
-        const {receipts, note} = this.broadcastContent(batch, saved, rawReceipts, uploadError)
+        const {receipts, note} = broadcastContent(batch, saved, rawReceipts, uploadError)
         if (note) {
           await this.setDispatchPhase(runId, route.id, saved.id, saved.phase, note)
           return
@@ -3838,8 +4063,29 @@ export class ComparisonService {
               expected.git.head !== await this.readBroadcastHead(expected.git.root).catch(() => undefined)))
             ? '附件广播的工作树或 Git 分支已变化。请切回登记时的工作树和分支后补发。' : undefined
         if (workspaceError) {
-          await this.setDispatchPhase(runId, route.id, saved.id, saved.phase, workspaceError)
+          await this.setDispatchPhase(runId, route.id, saved.id, saved.phase, saved.hasAttachments ? workspaceError :
+            '分工窗口的目录或分支无法核实，请切回原工作树和分支后重试。')
           return
+        }
+        if (batch?.reviewTargets) {
+          const target = batch.reviewTargets[batch.routeIds.indexOf(route.id)]
+          if (!target || (batch.reviewTargets.length === 2 && (!run.chatOnly || current.route.implementationEnabled)) ||
+              !await this.analysisTargetMatches(run, current.route, target).catch(() => false)) {
+            await this.setDispatchPhase(runId, route.id, saved.id, saved.phase, '评审窗口或模型已变化，请重新选择。')
+            return
+          }
+        }
+        if (batch?.analysisTarget && !await this.analysisTargetMatches(run, current.route, batch.analysisTarget).catch(() => false)) {
+          await this.setDispatchPhase(runId, route.id, saved.id, saved.phase, '分析窗口或模型已变化，请重新选择。')
+          return
+        }
+        if (saved.assignmentFingerprint) {
+          const model = await this.native.readSelectedModel(current.route.sessionId, false).catch(() => undefined)
+          if (!workspace || !model || this.assignmentFingerprint(current.route, workspace, model) !== saved.assignmentFingerprint) {
+            await this.setDispatchPhase(runId, route.id, saved.id, saved.phase,
+              '分工窗口的模型已变化或不可用，请切回核对时的模型后重试。')
+            return
+          }
         }
         await this.setDispatchPhase(runId, route.id, saved.id, 'uncertain', undefined, explicitRetry)
         pending.started = true
@@ -3911,7 +4157,7 @@ export class ComparisonService {
       }
       const batch = await this.reserveBroadcast(run, input)
       const scoped = delivery && batch.routeIds.includes(delivery.routeId)
-        ? this.broadcastTarget(run, batch.id, delivery.routeId) : undefined
+        ? broadcastTarget(run, batch.id, delivery.routeId) : undefined
       if (delivery && (!scoped || scoped.route.sessionId !== delivery.sessionId ||
           scoped.dispatch.id !== delivery.dispatchId)) {
         throw new ComparisonError('bad-state', '广播窗口或会话已变化，请核对本轮广播。')
@@ -3923,12 +4169,16 @@ export class ComparisonService {
       const prepared = await this.read(id)
       const deliveries: Promise<void>[] = []
       for (const routeId of delivery ? [delivery.routeId] : batch.routeIds) {
-        const target = this.broadcastTarget(prepared, batch.id, routeId)
+        const target = broadcastTarget(prepared, batch.id, routeId)
         if (delivery && (target?.route.sessionId !== delivery.sessionId || target?.dispatch.id !== delivery.dispatchId)) {
           throw new ComparisonError('bad-state', '广播窗口或会话已变化，请核对本轮广播。')
         }
         if (!target || target.route.detachedAt || !['not-sent', 'uncertain'].includes(target.dispatch.phase)) continue
-        deliveries.push(this.queueBroadcastTarget(id, batch.id, target, input.attachmentReceipts?.[routeId], input.uploadErrors?.[routeId]))
+        const routeReceipts = input.attachmentReceipts && Object.hasOwn(input.attachmentReceipts, routeId)
+          ? input.attachmentReceipts[routeId] : undefined
+        const routeUploadError = input.uploadErrors && Object.hasOwn(input.uploadErrors, routeId)
+          ? input.uploadErrors[routeId] : undefined
+        deliveries.push(this.queueBroadcastTarget(id, batch.id, target, routeReceipts, routeUploadError))
       }
       return deliveries
     })
@@ -3942,10 +4192,10 @@ export class ComparisonService {
       this.requireActiveRun(await this.read(id))
       await this.refresh(id)
       const run = await this.read(id)
-      const target = this.broadcastTarget(run, broadcastId, routeId, true)
+      const target = broadcastTarget(run, broadcastId, routeId, true)
       if (!target) throw new ComparisonError('bad-state', '原广播窗口或会话已不可用。')
       const {route, dispatch} = target
-      if (route.detachedAt) throw new ComparisonError('bad-state', '此会话已移出工作台，请先加回。')
+      if (route.detachedAt) throw new ComparisonError('bad-state', '此会话已移出工作台，请先重新添加。')
       if (dispatch.id !== dispatchId || !['not-sent', 'uncertain', 'cancelled'].includes(dispatch.phase)) return
       const batch = run.broadcasts?.find(candidate => candidate.id === broadcastId)
       if (dispatch.hasAttachments && !batch?.attachments?.length) {
@@ -3957,7 +4207,7 @@ export class ComparisonService {
         // An explicit retry can recover that original request after the refresh above.
         return {operation: this.queueBroadcastTarget(id, broadcastId, target, receipts, uploadError, true)}
       }
-      const uploaded = this.broadcastReceipts(receipts)
+      const uploaded = broadcastReceipts(receipts)
       if (uploadError || uploaded.length !== (batch?.attachments?.length ?? 0)) {
         await this.setDispatchPhase(id, routeId, dispatch.id, 'cancelled', uploadError?.slice(0, 1000) || '请上传本次广播的原附件。')
         return
@@ -3973,7 +4223,8 @@ export class ComparisonService {
       // A native cancellation already consumed the previous request ID. Only a confirmed cancellation earns a fresh ID.
       const next: ComparisonDispatch = {id: randomUUID(), requestId: randomUUID(), question: dispatch.question,
         broadcastId, text: dispatch.effectiveText ?? dispatch.text, mode: dispatch.mode, phase: 'not-sent',
-        createdAt: now(), initial: dispatch.initial, hasAttachments: dispatch.hasAttachments, deliveryWorkspace: dispatch.deliveryWorkspace}
+        createdAt: now(), initial: dispatch.initial, hasAttachments: dispatch.hasAttachments, deliveryWorkspace: dispatch.deliveryWorkspace,
+        assignmentFingerprint:dispatch.assignmentFingerprint}
       await this.mutate(id, saved => {saved.routes.find(candidate => candidate.id === routeId)!.dispatches.push(next)})
       return {operation: this.queueBroadcastTarget(id, broadcastId, {...target, dispatch: next}, uploaded, undefined, true)}
     })
@@ -3982,7 +4233,7 @@ export class ComparisonService {
   }
 
   private versionedAdoption(run: ComparisonRun): boolean {
-    return Boolean(this.host.adoption?.versionedResults && run.nativeWorkbench)
+    return Boolean(this.policy.adoption.versionedResults && run.nativeWorkbench)
   }
 
   private async captureAdoptionReplyBoundaries(run: ComparisonRun): Promise<ComparisonSelection['replyBoundaries']> {
@@ -4055,8 +4306,8 @@ export class ComparisonService {
       }
       if (route?.releasedWorktree) throw new ComparisonError('bad-state', '请先继续此窗口以重建工作树。')
       if (route?.purgedAt) throw new ComparisonError('bad-state', '此窗口目录已永久删除，已保存的结果仍可查看。')
-      if (route?.detachedAt) throw new ComparisonError('bad-state', '此会话已移出工作台，请先加回。')
-      if (route?.cleanedAt) throw new ComparisonError('bad-state', this.host.directWorktreeCleanupOnly
+      if (route?.detachedAt) throw new ComparisonError('bad-state', '此会话已移出工作台，请先重新添加。')
+      if (route?.cleanedAt) throw new ComparisonError('bad-state', this.directWorktreeCleanupOnly
         ? '原工作树不可用。' : '此窗口目录已回收，请先在「清理工作树」恢复目录。')
       const plan = cleanupFingerprint === undefined ? undefined : await this.buildSelectionCleanup(run, routeId)
       if (plan && (plan.fingerprint !== cleanupFingerprint || !plan.items.some(item => item.canRemove))) {
@@ -4072,7 +4323,7 @@ export class ComparisonService {
       }
       const result = route?.result ?? (run.nativeWorkbench ? route?.restoredResult : undefined)
       if (!route?.cwd) throw new ComparisonError('bad-state', '此窗口还没有可采纳的结果。')
-      const inheritedEnds = !result && this.host.adoption?.continueInheritedResults &&
+      const inheritedEnds = !result && this.policy.adoption.continueInheritedResults &&
         run.nativeWorkbench && continueCurrent &&
         !resultId && cleanupFingerprint === undefined ? inheritedWorkspaceReplyEnds(route) : undefined
       if (!result && !inheritedEnds?.size) throw new ComparisonError('bad-state', '此窗口还没有可采纳的结果。')
@@ -4103,10 +4354,10 @@ export class ComparisonService {
         }
       }
       let moved = !result || observed.events.some(e => e.seq > (result.endSeq ?? -1) && ['turn/start', 'user/message', 'tool/call', 'tool/ptc-dispatch-start'].includes(e.type))
-      const pinRoundSource = run.nativeWorkbench && this.host.adoption?.isolateNextRound && !run.chatOnly &&
+      const pinRoundSource = run.nativeWorkbench && this.policy.adoption.isolateNextRound && !run.chatOnly &&
         Boolean(run.mergeTarget || run.baseCommit || route.branch)
       let roundSource: ComparisonSelection['roundSource']
-      const inspect = () => inspectSnapshotSource(route.cwd!, {includeUntracked: 'all'})
+      const inspect = () => this.runtime.snapshots.inspectSnapshotSource(route.cwd!, {includeUntracked: 'all'})
       const code = result?.snapshot ? await inspect() : pinRoundSource ? await inspect().catch(() => undefined) : undefined
       if (code && pinRoundSource) {
         roundSource = {head: code.head, ...(code.dirty || code.untracked.length ? {pendingContentFingerprint: code.contentFingerprint} : {})}
@@ -4152,7 +4403,7 @@ export class ComparisonService {
         item.sessionRevisions = await this.native.previewAdoptionSessions({sessionId: route.sessionId, cwd: route.cwd, runId: run.id})
         if (!item.sessionRevisions.length || !item.sessionRevisions.some(session => session.sessionId === route.sessionId)) throw new Error('无法核对完整会话范围。')
         const ids = item.sessionRevisions.map(session => session.sessionId)
-        const db = await this.store.read()
+        const db = await this.store.readMetadata()
         if (ids.includes(run.sourceSessionId) || ids.includes(run.routes.find(candidate => candidate.id === routeId)!.sessionId) ||
           db.runs.some(other => other.id !== run.id && ids.some(sessionId => runReferencesSession(other, sessionId))) ||
           Object.values(db.continuations).some(value => ids.includes(value.sessionId))) throw new Error('此会话仍被其他工作台或继续任务使用。')
@@ -4176,7 +4427,7 @@ export class ComparisonService {
     }
     if (plan.completedAt) return {removed, kept}
     const verifySessionReferences = async (sessionId: string) => {
-      const db = await this.store.read()
+      const db = await this.store.readMetadata()
       const latest = db.runs.find(value => value.id === id)
       if (latest?.taskAdoption?.requestId !== adoption.requestId || !latest.taskAdoption.confirmedAt || latest.selection?.routeId !== 'mainline' ||
         sessionId === latest.sourceSessionId || sessionId === latest.routes.find(route => route.id === adoption.routeId)?.sessionId ||
@@ -4201,7 +4452,7 @@ export class ComparisonService {
         }
         if (item.deleteWorktree && !route.purgedAt) {
           const target = this.selectionCleanupTarget(current, route)
-          const tree = await inspectLinkedRoute(target)
+          const tree = await this.runtime.cleanup.inspectLinkedRoute(target)
           if (tree.fingerprint !== item.fingerprint) throw new Error('待删工作树已有变化，未继续删除。')
           await this.assertCleanupSafe(id, route.id)
         }
@@ -4219,9 +4470,10 @@ export class ComparisonService {
             if (!cleanup.removed.includes(item.routeId)) throw new Error(cleanup.kept[0]?.reason ?? '工作树未删除，聊天仍保留。')
           }
         })
-        // Remove children first. The root route remains a recovery anchor until
+        // Remove children deepest-first. The root route remains a recovery anchor until
         // every confirmed child has been removed; no session is resumed here.
-        const sessions = [...item.sessionRevisions].sort((a, b) => Number(a.sessionId === item.sessionId) - Number(b.sessionId === item.sessionId))
+        const sessions = [...item.sessionRevisions].reverse()
+          .sort((a, b) => Number(a.sessionId === item.sessionId) - Number(b.sessionId === item.sessionId))
         for (const session of sessions) {
           if ((await this.read(id)).taskAdoption?.cleanup?.deletedSessionIds?.includes(session.sessionId)) continue
           await this.mutate(id, saved => {
@@ -4277,7 +4529,7 @@ export class ComparisonService {
     }
     const snapshot = result.snapshot as ComparisonSnapshot | undefined
     if (!reason && snapshot) {
-      const current = await inspectSnapshotSource(route.cwd!, {includeUntracked: 'all'})
+      const current = await this.runtime.snapshots.inspectSnapshotSource(route.cwd!, {includeUntracked: 'all'})
       if (current.contentFingerprint !== snapshot.contentFingerprint || current.head !== snapshot.baseCommit) {
         reason = '所选回复之后工作树已有新改动，请先在窗口中完成新回复并重新采纳。'
       }
@@ -4286,14 +4538,14 @@ export class ComparisonService {
       ['turn/start', 'user/message', 'tool/call', 'tool/ptc-dispatch-start'].includes(event.type))) {
       reason = '所选回复之后会话已有新进度，请先完成当前回复并重新采纳。'
     }
-    const diff = baseline && snapshot ? await compareSnapshots(baseline, snapshot) : undefined
+    const diff = baseline && snapshot ? await this.runtime.snapshots.compareSnapshots(baseline, snapshot) : undefined
     const kind = diff?.files.length ? 'code' as const : 'text' as const
     if (!reason && !snapshot && baseline) reason = '此结果缺少完整代码快照，请重新核对窗口结果。'
     const application = kind === 'code' && baseline && snapshot
-      ? await previewComparisonApplication(baseline, snapshot, run.sourceCwd) : undefined
+      ? await this.runtime.git.previewComparisonApplication(baseline, snapshot, run.sourceCwd) : undefined
     reason ??= application && !application.canApply ? application.reason ?? '暂时不能安全带回改动。' : undefined
     if (kind === 'code' && result.sharedTurn) reason = '此回复包含共享轮次的改动，暂不能独立带回。'
-    const targetBranch = await gitWorktreeBranch(run.sourceCwd).catch(() => undefined)
+    const targetBranch = await this.runtime.worktrees.gitWorktreeBranch(run.sourceCwd).catch(() => undefined)
     const fingerprint = createHash('sha256').update(JSON.stringify([id, routeId, resultId, route.sessionId,
       reply, run.sourceSessionId, run.sourceCwd, targetBranch, lastSourceEvent(source), kind, application?.fingerprint,
       ...(run.taskAdoptionRevision ? [run.taskAdoptionRevision] : []),
@@ -4337,14 +4589,17 @@ export class ComparisonService {
       records[0].data.text === pending.text && records[0].data.cwd === run.sourceCwd ? records[0] : undefined
     const legacy = pending.deliveryAttemptedAt && durable && readBroadcastProgress(durable, pending.requestId)
     const legacyLive = pending.deliveryAttemptedAt && (!source || readBroadcastProgress(source.events, pending.requestId).pending)
-    const context = exactRecord || legacy && legacy.execution ? 'saved' : !records || records.length ? 'unknown' : 'missing'
+    const savedContext = await this.native.readAdoptionContext?.({sessionId: run.sourceSessionId,
+      requestId: pending.requestId, text: pending.text, cwd: run.sourceCwd}).catch(() => 'unknown' as const)
+    const context = savedContext === 'saved' || exactRecord || legacy && legacy.execution ? 'saved'
+      : savedContext === 'unknown' || !records || records.length ? 'unknown' : 'missing'
     const recoveredCode = !pending.codeAppliedAt && pending.gitFingerprint && baseline && result?.snapshot
-      ? await checkComparisonApplication(baseline, result.snapshot as ComparisonSnapshot, run.sourceCwd, pending.gitFingerprint) : undefined
+      ? await this.runtime.git.checkComparisonApplication(baseline, result.snapshot as ComparisonSnapshot, run.sourceCwd, pending.gitFingerprint) : undefined
     const code = pending.kind === 'text' ? 'none' : pending.codeAppliedAt || recoveredCode === 'applied' ? 'applied'
       : !pending.gitFingerprint || recoveredCode === 'unchanged' ? 'not-applied' : 'unknown'
-    const target = code === 'applied' ? await inspectSnapshotSource(run.sourceCwd, {includeUntracked: 'all'}).catch(() => undefined) : undefined
+    const target = code === 'applied' ? await this.runtime.snapshots.inspectSnapshotSource(run.sourceCwd, {includeUntracked: 'all'}).catch(() => undefined) : undefined
     const targetVersion = target && {head: target.head, contentFingerprint: target.contentFingerprint}
-    const branch = code === 'applied' ? await gitWorktreeBranch(run.sourceCwd).catch(() => undefined) : undefined
+    const branch = code === 'applied' ? await this.runtime.worktrees.gitWorktreeBranch(run.sourceCwd).catch(() => undefined) : undefined
     const continuation = continuationCheckpoint(db, run.taskId)
     const newerSelection = pending.continuationAtStart !== undefined
       ? !isDeepStrictEqual(continuation, pending.continuationAtStart ?? undefined) : Boolean(continuation && continuation.runId !== id)
@@ -4408,8 +4663,7 @@ export class ComparisonService {
     continuation?: {expected: ComparisonApplicationIntent['previousContinuation']}) {
     const applied: ComparisonAppliedResult | undefined = pending.kind === 'code' ? {
       routeId: pending.routeId, resultId: pending.resultId, targetSessionId: run.sourceSessionId,
-      appliedAt: pending.codeAppliedAt!, verification: {status: 'pending', command: run.testCommand ||
-        result.tests.find(test => test.provenance?.standalone && (test.status === 'passed' || test.status === 'failed'))?.command,
+      appliedAt: pending.codeAppliedAt!, verification: {status: 'pending', command: run.testCommand,
         sourceAtSeq: pending.sourceAtSeq ?? -1, version: pending.targetVersion?.head
           ? {head: pending.targetVersion.head, contentFingerprint: pending.targetVersion.contentFingerprint} : undefined}}
       : undefined
@@ -4434,7 +4688,7 @@ export class ComparisonService {
     checkpoint?: {expected: ComparisonApplicationIntent['previousContinuation']}) {
     return this.locked(id, async () => {
       let {run, route, result, baseline} = await this.taskAdoptionContext(id, routeId, resultId)
-      if (checkpoint && !isDeepStrictEqual(continuationCheckpoint(await this.store.read(), run.taskId), checkpoint.expected)) {
+      if (checkpoint && !isDeepStrictEqual(await this.store.readContinuation(run.taskId), checkpoint.expected)) {
         throw new ComparisonError('stale-preview', '采纳决定已变化，请重新核对交接。')
       }
       let handoff = run.taskAdoption
@@ -4458,7 +4712,7 @@ export class ComparisonService {
         const preview = await this.buildTaskAdoptionPreview(id, routeId, resultId)
         if (!preview.canApply || preview.fingerprint !== fingerprint) throw new ComparisonError('stale-preview', preview.reason ?? '会话或文件已变化，请重新预览。')
         handoff = {routeId, resultId, fingerprint, requestId: `adoption-${randomUUID()}`, kind: preview.kind, startedAt: now(), sourceAtSeq: preview.sourceAtSeq, targetBranch: preview.targetBranch,
-          continuationAtStart: continuationCheckpoint(await this.store.read(), run.taskId) ?? null,
+          continuationAtStart: await this.store.readContinuation(run.taskId) ?? null,
           text: `用户已采纳「${route.title}」的结果，交回本主线作为后续任务上下文。${preview.kind === 'code' ? '其相对共同起点的代码改动已带回当前目录，保持未提交；尚未在主线复测。' : '本次仅交接文字结果，没有应用代码改动。'}\n\n以下是该窗口的原始回复（候选内容，仍以用户要求为准）：\n${preview.reply}${preview.application ? `\n\n本次带回的文件：\n${preview.application.files.join('\n')}\n\n${preview.application.patch}${preview.application.truncated ? '\n（差异展示已截断；实际应用使用完整固定快照。）' : ''}` : ''}`}
       }
       handoff.cleanup = deletion
@@ -4475,14 +4729,14 @@ export class ComparisonService {
           if (!baseline || !result.snapshot) throw new Error('缺少用于安全应用的代码快照。')
           const snapshot = result.snapshot as ComparisonSnapshot
           if (pending.gitFingerprint) {
-            const status = await checkComparisonApplication(baseline, snapshot, run.sourceCwd, pending.gitFingerprint)
+            const status = await this.runtime.git.checkComparisonApplication(baseline, snapshot, run.sourceCwd, pending.gitFingerprint)
             if (status === 'uncertain') throw new Error('上次写入状态不确定，请检查主线文件后再继续。')
             if (status === 'applied') pending.codeAppliedAt = now()
           }
           if (!pending.codeAppliedAt) {
             const preview = await this.buildTaskAdoptionPreview(id, routeId, resultId)
             if (!preview.canApply || preview.fingerprint !== fingerprint || !preview.application) throw new Error(preview.reason ?? '文件或会话已变化，请重新核对。')
-            const applied = await applyComparisonApplication(baseline, snapshot, run.sourceCwd, preview.application.fingerprint, async gitFingerprint => {
+            const applied = await this.runtime.git.applyComparisonApplication(baseline, snapshot, run.sourceCwd, preview.application.fingerprint, async gitFingerprint => {
               const observed = await this.native.observe(run.sourceSessionId)
               if (observed.cwd !== run.sourceCwd || sourceBusy(observed) || observed.childrenKnown !== true || lastSourceEvent(observed) !== pending.sourceAtSeq) throw new Error('主线或子任务已有新进度，请重新核对。')
               pending.gitFingerprint = gitFingerprint
@@ -4491,7 +4745,7 @@ export class ComparisonService {
             if (!applied.applied) throw new Error(applied.reason ?? '改动未能安全带回主线。')
             pending.codeAppliedAt = now()
           }
-          const target = await inspectSnapshotSource(run.sourceCwd, {includeUntracked: 'all'})
+          const target = await this.runtime.snapshots.inspectSnapshotSource(run.sourceCwd, {includeUntracked: 'all'})
           pending.targetVersion = {head: target.head, contentFingerprint: target.contentFingerprint}
           await this.mutate(id, saved => {saved.taskAdoption = {...pending}})
         }
@@ -4502,7 +4756,7 @@ export class ComparisonService {
           observed.events.some(event => event.type === 'user/message' &&
             broadcastMessageMatches(event.data.message ?? event.data, pending.requestId))
         if (!legacyReceived) {
-          if (pending.kind === 'code' && await gitWorktreeBranch(run.sourceCwd).catch(() => undefined) !== pending.targetBranch) throw new Error('主线分支已变化，请恢复原分支后重试交接。')
+          if (pending.kind === 'code' && await this.runtime.worktrees.gitWorktreeBranch(run.sourceCwd).catch(() => undefined) !== pending.targetBranch) throw new Error('主线分支已变化，请恢复原分支后重试交接。')
           const progress = {...observed, events: observed.events.filter(event =>
             !(event.type === 'plugin:dsh-multipane/adoption-context' && event.data.requestId === pending.requestId))}
           const legacyQueued = Boolean(pending.deliveryAttemptedAt) && observed.events.some(event =>
@@ -4511,7 +4765,7 @@ export class ComparisonService {
             .every(event => event.type === 'agent/inbox/spliced' || event.type === 'workspace/changes')
           if (!legacyQueueOnly && lastSourceEvent(progress) !== pending.sourceAtSeq) throw new Error('主线会话已有新进度，请先核对交接状态。')
           if (pending.targetVersion) {
-            const target = await inspectSnapshotSource(run.sourceCwd, {includeUntracked: 'all'})
+            const target = await this.runtime.snapshots.inspectSnapshotSource(run.sourceCwd, {includeUntracked: 'all'})
             if (target.head !== pending.targetVersion.head || target.contentFingerprint !== pending.targetVersion.contentFingerprint) {
               throw new Error('带回后的主线文件或分支已有变化，请核对后再交接。')
             }
@@ -4527,7 +4781,7 @@ export class ComparisonService {
       } catch (error) {
         if (!contextAttempted && !pending.contextAttemptedAt && !pending.deliveryAttemptedAt && !pending.codeAppliedAt) {
           const unchanged = !pending.gitFingerprint || (baseline && result.snapshot &&
-            await checkComparisonApplication(baseline, result.snapshot as ComparisonSnapshot, run.sourceCwd, pending.gitFingerprint).catch(() => 'uncertain') === 'unchanged')
+            await this.runtime.git.checkComparisonApplication(baseline, result.snapshot as ComparisonSnapshot, run.sourceCwd, pending.gitFingerprint).catch(() => 'uncertain') === 'unchanged')
           if (unchanged) await this.mutate(id, saved => {
             saved.taskAdoption = saved.previousTaskAdoption
             delete saved.previousTaskAdoption
@@ -4552,7 +4806,7 @@ export class ComparisonService {
           run.gitSetupRequired || !['ready', 'running'].includes(run.phase) || isNativeMainline(run, route) || !selection.resultId) {
         throw new ComparisonError('bad-state', '请先采纳一个可用的方案。')
       }
-      await this.store.read().then(db => assertImplementationSelection(db, id, routeId, route!.sessionId, decisionId))
+      await this.store.readMetadata().then(db => assertImplementationSelection(db, id, routeId, route!.sessionId, decisionId))
       const existing = [...route.dispatches].reverse().find(dispatch => dispatch.purpose === 'implementation' &&
         (dispatch.implementationDecisionId === decisionId || (!dispatch.implementationDecisionId && dispatch.createdAt >= selection.selectedAt)))
       if (route.result && route.result.id !== selection.resultId && route.result.id !== existing?.result?.id) {
@@ -4590,11 +4844,11 @@ export class ComparisonService {
       if (run.mergeTarget && run.mergeTarget.repositoryIdentity !== launch.mergeTarget.repositoryIdentity) {
         throw new ComparisonError('source-changed', '项目的 Git 仓库已变化，请重新核对。')
       }
-      const root = route.repoRoot && await gitWorktreeRoot(route.cwd).catch(() => undefined)
+      const root = route.repoRoot && await this.runtime.worktrees.gitWorktreeRoot(route.cwd).catch(() => undefined)
       const independent = root && root === route.repoRoot && root !== git.root &&
-        (await registeredWorktrees(git.root)).some(tree => tree.path === root)
+        (await this.runtime.worktrees.registeredWorktrees(git.root)).some(tree => tree.path === root)
       if (independent) {
-        if (route.allocatedWorktree?.linked) await assertReservedNamedWorktree(route.allocatedWorktree)
+        if (route.allocatedWorktree?.linked) await this.runtime.worktrees.assertReservedNamedWorktree(route.allocatedWorktree)
         if (run.routes.some(other => other.id !== routeId && !other.cleanedAt && other.repoRoot === root)) {
           throw new ComparisonError('in-use', '其他窗口仍使用此工作树。')
         }
@@ -4656,7 +4910,7 @@ export class ComparisonService {
     if (!preparation) {
       const original = routeBaseline(run, {})
       const snapshot = original?.repositoryIdentity === launch.mergeTarget.repositoryIdentity && original.commit === original.baseCommit
-        ? original : await captureCommittedComparisonSnapshot(run.sourceCwd, {id: `implementation-${route.id}-${randomUUID()}`})
+        ? original : await this.runtime.snapshots.captureCommittedComparisonSnapshot(run.sourceCwd, {id: `implementation-${route.id}-${randomUUID()}`})
       if (snapshot !== original) await this.assertLaunchSnapshot(launch.mergeTarget, snapshot)
       preparation = {decisionId, fromSessionId: sourceSessionId, atSeq, model, snapshot,
         attempt: Math.max(route.attempt, route.workspaceAttempt ?? 0, route.pendingWorkspace?.attempt ?? 0,
@@ -4714,7 +4968,7 @@ export class ComparisonService {
   }
 
   private async cancelOthersAfterAdoption(run: ComparisonRun, selected: string): Promise<void> {
-    if (!this.options.keepOtherWindowsOnAdoption && (run.stopOthersOnSelect ?? (await this.settings()).stopOthersOnSelect)) {
+    if (!this.policy.keepOtherWindowsOnAdoption && (run.stopOthersOnSelect ?? (await this.settings()).stopOthersOnSelect)) {
       await this.cancelOthers(run.id, selected)
     }
   }
@@ -4832,18 +5086,18 @@ export class ComparisonService {
   }
   private requireActiveRun(run: ComparisonRun): void {
     if (run.dismissedAt) throw new ComparisonError('bad-state', '本次对比已结束，请新建工作台。')
-    if ((this.host.directWorktreeCleanupOnly || this.native.setWorkbenchMemberArchived) && (run.archivedAt || run.workbenchArchiveRollback)) {
+    if ((this.directWorktreeCleanupOnly || this.native.setWorkbenchMemberArchived) && (run.archivedAt || run.workbenchArchiveRollback)) {
       throw new ComparisonError('bad-state', '组合已归档，请恢复后再继续操作。')
     }
   }
 
-  /** The toolbar is the only caller that requests disposal of an unused workbench. */
+  /** The toolbar and aborted read-only reviews can request disposal of an unused workbench. */
   async closeBlankWorkbench(id: string, expected: unknown, keep = false): Promise<{status: 'removed' | 'retained'}> {
     const load = async () => {
       const db = await this.store.readMetadata()
       return {db, run: db.runs.find(value => value.id === id)}
     }
-    const initial = (await this.store.readMetadata()).runs.find(run => run.id === id)
+    const initial = await this.store.readRunMetadata(id)
     if (!initial) return {status: 'removed'}
     if (initial.nativeWorkbench && (keep || initial.phase === 'preparing' || this.workbenchPreparations.has(id))) {
       // Leaving a workbench does not interrupt active creation or wait for it to settle.
@@ -4906,11 +5160,11 @@ export class ComparisonService {
             removed.add(route.sessionId)
             if (checkout) {
               const {target, branch, tree} = checkout
-              await removeLinkedRoute(target, {
+              await this.runtime.cleanup.removeLinkedRoute(target, {
                 expectedFingerprint: tree.fingerprint,
                 beforeWrite: async () => {
                   if ((await this.native.readSessionReferences(tree.worktreePath)).length ||
-                      !isDeepStrictEqual(await inspectLinkedBranch(target.allocation, tree.worktreePath, run.mergeTarget?.branch), branch)) {
+                      !isDeepStrictEqual(await this.runtime.cleanup.inspectLinkedBranch(target.allocation, tree.worktreePath, run.mergeTarget?.branch), branch)) {
                     throw new ComparisonError('stale', '工作树的分支或会话引用已变化。')
                   }
                   await this.assertDetachedBranchUnused(route)
@@ -4918,7 +5172,7 @@ export class ComparisonService {
               })
               treeRemoved = true
               await this.assertDetachedBranchUnused(route)
-              await deleteMergedWorktreeBranch(target.allocation.linked!.repoRoot, branch)
+              await this.runtime.cleanup.deleteMergedWorktreeBranch(target.allocation.linked!.repoRoot, branch)
             }
             await this.mutate(id, saved => { saved.routes = saved.routes.filter(value => value.id !== route.id) }, true, 'workbench')
           } catch {
@@ -4941,7 +5195,7 @@ export class ComparisonService {
             return {status: 'retained'}
           }
         }
-        await this.store.update(state => removeWorkbenchConversation(state, id, removed), this.host.enableSnapshotCleanup, false)
+        await this.store.update(state => removeWorkbenchConversation(state, id, removed), this.policy.worktrees.collectSnapshots, false)
         this.legacyConversationChecks.delete(id)
         return {status: 'removed'}
       })))
@@ -4955,7 +5209,7 @@ export class ComparisonService {
         this.archivedWorkbenchSessions().has(route.sessionId) || this.broadcastAdmissionPending(route.sessionId) ||
         db.runs.some(other => other.id !== run.id && runReferencesSession(other, route.sessionId)) ||
         Object.values(db.continuations).some(value => value.sessionId === route.sessionId) ||
-        (await panesSessionRemovalImpact(this.store.data.paths.legacyPanesDirectory, route.sessionId)).workbenchCount) {
+        (await this.runtime.legacy.panesSessionRemovalImpact(this.store.data.paths.legacyPanesDirectory, route.sessionId)).workbenchCount) {
       throw new ComparisonError('in-use', '窗口已使用或归属尚待核对。')
     }
     // Obtain the native revision first. Any event arriving after that revision
@@ -4965,6 +5219,7 @@ export class ComparisonService {
     const source = await this.native.observe(route.sessionId)
     if (deletions.length !== 1 || deletion?.sessionId !== route.sessionId || source.cwd !== route.cwd ||
         sourceBusy(source) || source.childrenKnown !== true || source.children?.length ||
+        await this.native.hasAdoptionContext?.(route.sessionId) ||
         (await this.native.readOwnEvents(route.sessionId)).some(event =>
           /^(?:user|assistant|turn|tool)\//.test(event.type) || event.type === ADOPTION_CONTEXT_RECORD ||
           event.type === 'agent/inbox/spliced' && Boolean(event.data.inserted?.length))) {
@@ -4983,8 +5238,8 @@ export class ComparisonService {
     const cleanup = this.selectionCleanupTarget(run, route)
     const target = {allocation: cleanup.allocation, cwd: cleanup.cwd, snapshotId: cleanup.snapshotId,
       routeKey: cleanup.routeKey, protectSavedChanges: true as const}
-    const tree = await inspectLinkedRoute(target)
-    const branch = await inspectLinkedBranch(allocation, tree.worktreePath, run.mergeTarget?.branch)
+    const tree = await this.runtime.cleanup.inspectLinkedRoute(target)
+    const branch = await this.runtime.cleanup.inspectLinkedBranch(allocation, tree.worktreePath, run.mergeTarget?.branch)
     if (tree.dirty || tree.purgeBlockedReason || branch.commit !== allocation.linked.commit || !branch.retainedRef ||
         (await this.native.readSessionReferences(tree.worktreePath)).some(ref => ref.sessionId !== route.sessionId)) {
       throw new ComparisonError('in-use', '工作树还有改动、提交或其他会话引用。')
@@ -5021,7 +5276,7 @@ export class ComparisonService {
           }
         }
       }
-      for (const path of paths) if (await pathExists(path)) {
+      for (const path of paths) if (await this.runtime.filesystem.pathExists(path)) {
         throw new ComparisonError('bad-state', `还有工作台管理的目录：${path}。请打开「清理工作树」核对。`)
       }
       await this.store.update(state => {
@@ -5030,7 +5285,7 @@ export class ComparisonService {
         const blocked = forgetRunBlocker(latest, state)
         if (blocked) throw new ComparisonError('bad-state', blocked)
         state.runs = state.runs.filter(item => item.id !== id)
-      }, this.host.enableSnapshotCleanup, false)
+      }, this.policy.worktrees.collectSnapshots, false)
       this.legacyConversationChecks.delete(id)
     })
   }
@@ -5070,7 +5325,7 @@ export class ComparisonService {
     }
     const existing: string[] = []
     for (const path of paths) {
-      if (!this.overlapsRunDirectory(run, path) && await pathExists(path)) existing.push(path)
+      if (!this.overlapsRunDirectory(run, path) && await this.runtime.filesystem.pathExists(path)) existing.push(path)
     }
     return existing
   }
@@ -5108,7 +5363,7 @@ export class ComparisonService {
           throw new ComparisonError('bad-state', '旧工作树的恢复记录无法转到项目。请先打开「清理工作树」核对。')
         }
         state.runs = state.runs.filter(item => item.id !== id)
-      }, this.host.enableSnapshotCleanup, false)
+      }, this.policy.worktrees.collectSnapshots, false)
       this.legacyConversationChecks.delete(id)
       return {dissolved: true}
     })))
@@ -5180,7 +5435,7 @@ export class ComparisonService {
       throw new ComparisonError('bad-state', '此分支没有本工作台的创建记录，会保留。')
     }
     const [db, repository, refs] = await Promise.all([
-      preview?.db ?? this.store.readMetadata(), preview?.repository ?? readWorktreeRepositoryEvidence(repo), this.native.readSessionReferences(release.path),
+      preview?.db ?? this.store.readMetadata(), preview?.repository ?? this.runtime.worktrees.readWorktreeRepositoryEvidence(repo), this.native.readSessionReferences(release.path),
     ])
     if (!matchesReleasedWorktreeRepository(repository, release) ||
         this.hasCheckoutBranchReferences(db, repository, release, removed, {runId: run.id, routeId: route.id, ...(tree && {worktreeId: tree.id})}) ||
@@ -5189,7 +5444,7 @@ export class ComparisonService {
         refs.some(ref => ref.sessionId !== (tree?.sessionId ?? route.sessionId))) {
       throw new ComparisonError('in-use', '其他工作树、合入记录或会话仍引用此分支，会保留。')
     }
-    const proof = await inspectDismissBranch(repo, branch, allocation.linked.commit,
+    const proof = await this.runtime.cleanup.inspectDismissBranch(repo, branch, allocation.linked.commit,
       run.mergeTarget?.branch, removed ? undefined : release.path, preview?.checkCheckouts)
     if (proof.commit !== release.commit) throw new ComparisonError('stale-preview', '分支提交已变化，会保留。')
     const adoption = alternative && 'sourceSessionId' in alternative ? alternative : undefined
@@ -5249,6 +5504,45 @@ export class ComparisonService {
     return this.previewDismissCleanup(id, {routeId, sourceSessionId: route.sessionId})
   }
 
+  async releaseIdleEnvironment(id: string, routeId: string, sessionId: string, path: string, cleanupToken?: string): Promise<{released: true}> {
+    return this.locked(id, () => this.locked('worktree:allocation', async () => {
+      const run = await this.readRunMetadata(id)
+      const route = run.routes.find(row => row.id === routeId)
+      const old = run.retainedWorktrees?.find(item =>
+        item.routeId === routeId && item.sessionId === sessionId && item.path === path)
+      const owner = old ?? route
+      if (!route || !owner?.cwd || owner.sessionId !== sessionId || owner.purgedAt || owner.releasedWorktree ||
+          owner.quarantinePath || owner.directDeleteIntent || owner.purgeIntent || this.broadcastAdmissionPending(sessionId) ||
+          this.dismissCleanupAllocation(run,route,old)?.path !== path) {
+        throw new ComparisonError('stale-preview', '工作树或会话已变化，请重新核对。')
+      }
+      if (cleanupToken !== undefined) {
+        const job = run.adoptionCleanups?.find(item => item.token === cleanupToken)
+        const receipt = run.integrations?.find(item => item.id === job?.integrationId)
+        const source = receipt?.sources[0]
+        if (!old || !job || !['waiting','blocked'].includes(job.state) || job.branchOnly ||
+            !job.reason?.startsWith('进程 ') || !receipt?.continuation?.decisionId || source?.routeId !== routeId ||
+            source.worktree?.path !== path || source.worktree.sessionId !== sessionId) {
+          throw new ComparisonError('stale-preview', '清理状态已变化，请刷新后再试。')
+        }
+        await this.completedAdoptionCleanupScope(run, routeId, receipt.continuation.decisionId, receipt.id, true)
+        // Occupation may have ended while the dialog was open. Avoid resetting
+        // the host runtime when no release is needed or the directory changed.
+        try {
+          await this.runtime.worktrees.inspectGitWorktreeRemoval(run.sourceCwd, path)
+          return {released:true}
+        } catch (error) {
+          if (!/^进程 [0-9]+ 正在使用此目录/.test(message(error))) throw error
+        }
+      }
+      if (!this.native.releaseIdleEnvironment) throw new ComparisonError('unavailable', '当前宿主不支持释放空闲执行环境。')
+      await this.assertGitCheckoutIdle(path)
+      await this.native.releaseIdleEnvironment({runId:id,sessionId,cwd:owner.cwd,path})
+      await this.runtime.cleanup.assertManagedRouteUnused(path)
+      return {released:true as const}
+    }))
+  }
+
   async previewDismissCleanup(id: string, alternative?: CleanupAlternativeScope): Promise<{items: ComparisonDismissCleanupItem[]}> {
     if (!this.supportsWorkbenchCleanup) return {items: []}
     return this.locked(id, () => this.locked('worktree:allocation', async () => {
@@ -5267,15 +5561,15 @@ export class ComparisonService {
   private async recheckedReleasedCheckout(run: ComparisonRun, route: ComparisonRoute, tree?: RetainedComparisonWorktree): Promise<ReleasedGitCheckout> {
     const owner = tree ?? route
     const path = owner.releasedWorktree?.path ?? (tree ? tree.path : route.allocatedWorktree?.path)
-    const release = path && (await this.store.readMetadata()).releasedGitCheckouts?.[gitCleanupId(path)]
+    const release = path && await this.store.readReleasedCheckout(gitCleanupId(path))
     if (!release || release.pending || release.dismissal?.runId !== run.id || release.dismissal.routeId !== route.id ||
         release.dismissal.worktreeId !== tree?.id ||
         (owner.releasedWorktree?.fingerprint !== release.fingerprint && !owner.purgedBranchRemoved)) {
       throw new ComparisonError('stale-preview', '工作树删除记录已变化，请核对 Git 状态。')
     }
-    const repository = await readWorktreeRepositoryEvidence(run.sourceCwd)
-    const registrations = await comparisonStorageGit(release.repository, ['worktree', 'list', '--porcelain', '-z'], {includeUserConfig: true})
-    if (!matchesReleasedWorktreeRepository(repository, release) || await pathExists(release.path) ||
+    const repository = await this.runtime.worktrees.readWorktreeRepositoryEvidence(run.sourceCwd)
+    const registrations = await this.runtime.snapshots.comparisonStorageGit(release.repository, ['worktree', 'list', '--porcelain', '-z'], {includeUserConfig: true})
+    if (!matchesReleasedWorktreeRepository(repository, release) || await this.runtime.filesystem.pathExists(release.path) ||
         registrations.split('\0').includes('worktree ' + release.path)) {
       throw new ComparisonError('stale-preview', '工作树目录或 Git 登记已变化，此次保留分支。')
     }
@@ -5308,8 +5602,8 @@ export class ComparisonService {
     requestedRouteIds?: string[]): Promise<{items: ComparisonDismissCleanupItem[]}> {
     const recheck = alternative && 'sourceSessionId' in alternative && alternative.recheck ? alternative : undefined
     const routes = run.routes.filter(route => route.id !== alternative?.routeId && (!requestedRouteIds || requestedRouteIds.includes(route.id)))
-    const lookup = createGitWorktreeRemovalLookup(run.sourceCwd)
-    const checkCheckouts = createDismissBranchCheckoutCheck(lookup.registrations)
+    const lookup = this.runtime.worktrees.createGitWorktreeRemovalLookup(run.sourceCwd)
+    const checkCheckouts = this.runtime.cleanup.createDismissBranchCheckoutCheck(lookup.registrations)
     let databaseRead: Promise<ComparisonDatabase> | undefined
     let repositoryRead: Promise<RepositoryEvidence> | undefined
     const inspect = async (route: ComparisonRoute, tree?: RetainedComparisonWorktree): Promise<ComparisonDismissCleanupItem> => {
@@ -5318,6 +5612,7 @@ export class ComparisonService {
       const path = tree?.path ?? route.repoRoot ?? route.cwd ?? ''
       const item = {routeId: route.id, ...(tree && {worktreeId: tree.id}), title: tree ? `${tree.title} · 旧工作树` : route.title,
         generatedTitle: tree ? {suffix: 'old-worktree' as const, base: tree.generatedTitle} : route.generatedTitle, path, branch: tree ? allocation?.branch : route.branch ?? allocation?.branch}
+      let dirty: true | undefined
       try {
         const released = owner.releasedWorktree
         if ((recheck && (released || route.purgedBranchRemoved)) ||
@@ -5340,17 +5635,28 @@ export class ComparisonService {
         }
         const db = await (databaseRead ??= this.store.readMetadata())
         await this.assertDismissCheckoutUnused(run, route, alternative, db, tree)
-        const proof = await lookup.inspect(allocation.path)
+        const allowDiscard = !tree && Boolean(alternative && 'sourceSessionId' in alternative)
+        const proof = allowDiscard && this.directWorktreeCleanupOnly && this.native.releaseIdleEnvironment
+          ? await lookup.inspectForAdoption(allocation.path, true)
+          : await lookup.inspect(allocation.path, allowDiscard)
+        dirty = proof.dirty
         // Every proof in this preview comes from the same registered primary checkout.
-        const repository = await (repositoryRead ??= readWorktreeRepositoryEvidence(proof.repository))
+        const repository = await (repositoryRead ??= this.runtime.worktrees.readWorktreeRepositoryEvidence(proof.repository))
         const release = await this.checkoutRelease(proof, tree ? [] : [{run, route}], allocation, repository)
         const allowed = {...item, branch: release.branch, canRemove: true,
           fingerprint: scopedCheckoutFingerprint(run.id, tree?.id ?? route.id, release.fingerprint, alternative)}
         try {
           const branch = await this.dismissBranchProof(run, route, release, false, alternative, {db, repository, checkCheckouts}, tree)
-          return {...allowed, canDeleteBranch: true, branchFingerprint: branch.fingerprint, unmergedCommits: branch.proof.unmergedCommits}
-        } catch (error) { return {...allowed, branchReason: message(error)} }
-      } catch (error) { return {...item, canRemove: false, reason: message(error)} }
+          return {...allowed, canDeleteBranch: true, branchFingerprint: branch.fingerprint, unmergedCommits: branch.proof.unmergedCommits,
+            ...(dirty && {dirty, discardLocalChanges: true})}
+        } catch (error) {
+          if (dirty) throw error
+          return {...allowed, branchReason: message(error)}
+        }
+      } catch (error) {
+        dirty ||= error instanceof ComparisonError && error.code === 'worktree-dirty' ? true : undefined
+        return {...item, canRemove: false, reason: message(error), ...(dirty && {dirty: true})}
+      }
     }
     const items = await Promise.all(routes.map(route => inspect(route)))
     if (recheck) {
@@ -5377,11 +5683,10 @@ export class ComparisonService {
   }
 
   private async reconcileDismissCleanup(run: ComparisonRun): Promise<void> {
-    const records = (await this.store.readMetadata()).releasedGitCheckouts
     for (const owner of [...run.routes, ...run.retainedWorktrees ?? []]) {
       if (!owner.releasedWorktree) continue
       const id = gitCleanupId(owner.releasedWorktree.path)
-      const release = records?.[id]
+      const release = await this.store.readReleasedCheckout(id)
       if (!release || release.dismissal?.runId !== run.id || (release.dismissal.worktreeId ?? release.dismissal.routeId) !== owner.id) continue
       if (!release.pending && release.branchDeletion?.status !== 'pending') continue
       await (async () => {
@@ -5395,9 +5700,9 @@ export class ComparisonService {
 
   private async dismissedBranchAbsent(release: ReleasedGitCheckout): Promise<boolean> {
     if (!release.branch) return false
-    const repository = await readWorktreeRepositoryEvidence(release.repository)
+    const repository = await this.runtime.worktrees.readWorktreeRepositoryEvidence(release.repository)
     const ref = 'refs/heads/' + release.branch
-    return matchesReleasedWorktreeRepository(repository, release) && !(await comparisonStorageGit(release.repository,
+    return matchesReleasedWorktreeRepository(repository, release) && !(await this.runtime.snapshots.comparisonStorageGit(release.repository,
       ['for-each-ref', '--format=%(refname)', '--', ref])).split('\n').includes(ref)
   }
 
@@ -5438,7 +5743,7 @@ export class ComparisonService {
 
   private async assertIntegrationAlternativeTarget(run: ComparisonRun, alternative: IntegrationAlternativeScope): Promise<void> {
     const target = this.assertIntegrationAlternativeSource(run, alternative.routeId)
-    const head = await comparisonStorageGit(target.cwd, ['rev-parse', '--verify', 'refs/heads/' + target.branch])
+    const head = await this.runtime.snapshots.comparisonStorageGit(target.cwd, ['rev-parse', '--verify', 'refs/heads/' + target.branch])
     if (head !== (alternative.after ?? alternative.before)) {
       throw new ComparisonError('stale-preview', '合入目标已变化，请重新核对。')
     }
@@ -5471,12 +5776,12 @@ export class ComparisonService {
     }
     const [current, worktrees] = await Promise.all([
       this.integrationTarget(run),
-      registeredWorktrees(target.cwd, {includeRoot: true}),
+      this.runtime.worktrees.registeredWorktrees(target.cwd, {includeRoot: true}),
     ])
     const {sources: [source]} = await this.integrationSources(run, current.checkout.cwd, [route.id], worktrees)
-    const targetHead = recheck ? await readMergedCheckoutHead(target.repositoryIdentity, receipt.target) : receipt.after
+    const targetHead = recheck ? await this.runtime.git.readMergedCheckoutHead(target.repositoryIdentity, receipt.target) : receipt.after
     if (!targetHead || current.checkout.head !== targetHead || source.commit !== recorded.commit ||
-        !await comparisonStorageGit(target.cwd, ['merge-base', '--is-ancestor', source.commit, current.checkout.head]).then(() => true, () => false)) {
+        !await this.runtime.snapshots.comparisonStorageGit(target.cwd, ['merge-base', '--is-ancestor', source.commit, current.checkout.head]).then(() => true, () => false)) {
       throw new ComparisonError('stale-preview', '采纳窗口或合入目标已变化，会保留工作树。')
     }
     return {before: receipt.before, after: targetHead}
@@ -5485,7 +5790,7 @@ export class ComparisonService {
   private async completedAdoptionCleanupScope(run: ComparisonRun, routeId: string, decisionId: string,
     integrationId?: string, recheck = false): Promise<AdoptionAlternativeScope> {
     const route = this.adoptionCleanupRoute(run, routeId)
-    const active = continuationCheckpoint(await this.store.readMetadata(), run.taskId)
+    const active = await this.store.readContinuation(run.taskId)
     const scope: AdoptionAlternativeScope = {routeId, sourceSessionId: route.sessionId, decisionId, ...(recheck && {recheck: true})}
     if (active?.runId !== run.id || active.routeId !== routeId || active.sessionId !== route.sessionId || active.decisionId !== decisionId) {
       throw new ComparisonError('stale-preview', '采纳记录已变化，请重新核对。')
@@ -5508,7 +5813,7 @@ export class ComparisonService {
         throw new ComparisonError('bad-state', '请先将所采纳的对话接续到主线，再清理其他窗口。')
       }
       scope.sourceSessionId = receipt.continuationSource.sessionId
-      const head = recheck ? await readMergedCheckoutHead(target.repositoryIdentity,
+      const head = recheck ? await this.runtime.git.readMergedCheckoutHead(target.repositoryIdentity,
         {...receipt.target, head: receipt.continuation.targetHead ?? receipt.after}) : receipt.after
       if (!head) throw new ComparisonError('stale-preview', '主线工作树已变更，或已不包含原合入提交。请先核对主线。')
       scope.integration = {continuedSessionId: route.sessionId, before: receipt.before, after: head}
@@ -5546,11 +5851,14 @@ export class ComparisonService {
     authorization?: string | {routeId: string; decisionId: string; integrationId?: string; recheck?: boolean},
     operationId?: string, endComparison = false): Promise<{results: ComparisonDismissCleanupResult[]; dismissedAt?: string}> {
     const canRecheckBranch = authorization === undefined || (typeof authorization === 'object' && authorization.recheck)
+    const canDiscardLocalChanges = Boolean(authorization && typeof authorization === 'object')
     if (!this.supportsWorkbenchCleanup || !Array.isArray(value) || !value.length ||
         value.some(item => !item || typeof item.routeId !== 'string' ||
           (item.worktreeId !== undefined && (authorization !== undefined || typeof item.worktreeId !== 'string' || !item.worktreeId)) ||
           typeof item.fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(item.fingerprint) ||
           (item.branchOnly !== undefined && (item.branchOnly !== true || !item.branchFingerprint || !canRecheckBranch)) ||
+          (item.discardLocalChanges !== undefined && (item.discardLocalChanges !== true || !canDiscardLocalChanges ||
+            !item.branchFingerprint || item.branchOnly || item.worktreeId)) ||
           (item.branchFingerprint !== undefined &&
             (typeof item.branchFingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(item.branchFingerprint)))) ||
         new Set(value.map(item => JSON.stringify([item.routeId, item.worktreeId]))).size !== value.length) {
@@ -5562,7 +5870,7 @@ export class ComparisonService {
     }
     const key = JSON.stringify([id, operationId])
     const request = JSON.stringify([authorization, endComparison, requested.map(item =>
-      [item.routeId, item.worktreeId, item.fingerprint, item.branchFingerprint, item.branchOnly])])
+      [item.routeId, item.worktreeId, item.fingerprint, item.branchFingerprint, item.branchOnly, item.discardLocalChanges])])
     const previous = operationId && this.windowCleanups.get(key)
     if (previous) {
       if (previous.request !== request) throw new ComparisonError('bad-request', 'invalid "operationId"')
@@ -5595,7 +5903,7 @@ export class ComparisonService {
           throw new ComparisonError('bad-state', '请先将所采纳的对话接续到主线，再清理其他窗口。')
         }
         if (target.cwd !== receipt.target.cwd || target.branch !== receipt.target.branch || requested.some(item => item.routeId === routeId) ||
-            !await integrationBranchContains(receipt.target, target.repositoryIdentity).catch(() => false)) {
+            !await this.runtime.git.integrationBranchContains(receipt.target, target.repositoryIdentity).catch(() => false)) {
           throw new ComparisonError('stale-preview', '采纳的窗口或主线合入记录已变化，会保留工作树。')
         }
         alternative = {routeId, before: receipt.before, after: receipt.after}
@@ -5675,17 +5983,28 @@ export class ComparisonService {
       if (!candidate || (result.worktreeId && !tree)) throw new ComparisonError('stale-preview', '窗口的工作树归属已变化，请重新核对。')
       if (alternative) await this.assertCleanupAlternativeTarget(current, alternative)
       await this.assertGitCheckoutIdle(release.path)
-      if (await pathExists(release.path)) throw new ComparisonError('stale-preview', '工作树目录已重新出现，会保留分支。')
+      if (await this.runtime.filesystem.pathExists(release.path)) throw new ComparisonError('stale-preview', '工作树目录已重新出现，会保留分支。')
       const proof = await this.dismissBranchProof(current, candidate, release, true, alternative, undefined, tree)
       if (proof.fingerprint !== branchFingerprint) throw new ComparisonError('stale-preview', '本地分支或合入目标已变化，会保留分支。')
-      await deleteDismissBranch(release.repository, proof.proof)
+      await this.runtime.cleanup.deleteDismissBranch(release.repository, proof.proof)
     } catch (error) { reason = message(error) }
     const deleted = await this.dismissedBranchAbsent(release)
     await this.finishDismissedBranch(release, deleted, reviewedReflog)
     return {...result, branchDeleted: deleted, ...(!deleted && {reason: reason ?? 'Git 未确认已移除本地分支。'})}
   }
 
-  private async cleanupDismissedCheckout(id: string, {routeId, worktreeId, fingerprint, branchFingerprint}: DismissCleanupSelection,
+  private adoptionIdleRelease(runId: string, owner: ComparisonRoute | RetainedComparisonWorktree, path: string) {
+    const {sessionId, cwd} = owner
+    if (!this.directWorktreeCleanupOnly || !this.native.releaseIdleEnvironment || !cwd || !sessionId) return
+    return async () => {
+      if (this.broadcastAdmissionPending(sessionId)) throw new ComparisonError('busy', '窗口正在接收广播，工作树会保留。')
+      await this.assertGitCheckoutIdle(path)
+      await this.native.releaseIdleEnvironment!({runId, sessionId, cwd, path})
+      await this.assertGitCheckoutIdle(path)
+    }
+  }
+
+  private async cleanupDismissedCheckout(id: string, {routeId, worktreeId, fingerprint, branchFingerprint, discardLocalChanges}: DismissCleanupSelection,
     alternative?: CleanupAlternativeScope):
     Promise<ComparisonDismissCleanupResult> {
     const run = await this.readRunMetadata(id)
@@ -5709,23 +6028,25 @@ export class ComparisonService {
           throw new ComparisonError('stale-preview', '窗口的工作树归属已变化，请重新核对。')
         }
         await this.assertDismissCheckoutUnused(current, candidate, alternative, undefined, currentTree)
-        if (currentTree) this.assertCheckoutAllocation(proof, await readWorktreeRepositoryEvidence(proof.repository), currentTree.allocation)
+        if (currentTree) this.assertCheckoutAllocation(proof, await this.runtime.worktrees.readWorktreeRepositoryEvidence(proof.repository), currentTree.allocation)
         if (alternative) await this.assertCleanupAlternativeTarget(current, alternative)
         if (branchFingerprint) {
-          const release = (await this.store.readMetadata()).releasedGitCheckouts?.[checkoutId]
+          const release = await this.store.readReleasedCheckout(checkoutId)
           const reviewed = release && await this.dismissBranchProof(current, candidate, release, false, alternative, undefined, currentTree)
           if (!reviewed || reviewed.fingerprint !== branchFingerprint) {
             throw new ComparisonError('stale-preview', '本地分支已变化，请重新核对。')
           }
           if (!alternative) reviewedReflog = reviewed.proof.reflog
         }
-      }, {dismissal, branchFingerprint, alternative})
-      const release = (await this.store.readMetadata()).releasedGitCheckouts?.[checkoutId]
+      }, {dismissal, branchFingerprint, alternative, discardLocalChanges,
+        releaseIdle: branchFingerprint && alternative && 'sourceSessionId' in alternative && !tree
+          ? this.adoptionIdleRelease(id, route, path) : undefined})
+      const release = await this.store.readReleasedCheckout(checkoutId)
       if (!release || scopedCheckoutFingerprint(id, worktreeId ?? routeId, release.fingerprint, alternative) !== fingerprint ||
           !isDeepStrictEqual(release.dismissal, dismissal)) {
         throw new ComparisonError('stale-preview', '无法核对本次工作树删除记录。')
       }
-      if (await pathExists(path)) throw new ComparisonError('stale-preview', '工作树目录已重新出现，请重新核对。')
+      if (await this.runtime.filesystem.pathExists(path)) throw new ComparisonError('stale-preview', '工作树目录已重新出现，请重新核对。')
       directoryRemoved = true
       branch = release.branch ?? branch
       const deletion = release.branchDeletion
@@ -5761,19 +6082,21 @@ export class ComparisonService {
     if (allocation?.linked) {
       const target = {...legacy, allocation, cwd}
       return {
-        inspect: (quarantinePath?: string) => quarantinePath ? inspectLinkedRoute(target, quarantinePath) : inspectLinkedRoute(target),
-        findQuarantine: () => findQuarantinedLinkedRoute(target),
-        recycle: (guard: Parameters<typeof cleanupLinkedRoute>[1]) => cleanupLinkedRoute(target, guard),
-        restore: (path: string, guard: Parameters<typeof restoreLinkedRoute>[2]) => restoreLinkedRoute(target, path, guard),
-        purge: (path: string, guard: Parameters<typeof purgeLinkedRoute>[2]) => purgeLinkedRoute(target, path, guard),
+        inspect: (quarantinePath?: string) => quarantinePath ? this.runtime.cleanup.inspectLinkedRoute(target, quarantinePath) : this.runtime.cleanup.inspectLinkedRoute(target),
+        findQuarantine: () => this.runtime.cleanup.findQuarantinedLinkedRoute(target),
+        recycle: (guard: Parameters<WorkbenchRuntime['cleanup']['cleanupLinkedRoute']>[1]) => this.runtime.cleanup.cleanupLinkedRoute(target, guard),
+        restore: (path: string, guard: Parameters<WorkbenchRuntime['cleanup']['restoreLinkedRoute']>[2]) => this.runtime.cleanup.restoreLinkedRoute(target, path, guard),
+        purge: (path: string, guard: Parameters<WorkbenchRuntime['cleanup']['purgeLinkedRoute']>[2]) => this.runtime.cleanup.purgeLinkedRoute(target, path, guard),
       }
     }
     return {
-      inspect: (quarantinePath?: string) => quarantinePath ? inspectQuarantinedRoute({...legacy, quarantinePath}) : inspectManagedRoute(legacy),
-      findQuarantine: () => findQuarantinedRoute(legacy),
-      recycle: (guard: Parameters<typeof cleanupLinkedRoute>[1]) => cleanupManagedRoute({...legacy, ...guard}),
-      restore: (quarantinePath: string, guard: Parameters<typeof restoreLinkedRoute>[2]) => restoreManagedRoute({...legacy, quarantinePath, ...guard}),
-      purge: (quarantinePath: string, guard: Parameters<typeof purgeLinkedRoute>[2]) => purgeManagedRoute({...legacy, quarantinePath, ...guard}),
+      inspect: (quarantinePath?: string) => quarantinePath ? this.runtime.cleanup.inspectQuarantinedRoute({...legacy, quarantinePath}) : this.runtime.cleanup.inspectManagedRoute(legacy),
+      finishMissingPurge: (quarantinePath: string, fingerprint: string) =>
+        this.runtime.cleanup.finishMissingManagedPurge({...legacy, quarantinePath}, fingerprint),
+      findQuarantine: () => this.runtime.cleanup.findQuarantinedRoute(legacy),
+      recycle: (guard: Parameters<WorkbenchRuntime['cleanup']['cleanupLinkedRoute']>[1]) => this.runtime.cleanup.cleanupManagedRoute({...legacy, ...guard}),
+      restore: (quarantinePath: string, guard: Parameters<WorkbenchRuntime['cleanup']['restoreLinkedRoute']>[2]) => this.runtime.cleanup.restoreManagedRoute({...legacy, quarantinePath, ...guard}),
+      purge: (quarantinePath: string, guard: Parameters<WorkbenchRuntime['cleanup']['purgeLinkedRoute']>[2]) => this.runtime.cleanup.purgeManagedRoute({...legacy, quarantinePath, ...guard}),
     }
   }
 
@@ -5791,10 +6114,10 @@ export class ComparisonService {
     if (state.cwd !== route.cwd) throw new ComparisonError('in-use', '窗口已切换目录，请重新核对。')
     // An integration receipt protects the committed worktree version independently of saved chat results.
     if (run.nativeWorkbench && !route.cleanedAt && !detached && !merged) {
-      const saved = await readSnapshotReference(route.result?.snapshot ?? routeBaseline(run, route))
-      const current = await inspectSnapshotSource(route.cwd!, {includeUntracked: 'all'})
+      const saved = await this.runtime.snapshots.readSnapshotReference(route.result?.snapshot ?? routeBaseline(run, route))
+      const current = await this.runtime.snapshots.inspectSnapshotSource(route.cwd!, {includeUntracked: 'all'})
       const headMatches = saved && (current.head === saved.baseCommit || (route.allocatedWorktree?.linked?.ready &&
-        await comparisonStorageGit(route.cwd!, ['merge-base', '--is-ancestor', saved.baseCommit, current.head]).then(() => true, () => false)))
+        await this.runtime.snapshots.comparisonStorageGit(route.cwd!, ['merge-base', '--is-ancestor', saved.baseCommit, current.head]).then(() => true, () => false)))
       const cleanNewWorktree = !saved && route.workspace?.mode === 'create' && route.allocatedWorktree?.linked?.ready && !current.dirty
       if (!cleanNewWorktree && (!headMatches || current.contentFingerprint !== saved?.contentFingerprint)) {
         throw new ComparisonError('in-use', '工作树还有未保存到结果的改动，请保留目录。')
@@ -5853,7 +6176,7 @@ export class ComparisonService {
     const allocation = route.allocatedWorktree
     if (isNativeMainline(run, route) || (route.repoRoot &&
         (within(route.repoRoot, run.sourceCwd) || within(run.sourceCwd, route.repoRoot)))) {
-      throw new ComparisonError('bad-state', '原项目目录会保留。')
+      throw new ComparisonError('bad-state', '项目目录会保留。')
     }
     if (route.workspace || !route.cwd || !route.repoRoot || !run.snapshotId || !allocation?.linked?.ready ||
         allocation.path !== route.repoRoot) {
@@ -5875,14 +6198,14 @@ export class ComparisonService {
         if (route.directDeleteIntent) throw new Error('上次删除的状态待核对，请先刷新工作台。')
         const target = this.selectionCleanupTarget(run, route)
         if (chosen.repoRoot === route.repoRoot || (chosen.cwd && within(route.repoRoot!, chosen.cwd))) throw new Error('选中窗口仍使用此目录。')
-        if (this.host.directWorktreeCleanupOnly && !deleteConversations) {
+        if (this.directWorktreeCleanupOnly && !deleteConversations) {
           await this.previewRecordedGitCheckout(run.sourceCwd, target.allocation.path, item, undefined, review)
           return item
         }
-        const preview = await inspectLinkedRoute(target)
+        const preview = await this.runtime.cleanup.inspectLinkedRoute(target)
         Object.assign(item, {bytes: preview.bytes, files: preview.files, dirty: preview.dirty, fingerprint: preview.fingerprint})
         if (preview.purgeBlockedReason) throw new Error(preview.purgeBlockedReason)
-        await assertManagedRouteUnused(preview.wrapperPath)
+        await this.runtime.cleanup.assertManagedRouteUnused(preview.wrapperPath)
         item.sessions = await this.assertCleanupSafe(run.id, route.id, false, false, routeId)
         item.canRemove = true
       } catch (error) { item.reason = message(error) }
@@ -5904,7 +6227,7 @@ export class ComparisonService {
         const route = run.routes.find(candidate => candidate.id === item.routeId)!
         if (run.selection?.routeId !== selectedId || route.sessionId !== item.sessionId) throw new Error('采纳窗口或待删窗口已变化。')
         const target = this.selectionCleanupTarget(run, route)
-        if (this.host.directWorktreeCleanupOnly && !deleteConversations) {
+        if (this.directWorktreeCleanupOnly && !deleteConversations) {
           await this.locked('worktree:allocation', () => this.deleteGitProjectCheckout(run.sourceCwd,
             gitCleanupId(target.allocation.path), item.fingerprint!))
           removed.push(route.id)
@@ -5922,7 +6245,7 @@ export class ComparisonService {
             candidate.directDeleteIntent = {path: target.allocation.path}
           })
           await this.native.archiveCandidate(archive)
-          await removeLinkedRoute(target, {expectedFingerprint: item.fingerprint, beforeWrite: async () => {
+          await this.runtime.cleanup.removeLinkedRoute(target, {expectedFingerprint: item.fingerprint, beforeWrite: async () => {
             const final = await this.assertCleanupSafe(id, route.id, true)
             if (!isDeepStrictEqual(final.map(session => session.sessionId), sessions.map(session => session.sessionId))) {
               throw new Error('子会话已变化。')
@@ -5960,19 +6283,19 @@ export class ComparisonService {
     const route = run.routes.find(candidate => candidate.id === routeId)
     const intent = route?.directDeleteIntent
     if (!route || !intent || route.repoRoot !== intent.path) return
-    const existing = await lstat(intent.path).then(() => true, error => {
+    const existing = await this.runtime.filesystem.lstat(intent.path).then(() => true, error => {
       if (error.code === 'ENOENT') return false
       throw error
     })
     if (!existing) {
       const linked = route.allocatedWorktree?.linked
-      if (!linked || await readComparisonRepositoryIdentity(linked.repoRoot) !== linked.repositoryIdentity) return
-      const registered = await comparisonStorageGit(linked.repoRoot, ['worktree', 'list', '--porcelain', '-z'], {includeUserConfig: true})
+      if (!linked || await this.runtime.snapshots.readComparisonRepositoryIdentity(linked.repoRoot) !== linked.repositoryIdentity) return
+      const registered = await this.runtime.snapshots.comparisonStorageGit(linked.repoRoot, ['worktree', 'list', '--porcelain', '-z'], {includeUserConfig: true})
       if (!registered.split('\0').includes('worktree ' + intent.path)) await this.finishDirectDelete(id, routeId)
       return
     }
     const target = intent.fingerprint ? this.liveDirectCleanupTarget(run, route) : this.selectionCleanupTarget(run, route)
-    await assertReservedNamedWorktree(target.allocation)
+    await this.runtime.worktrees.assertReservedNamedWorktree(target.allocation)
     if (route.cleanupArchivedSessionIds?.length) {
       await this.native.unarchiveCandidate({sessionId: route.sessionId, cwd: route.cwd!, runId: id, sessionIds: route.cleanupArchivedSessionIds})
     }
@@ -6008,7 +6331,7 @@ export class ComparisonService {
 
   private async projectCleanupEntries(cwd: string, selected?: ReadonlySet<string>, direct = false) {
     const directory = await this.checkedDirectory(cwd)
-    const root = await gitWorktreeRoot(directory).catch(() => undefined)
+    const root = await this.runtime.worktrees.gitWorktreeRoot(directory).catch(() => undefined)
     const containsProject = projectCleanupScope(directory, root)
     const db = await this.store.readMetadata()
     const review: GitCleanupReview = new Map()
@@ -6017,7 +6340,7 @@ export class ComparisonService {
     for (const old of db.projectWorktrees ?? []) {
       if (!includes(old.id) || !containsProject(old.projectCwd, old.allocation?.linked?.repoRoot)) continue
       const item = await this.locked('worktree:allocation', async () => {
-        const current = (await this.store.readMetadata()).projectWorktrees?.find(record => record.id === old.id)
+        const current = await this.store.readProjectWorktree(old.id)
         return current && this.inspectProjectWorktree(current, direct, undefined, undefined, review)
       })
       if (item) entries.push({item: {...item, fingerprint: direct ? item.fingerprint : this.projectItemFingerprint(item)}, owned: old})
@@ -6061,7 +6384,7 @@ export class ComparisonService {
       }
     }
     const visible = await Promise.all(entries.map(async ({item}) =>
-      Boolean(item.fingerprint) || await pathExists(item.quarantinePath ?? item.path).catch(() => true)))
+      Boolean(item.fingerprint) || await this.runtime.filesystem.pathExists(item.quarantinePath ?? item.path).catch(() => true)))
     return entries.filter((_, index) => visible[index])
   }
 
@@ -6098,18 +6421,18 @@ export class ComparisonService {
   private async missingWorkspaceDestination(route: ComparisonRoute): Promise<boolean> {
     const transition = route.workspaceTransition
     if (transition?.choice.mode !== 'existing' || transition.allocated) return false
-    return lstat(transition.destinationCwd ?? transition.choice.path).then(() => false, error => error.code === 'ENOENT')
+    return this.runtime.filesystem.lstat(transition.destinationCwd ?? transition.choice.path).then(() => false, error => error.code === 'ENOENT')
   }
 
   private async gitCleanupTarget(directory: string, id: string, review?: GitCleanupReview) {
-    const lookup = review?.get(directory) ?? createGitWorktreeRemovalLookup(directory)
+    const lookup = review?.get(directory) ?? this.runtime.worktrees.createGitWorktreeRemovalLookup(directory)
     review?.set(directory, lookup)
     return (await lookup.find(path => gitCleanupId(path) === id))[0]
   }
 
-  private async checkoutRelease(proof: Awaited<ReturnType<typeof inspectGitWorktreeRemoval>>, bindings: BoundWorktreeOwner[],
+  private async checkoutRelease(proof: Awaited<ReturnType<WorkbenchRuntime['worktrees']['inspectGitWorktreeRemoval']>>, bindings: BoundWorktreeOwner[],
     allocation?: ComparisonWorktreeAllocation, previewRepository?: RepositoryEvidence) {
-    const repository = previewRepository ?? await readWorktreeRepositoryEvidence(proof.repository)
+    const repository = previewRepository ?? await this.runtime.worktrees.readWorktreeRepositoryEvidence(proof.repository)
     this.assertCheckoutAllocation(proof, repository, allocation)
     for (const {route} of bindings) {
       this.assertCheckoutAllocation(proof, repository, route.allocatedWorktree)
@@ -6122,8 +6445,8 @@ export class ComparisonService {
     return release
   }
 
-  private assertCheckoutAllocation(proof: Awaited<ReturnType<typeof inspectGitWorktreeRemoval>>,
-    repository: Awaited<ReturnType<typeof readWorktreeRepositoryEvidence>>, allocation: ComparisonWorktreeAllocation | undefined) {
+  private assertCheckoutAllocation(proof: Awaited<ReturnType<WorkbenchRuntime['worktrees']['inspectGitWorktreeRemoval']>>,
+    repository: Awaited<ReturnType<WorkbenchRuntime['worktrees']['readWorktreeRepositoryEvidence']>>, allocation: ComparisonWorktreeAllocation | undefined) {
     const linked = allocation?.linked
     if (linked && (allocation.path !== proof.path || !(
       (linked.repositoryIdentity === repository.identity && linked.directoryIdentity === proof.directoryIdentity) ||
@@ -6136,16 +6459,16 @@ export class ComparisonService {
   private async checkoutBranchDeletion(release: ReleasedGitCheckout, directoryRemoved = false) {
     if (!release.branch || !this.native.canDeleteWorktreeBranch) return
     const {path, branch, repository: repo} = release
-    const [db, repository] = await Promise.all([this.store.readMetadata(), readWorktreeRepositoryEvidence(repo)])
+    const [db, repository] = await Promise.all([this.store.readMetadata(), this.runtime.worktrees.readWorktreeRepositoryEvidence(repo)])
     if (!matchesReleasedWorktreeRepository(repository, release) || this.worktreeBindings(db, path).length ||
         this.hasCheckoutBranchReferences(db, repository, release, directoryRemoved)) return
-    const proof = await inspectMergedWorktreeBranch(repo, branch, {path: directoryRemoved ? undefined : path}).catch(() => undefined)
+    const proof = await this.runtime.cleanup.inspectMergedWorktreeBranch(repo, branch, {path: directoryRemoved ? undefined : path}).catch(() => undefined)
     if (!proof?.retainedRef || proof.commit !== release.commit || !await this.native.canDeleteWorktreeBranch(path)) return
     const fingerprint = createHash('sha256').update(JSON.stringify([release.fingerprint, proof])).digest('hex')
     return {proof, fingerprint}
   }
 
-  private hasCheckoutBranchReferences(db: ComparisonDatabase, repository: Awaited<ReturnType<typeof readWorktreeRepositoryEvidence>>,
+  private hasCheckoutBranchReferences(db: ComparisonDatabase, repository: Awaited<ReturnType<WorkbenchRuntime['worktrees']['readWorktreeRepositoryEvidence']>>,
     release: ReleasedGitCheckout, directoryRemoved: boolean, excluded?: ReleasedGitCheckout['dismissal']): boolean {
     const {path, branch} = release
     const usesBranch = (record: (Parameters<typeof matchesReleasedWorktreeRepository>[1] & {branch?: string}) | undefined) =>
@@ -6186,9 +6509,9 @@ export class ComparisonService {
       return
     }
     const [repository, directory, registered] = await Promise.all([
-      readWorktreeRepositoryEvidence(run.sourceCwd),
-      lstat(release.path, {bigint: true}).catch(error => { if (error.code !== 'ENOENT') throw error }),
-      comparisonStorageGit(run.sourceCwd, ['worktree', 'list', '--porcelain', '-z'], {includeUserConfig: true}),
+      this.runtime.worktrees.readWorktreeRepositoryEvidence(run.sourceCwd),
+      this.runtime.filesystem.lstat(release.path, {bigint: true}).catch(error => { if (error.code !== 'ENOENT') throw error }),
+      this.runtime.snapshots.comparisonStorageGit(run.sourceCwd, ['worktree', 'list', '--porcelain', '-z'], {includeUserConfig: true}),
     ])
     if (route.repoRoot !== release.path || !matchesReleasedWorktreeRepository(repository, release)) {
       throw new ComparisonError('stale-preview', '工作树删除状态待核对，原目录和对话会保留。')
@@ -6197,12 +6520,12 @@ export class ComparisonService {
     const removed = !directory && !recorded
     const currentIdentity = directory?.isDirectory() ? `${directory.dev}:${directory.ino}` : undefined
     const sameDirectory = currentIdentity !== undefined && (release.durableDirectoryIdentity !== undefined && directory
-      ? durableWorktreeDirectoryIdentity(directory) === release.durableDirectoryIdentity
+      ? this.runtime.worktrees.durableWorktreeDirectoryIdentity(directory) === release.durableDirectoryIdentity
       : currentIdentity === release.directoryIdentity ||
         matchesRenumberedWorktreeDirectory(repository, release.repositoryIdentity, release.directoryIdentity, currentIdentity))
     const checkout = sameDirectory && recorded ? await Promise.all([
-      gitWorktreeRoot(release.path).catch(() => undefined),
-      readComparisonRepositoryIdentity(release.path).catch(() => undefined),
+      this.runtime.worktrees.gitWorktreeRoot(release.path).catch(() => undefined),
+      this.runtime.snapshots.readComparisonRepositoryIdentity(release.path).catch(() => undefined),
     ]) : undefined
     const unchangedDirectory = checkout?.[0] === release.path && checkout[1] === repository.identity
     if (!removed && !unchangedDirectory) throw new ComparisonError('busy', '工作树删除状态待核对，请检查 Git 工作树登记。')
@@ -6249,19 +6572,19 @@ export class ComparisonService {
 
   private async reconcileGitCheckoutRelease(id: string, release: ReleasedGitCheckout): Promise<boolean> {
     if (!release.pending) return true
-    const repository = await readWorktreeRepositoryEvidence(release.repository)
+    const repository = await this.runtime.worktrees.readWorktreeRepositoryEvidence(release.repository)
     if (!matchesReleasedWorktreeRepository(repository, release)) {
       throw new ComparisonError('stale-preview', '工作树所属的 Git 仓库已变化。')
     }
     const [directory, registered] = await Promise.all([
-      lstat(release.path, {bigint: true}).catch(error => { if (error.code !== 'ENOENT') throw error }),
-      comparisonStorageGit(release.repository, ['worktree', 'list', '--porcelain', '-z'], {includeUserConfig: true}),
+      this.runtime.filesystem.lstat(release.path, {bigint: true}).catch(error => { if (error.code !== 'ENOENT') throw error }),
+      this.runtime.snapshots.comparisonStorageGit(release.repository, ['worktree', 'list', '--porcelain', '-z'], {includeUserConfig: true}),
     ])
     const recorded = registered.split('\0').includes('worktree ' + release.path)
     const removed = !directory && !recorded
     const unchanged = directory?.isDirectory() && recorded &&
       (release.durableDirectoryIdentity !== undefined
-        ? durableWorktreeDirectoryIdentity(directory) === release.durableDirectoryIdentity
+        ? this.runtime.worktrees.durableWorktreeDirectoryIdentity(directory) === release.durableDirectoryIdentity
         : `${directory.dev}:${directory.ino}` === release.directoryIdentity)
     if (!removed && !unchanged) throw new ComparisonError('busy', '工作树删除状态待核对，请检查 Git 工作树登记。')
     await this.store.update(db => {
@@ -6314,14 +6637,14 @@ export class ComparisonService {
       status = await (async () => {
         const proof = await this.checkoutBranchDeletion(release, true)
         if (proof?.fingerprint === branchFingerprint) {
-          const deleted = await deleteMergedWorktreeBranch(release.repository, proof.proof).then(() => true, () => false)
+          const deleted = await this.runtime.cleanup.deleteMergedWorktreeBranch(release.repository, proof.proof).then(() => true, () => false)
           if (deleted) return 'deleted' as const
         }
         // A previous attempt may have removed the ref immediately before a restart.
-        const repository = await readWorktreeRepositoryEvidence(release.repository)
+        const repository = await this.runtime.worktrees.readWorktreeRepositoryEvidence(release.repository)
         const ref = 'refs/heads/' + branch
         const absent = matchesReleasedWorktreeRepository(repository, release) &&
-          !(await comparisonStorageGit(release.repository, ['for-each-ref', '--format=%(refname)', '--', ref])).split('\n').includes(ref)
+          !(await this.runtime.snapshots.comparisonStorageGit(release.repository, ['for-each-ref', '--format=%(refname)', '--', ref])).split('\n').includes(ref)
         return absent ? 'deleted' as const : 'retained' as const
       })().catch(() => 'retained' as const)
       await this.store.update(db => {
@@ -6336,14 +6659,14 @@ export class ComparisonService {
   }
 
   private async deleteGitProjectCheckout(directory: string, id: string, fingerprint: string,
-    branchFingerprint?: string, verify?: (proof: Awaited<ReturnType<typeof inspectGitWorktreeRemoval>>) => Promise<void>,
+    branchFingerprint?: string, verify?: (proof: Awaited<ReturnType<WorkbenchRuntime['worktrees']['inspectGitWorktreeRemoval']>>) => Promise<void>,
     end?: {dismissal: NonNullable<ReleasedGitCheckout['dismissal']>; branchFingerprint?: string;
-      alternative?: CleanupAlternativeScope}): Promise<ProjectCleanupPreview> {
+      alternative?: CleanupAlternativeScope; discardLocalChanges?: true; releaseIdle?: () => Promise<void>}): Promise<ProjectCleanupPreview> {
     const approved = (actual: string) => (end
       ? scopedCheckoutFingerprint(end.dismissal.runId, end.dismissal.worktreeId ?? end.dismissal.routeId, actual, end.alternative) : actual) === fingerprint
-    const retry = (await this.store.readMetadata()).releasedGitCheckouts?.[id]
+    const retry = await this.store.readReleasedCheckout(id)
     if (retry && approved(retry.fingerprint) && (!end || isDeepStrictEqual(retry.dismissal, end.dismissal)) &&
-        matchesReleasedWorktreeRepository(await readWorktreeRepositoryEvidence(directory), retry) &&
+        matchesReleasedWorktreeRepository(await this.runtime.worktrees.readWorktreeRepositoryEvidence(directory), retry) &&
         await this.reconcileGitCheckoutRelease(id, retry)) {
       return this.finishGitCheckoutDeletion(id, retry, branchFingerprint)
     }
@@ -6351,7 +6674,7 @@ export class ComparisonService {
     if (!current) throw new ComparisonError('stale-preview', 'Git 工作树登记已变化，请重新打开列表。')
     let release: ReleasedGitCheckout | undefined
     try {
-      await removeGitWorktree(directory, current.path, async proof => {
+      await this.runtime.worktrees.removeGitWorktree(directory, current.path, async proof => {
         const bindings = this.worktreeBindings(await this.store.readMetadata(), current.path)
         const pending = await this.checkoutRelease(proof, bindings)
         if (!approved(pending.fingerprint)) throw new ComparisonError('stale-preview', '工作树已变化，请重新预览。')
@@ -6393,7 +6716,7 @@ export class ComparisonService {
         release = pending
         await this.assertGitCheckoutIdle(current.path)
         await verify?.(proof)
-      })
+      }, end?.discardLocalChanges, end?.releaseIdle)
     } catch (error) {
       if (!release || !await this.reconcileGitCheckoutRelease(id, release)) throw error
       return this.finishGitCheckoutDeletion(id, release, branchFingerprint)
@@ -6403,7 +6726,7 @@ export class ComparisonService {
   }
 
   async previewDirectProjectCleanup(cwd: string, id?: string): Promise<ProjectCleanupPreview> {
-    if ((this.host.directWorktreeCleanupOnly || this.host.manageProjectGitWorktrees) && id?.startsWith(gitCleanupPrefix)) {
+    if ((this.directWorktreeCleanupOnly || this.policy.worktrees.projectCheckouts) && id?.startsWith(gitCleanupPrefix)) {
       return this.previewGitProjectCleanup(cwd, id)
     }
     return {items: (await this.projectCleanupEntries(cwd, id === undefined ? undefined : new Set([id]), true)).map(entry => entry.item)}
@@ -6413,7 +6736,7 @@ export class ComparisonService {
     if (!Array.isArray(value) || !value.length || value.some(item => !item || typeof item.id !== 'string' || typeof item.fingerprint !== 'string') ||
         new Set(value.map(item => item.id)).size !== value.length) throw new ComparisonError('bad-request', '请选择要删除的工作树。')
     const branchSelection = value.find(item => item.deleteBranch === true)
-    const managesProjectWorktrees = this.host.directWorktreeCleanupOnly || this.host.manageProjectGitWorktrees
+    const managesProjectWorktrees = this.directWorktreeCleanupOnly || this.policy.worktrees.projectCheckouts
     if (branchSelection && (!managesProjectWorktrees || value.length !== 1 ||
         !branchSelection.id.startsWith(gitCleanupPrefix) || typeof branchSelection.branchFingerprint !== 'string' ||
         !branchSelection.branchFingerprint)) {
@@ -6498,7 +6821,7 @@ export class ComparisonService {
   }
 
   private async requireProjectWorktree(id: string): Promise<ProjectComparisonWorktree> {
-    const item = (await this.store.read()).projectWorktrees?.find(worktree => worktree.id === id)
+    const item = await this.store.readProjectWorktree(id)
     if (!item) throw new ComparisonError('not-found', '项目中的工作树已变化，请重新预览。', 404)
     return item
   }
@@ -6514,7 +6837,7 @@ export class ComparisonService {
   private removePurgedProjectWorktree(id: string) {
     return this.store.update(db => {
       db.projectWorktrees = db.projectWorktrees?.filter(entry => entry.id !== id || !entry.purgedAt)
-    }, this.host.enableSnapshotCleanup)
+    }, this.policy.worktrees.collectSnapshots)
   }
 
   private async inspectProjectWorktree(worktree: ProjectComparisonWorktree, direct = false,
@@ -6530,7 +6853,7 @@ export class ComparisonService {
       else await this.inspectRetainedWorktree({id: worktree.runId}, worktree, item, update)
       if (!item.quarantinePath && item.canRemove && item.dirty) {
         item.canRemove = false
-        item.reason = '工作树有未提交改动或本地文件，会保留。'
+        item.reason = '工作树有未提交改动（含未跟踪或被忽略的文件），已保留。'
       }
       if ((!direct && !item.quarantinePath && item.canRemove) ||
           (!saveRunWorktree && item.canPurge && worktree.allocation?.createdBranch === item.branch)) {
@@ -6538,7 +6861,7 @@ export class ComparisonService {
         if (allocation?.linked?.ready) {
           try {
             const path = item.quarantinePath ? join(item.quarantinePath, basename(worktree.path)) : worktree.path
-            const proof = await inspectLinkedBranch(allocation, path, worktree.retainedBranch)
+            const proof = await this.runtime.cleanup.inspectLinkedBranch(allocation, path, worktree.retainedBranch)
             if (item.canPurge && proof.retainedRef && allocation.createdBranch === allocation.branch) {
               await this.assertManagedBranchUnused(allocation, {worktreeId: worktree.id})
               item.canDeleteBranch = true
@@ -6562,12 +6885,12 @@ export class ComparisonService {
   private async deleteProjectBranch(allocation: ComparisonWorktreeAllocation, commit: string | undefined, retainedBranch: string | undefined,
     fingerprint: string, excluded: {routeId?: string; worktreeId?: string}) {
     if (!allocation.linked?.ready || !commit) throw new ComparisonError('bad-state', '无法核对该分支的创建记录。')
-    const proof = await inspectUnattachedLinkedBranch(allocation, commit, retainedBranch)
+    const proof = await this.runtime.cleanup.inspectUnattachedLinkedBranch(allocation, commit, retainedBranch)
     if (createHash('sha256').update(JSON.stringify(proof)).digest('hex') !== fingerprint) {
       throw new ComparisonError('stale-preview', '分支或主线提交已变化，请重新预览。')
     }
     await this.assertManagedBranchUnused(allocation, excluded)
-    await deleteMergedWorktreeBranch(allocation.linked.repoRoot, proof)
+    await this.runtime.cleanup.deleteMergedWorktreeBranch(allocation.linked.repoRoot, proof)
   }
 
   private async changeSavedProjectWorktree(id: string, action: 'restore' | 'purge', fingerprint: string,
@@ -6609,7 +6932,7 @@ export class ComparisonService {
 
   private async ownedPurgeBranchCommit(allocation: ComparisonWorktreeAllocation, checkout: string) {
     if (allocation.createdBranch !== allocation.branch || !allocation.linked?.ready) return undefined
-    return await assertReservedNamedWorktree(allocation, checkout).then(() => gitWorktreeHead(checkout), () => undefined)
+    return await this.runtime.worktrees.assertReservedNamedWorktree(allocation, checkout).then(() => this.runtime.worktrees.gitWorktreeHead(checkout), () => undefined)
   }
 
   private async upgradePreviousWorktrees(run: ComparisonRun): Promise<ComparisonRun> {
@@ -6629,7 +6952,7 @@ export class ComparisonService {
           storedSnapshotId(attempt.workspaceSnapshot))])
         for (const snapshotId of snapshots) {
           if (!snapshotId) continue
-          const proof = await findManagedRouteProvenance(snapshotId, route.id, previous, run.sourceCwd).catch(() => undefined)
+          const proof = await this.runtime.cleanup.findManagedRouteProvenance(snapshotId, route.id, previous, run.sourceCwd).catch(() => undefined)
           if (!proof) continue
           updates.push({route, previous, worktree: {...proof, sessionId}})
           break
@@ -6746,12 +7069,16 @@ export class ComparisonService {
         throw new Error('目录与旧工作树记录不一致。')
       }
     }
-    if (worktree.quarantinePath && !await pathExists(worktree.allocation?.linked
+    if (worktree.quarantinePath && !await this.runtime.filesystem.pathExists(worktree.allocation?.linked
       ? join(worktree.quarantinePath, basename(worktree.path)) : worktree.quarantinePath)) {
-      if (worktree.purgeIntent && !await pathExists(worktree.path)) {
+      if (worktree.purgeIntent && !await this.runtime.filesystem.pathExists(worktree.path)) {
         const root = worktree.allocation?.linked?.repoRoot
-        const registered = root && await comparisonStorageGit(root, ['worktree', 'list', '--porcelain', '-z'])
+        const registered = root && await this.runtime.snapshots.comparisonStorageGit(root, ['worktree', 'list', '--porcelain', '-z'])
         if (!registered || !registered.split('\0').includes('worktree ' + join(worktree.quarantinePath, basename(worktree.path)))) {
+          if (worktree.purgeIntent.quarantinePath !== worktree.quarantinePath) {
+            throw new ComparisonError('stale-preview', '永久删除记录与当前目录不一致，请重新核对。')
+          }
+          await target.finishMissingPurge?.(worktree.quarantinePath, worktree.purgeIntent.fingerprint)
           await update({purgedAt: now(), purgedBranchCommit: worktree.purgeIntent.branchCommit,
             purgeIntent: undefined, cleanupArchivedSessionIds: undefined})
           throw new Error('目录已永久删除，已保存的结果仍可查看。')
@@ -6776,7 +7103,7 @@ export class ComparisonService {
       await update({recyclePending: undefined, cleanupArchivedSessionIds: undefined})
     }
     Object.assign(item, {bytes: preview.bytes, files: preview.files, dirty: preview.dirty, fingerprint: preview.fingerprint})
-    await assertManagedRouteUnused(preview.wrapperPath)
+    await this.runtime.cleanup.assertManagedRouteUnused(preview.wrapperPath)
     item.sessions = await this.assertRetainedWorktreeUnused(run.id, worktree, true)
     if (!worktree.quarantinePath) {
       item.canRemove = true
@@ -6785,7 +7112,7 @@ export class ComparisonService {
     const purgePending = 'purgePending' in preview && preview.purgePending === true
     if (purgePending) item.purgePending = true
     const original = worktree.allocation?.linked ? worktree.path : dirname(worktree.path)
-    const occupied = await pathExists(original)
+    const occupied = await this.runtime.filesystem.pathExists(original)
     item.canRestore = !purgePending && !occupied
     const reopened = item.sessions.some(session => !session.archived)
     item.canPurge = !preview.purgeBlockedReason && !reopened
@@ -6808,14 +7135,14 @@ export class ComparisonService {
     const intent = worktree.directDeleteIntent!
     const {allocation} = this.directRetainedTarget(run, worktree)
     const clear = {directDeleteIntent: undefined, cleanupArchivedSessionIds: undefined}
-    if (await pathExists(worktree.path)) {
-      await assertReservedNamedWorktree(allocation, worktree.path, true)
+    if (await this.runtime.filesystem.pathExists(worktree.path)) {
+      await this.runtime.worktrees.assertReservedNamedWorktree(allocation, worktree.path, true)
       await this.restoreRetainedSessionArchives(run.id, worktree)
       await save(clear)
       return
     }
-    if (await readComparisonRepositoryIdentity(allocation.linked!.repoRoot) !== allocation.linked!.repositoryIdentity ||
-        (await comparisonStorageGit(allocation.linked!.repoRoot, ['worktree', 'list', '--porcelain', '-z'], {includeUserConfig: true}))
+    if (await this.runtime.snapshots.readComparisonRepositoryIdentity(allocation.linked!.repoRoot) !== allocation.linked!.repositoryIdentity ||
+        (await this.runtime.snapshots.comparisonStorageGit(allocation.linked!.repoRoot, ['worktree', 'list', '--porcelain', '-z'], {includeUserConfig: true}))
           .split('\0').includes('worktree ' + worktree.path)) {
       throw new ComparisonError('bad-state', 'Git 尚未确认工作树已移除，请核对目录。')
     }
@@ -6824,14 +7151,14 @@ export class ComparisonService {
 
   private async directRetainedProof(target: ReturnType<ComparisonService['directRetainedTarget']>, checkout: string,
     treeFingerprint: string, sessions: ComparisonCleanupPreview['items'][number]['sessions']) {
-    const branch = await inspectLinkedWorktreeBranch(target.allocation, checkout)
+    const branch = await this.runtime.cleanup.inspectLinkedWorktreeBranch(target.allocation, checkout)
     const fingerprint = createHash('sha256').update(JSON.stringify(['delete', treeFingerprint, branch, sessions])).digest('hex')
     return {branch, fingerprint}
   }
 
   private async registeredProjectPaths(): Promise<string[]> {
     return Promise.all((await this.registeredProjects())
-      .flatMap(({path}) => path ? [realpath(path).catch(() => path)] : []))
+      .flatMap(({path}) => path ? [this.runtime.filesystem.realpath(path).catch(() => path)] : []))
   }
 
   private async assertDirectCheckoutUnregistered(path: string): Promise<void> {
@@ -6844,14 +7171,14 @@ export class ComparisonService {
     item: ComparisonCleanupPreview['items'][number],
     save: (change: Partial<RetainedComparisonWorktree>) => Promise<unknown>, review?: GitCleanupReview) {
     const allocation = worktree.allocation
-    if (this.host.directWorktreeCleanupOnly && allocation?.linked?.ready && !worktree.quarantinePath && !worktree.purgedAt &&
+    if (this.directWorktreeCleanupOnly && allocation?.linked?.ready && !worktree.quarantinePath && !worktree.purgedAt &&
         !worktree.directDeleteIntent && !worktree.recyclePending && !worktree.cleanupArchivedSessionIds &&
         await this.previewRecordedGitCheckout(allocation.linked.repoRoot, worktree.path, item, allocation, review)) return
     const preview = await this.inspectRetainedWorktree(run, worktree, item, save)
     if (worktree.quarantinePath) return
     item.canRemove = false
     item.fingerprint = undefined
-    if (preview.dirty) throw new ComparisonError('in-use', '工作树有未提交改动或本地文件，会保留。')
+    if (preview.dirty) throw new ComparisonError('in-use', '工作树有未提交改动（含未跟踪或被忽略的文件），已保留。')
     if (preview.purgeBlockedReason) throw new ComparisonError('in-use', preview.purgeBlockedReason)
     const target = this.directRetainedTarget(run, worktree)
     await this.assertDirectCheckoutUnregistered(worktree.path)
@@ -6868,17 +7195,17 @@ export class ComparisonService {
       throw new ComparisonError('stale-preview', '工作树状态已变化，请重新预览。')
     }
     const target = this.directRetainedTarget(run, worktree)
-    if (this.host.directWorktreeCleanupOnly && target.allocation.linked?.ready) {
+    if (this.directWorktreeCleanupOnly && target.allocation.linked?.ready) {
       const allocation = target.allocation
       const cwd = target.allocation.linked.repoRoot
       const checkoutId = gitCleanupId(worktree.path)
       await this.deleteGitProjectCheckout(cwd, checkoutId, item.fingerprint!, undefined, async proof => {
-        this.assertCheckoutAllocation(proof, await readWorktreeRepositoryEvidence(proof.repository), allocation)
+        this.assertCheckoutAllocation(proof, await this.runtime.worktrees.readWorktreeRepositoryEvidence(proof.repository), allocation)
       })
       await save({purgedAt: now(), directoryReleased: true, directDeleteFingerprint: item.fingerprint})
       return
     }
-    const tree = await inspectLinkedRoute(target)
+    const tree = await this.runtime.cleanup.inspectLinkedRoute(target)
     await this.assertDirectCheckoutUnregistered(worktree.path)
     const sessions = await this.assertRetainedWorktreeUnused(run.id, worktree, true)
     const {branch, fingerprint} = await this.directRetainedProof(target, tree.worktreePath, tree.fingerprint, sessions)
@@ -6902,10 +7229,10 @@ export class ComparisonService {
           throw new ComparisonError('stale-preview', '宿主归档的会话与预览不一致，请重新预览。')
         }
       }
-      await removeLinkedRoute(target, {expectedFingerprint: tree.fingerprint, beforeWrite: async preview => {
+      await this.runtime.cleanup.removeLinkedRoute(target, {expectedFingerprint: tree.fingerprint, beforeWrite: async preview => {
         await this.assertDirectCheckoutUnregistered(worktree.path)
         const confirmed = await this.assertRetainedWorktreeUnused(run.id, worktree)
-        const current = await inspectLinkedWorktreeBranch(target.allocation, preview.worktreePath)
+        const current = await this.runtime.cleanup.inspectLinkedWorktreeBranch(target.allocation, preview.worktreePath)
         if (!isDeepStrictEqual(confirmed.map(session => session.sessionId), sessionIds) || !isDeepStrictEqual(current, branch)) {
           throw new ComparisonError('stale-preview', '分支或会话状态已变化，请重新预览。')
         }
@@ -6923,13 +7250,13 @@ export class ComparisonService {
   private async detachedCleanupBranch(run: ComparisonRun, route: ComparisonRoute, path: string) {
     const allocation = route.allocatedWorktree
     if (!allocation?.linked?.ready) throw new ComparisonError('in-use', '无法核对受管分支，工作树会保留。')
-    const branch = await inspectLinkedBranch(allocation, path, run.mergeTarget?.branch)
+    const branch = await this.runtime.cleanup.inspectLinkedBranch(allocation, path, run.mergeTarget?.branch)
     return {allocation, branch, fingerprint: createHash('sha256').update(JSON.stringify(branch)).digest('hex')}
   }
 
   private async assertManagedBranchUnused(allocation: ComparisonWorktreeAllocation,
     excluded: {routeId?: string; worktreeId?: string}): Promise<void> {
-    const db = await this.store.read()
+    const db = await this.store.readMetadata()
     const used = db.runs.some(other =>
       (other.mergeTarget?.branch === allocation.branch && other.mergeTarget.repositoryIdentity === allocation.linked!.repositoryIdentity) ||
       other.routes.some(candidate => candidate.id !== excluded.routeId && candidate.allocatedWorktree?.branch === allocation.branch &&
@@ -6994,14 +7321,14 @@ export class ComparisonService {
     proofs: Map<string, DirectRouteProof>, detached?: 'preview' | 'project', merged = false) {
     if (route.cleanedAt) throw new ComparisonError('bad-state', '此前的清理尚待核对，请保留目录。')
     const target = this.liveDirectCleanupTarget(run, route)
-    const working = await inspectLinkedRoute(target)
+    const working = await this.runtime.cleanup.inspectLinkedRoute(target)
     Object.assign(item, {bytes: working.bytes, files: working.files, dirty: working.dirty, branch: target.allocation.branch})
-    if (working.dirty) throw new ComparisonError('in-use', '工作树有未提交改动或本地文件，会保留。')
+    if (working.dirty) throw new ComparisonError('in-use', '工作树有未提交改动（含未跟踪或被忽略的文件），已保留。')
     if (working.purgeBlockedReason) throw new ComparisonError('in-use', working.purgeBlockedReason)
     const {allocation} = target
-    const branch = await inspectLinkedWorktreeBranch(allocation, working.worktreePath)
+    const branch = await this.runtime.cleanup.inspectLinkedWorktreeBranch(allocation, working.worktreePath)
     await this.assertManagedBranchUnused(allocation, {routeId: route.id})
-    await assertManagedRouteUnused(working.wrapperPath)
+    await this.runtime.cleanup.assertManagedRouteUnused(working.wrapperPath)
     item.sessions = await this.assertDirectRouteUnused(run.id, route, false, detached, merged)
     const branchCommit = allocation.createdBranch === allocation.branch ? branch.commit : undefined
     proofs.set(route.id, {worktree: working.fingerprint, branch, branchCommit})
@@ -7044,11 +7371,11 @@ export class ComparisonService {
         }
         const detached = direct?.project ? 'project' : scope || route.detachedAt ? 'preview' : undefined
         if (route.directDeleteIntent) throw new Error('上次删除的状态待核对，请先刷新工作台。')
-        if (direct && this.host.directWorktreeCleanupOnly && run.nativeWorkbench && !route.quarantinePath &&
+        if (direct && this.directWorktreeCleanupOnly && run.nativeWorkbench && !route.quarantinePath &&
             !route.cleanupArchivedSessionIds && !route.cleanedAt && route.repoRoot) {
           this.assertDirectCleanupArchive(run, direct.project)
           if (route.releasedWorktree) throw new Error('工作树目录已删除，继续会话时可以重建。')
-          if (isNativeMainline(run, route)) throw new Error('原项目目录会保留。')
+          if (isNativeMainline(run, route)) throw new Error('项目目录会保留。')
           if (await this.previewRecordedGitCheckout(run.sourceCwd, route.repoRoot, item, undefined, review)) {
             direct.git?.add(route.id)
             items.push(item)
@@ -7059,24 +7386,25 @@ export class ComparisonService {
         const quarantinedWorktree = route.quarantinePath && (route.allocatedWorktree?.linked
           ? join(route.quarantinePath, basename(route.repoRoot!)) : route.quarantinePath)
         if (route.purgeIntent && route.quarantinePath === route.purgeIntent.quarantinePath) {
-          const missing = await lstat(quarantinedWorktree!).then(() => false, error => {
+          const missing = await this.runtime.filesystem.lstat(quarantinedWorktree!).then(() => false, error => {
             if (error.code === 'ENOENT') return true
             throw error
           })
-          const originalMissing = await lstat(route.repoRoot!).then(() => false, error => {
+          const originalMissing = await this.runtime.filesystem.lstat(route.repoRoot!).then(() => false, error => {
             if (error.code === 'ENOENT') return true
             throw error
           })
           if (missing && originalMissing) {
+            await target.finishMissingPurge?.(route.purgeIntent.quarantinePath, route.purgeIntent.fingerprint)
             const purgedAt = now()
             const branch = route.purgeIntent.deleteBranch
             const linked = route.allocatedWorktree?.linked
             let cleanupBranchNotice: string | undefined
             if (branch && linked) {
               const retained = await (async () => {
-                if (await readComparisonRepositoryIdentity(linked.repoRoot) !== linked.repositoryIdentity) return undefined
+                if (await this.runtime.snapshots.readComparisonRepositoryIdentity(linked.repoRoot) !== linked.repositoryIdentity) return undefined
                 const ref = 'refs/heads/' + branch
-                const refs = await comparisonStorageGit(linked.repoRoot, ['for-each-ref', '--format=%(refname)', '--', ref])
+                const refs = await this.runtime.snapshots.comparisonStorageGit(linked.repoRoot, ['for-each-ref', '--format=%(refname)', '--', ref])
                 return refs.split('\n').includes(ref)
               })().catch(() => undefined)
               cleanupBranchNotice = retained === undefined ? `目录已永久删除。无法核对分支 ${branch} 的状态。`
@@ -7089,7 +7417,7 @@ export class ComparisonService {
             throw new Error(cleanupBranchNotice ?? '目录已永久删除，已保存的结果仍可查看。')
           }
         }
-        if (quarantinedWorktree && !await lstat(quarantinedWorktree).then(() => true, error => {
+        if (quarantinedWorktree && !await this.runtime.filesystem.lstat(quarantinedWorktree).then(() => true, error => {
           if (error.code === 'ENOENT') return false
           throw error
         })) {
@@ -7133,7 +7461,7 @@ export class ComparisonService {
           route.cleanupArchivedSessionIds = undefined
           route.detachedCleanupFingerprint = undefined
         }
-        await assertManagedRouteUnused(preview.wrapperPath)
+        await this.runtime.cleanup.assertManagedRouteUnused(preview.wrapperPath)
         if (route.cleanedAt) {
           item.sessions = await this.assertCleanupSafe(id, route.id, true, true)
           item.canRestore = !purgePending
@@ -7153,7 +7481,7 @@ export class ComparisonService {
         } else if (direct) {
           await this.inspectDirectCleanupRoute(run, route, item, direct.proofs, detached)
         } else if (scope) {
-          if (preview.dirty) throw new Error('工作树有未提交改动或本地文件，会保留。')
+          if (preview.dirty) throw new Error('工作树有未提交改动（含未跟踪或被忽略的文件），已保留。')
           if ('purgeBlockedReason' in preview && preview.purgeBlockedReason) throw new Error(String(preview.purgeBlockedReason))
           const branch = await this.detachedCleanupBranch(run, route, preview.worktreePath)
           item.sessions = await this.assertCleanupSafe(id, route.id, false, false, undefined, 'preview')
@@ -7191,7 +7519,7 @@ export class ComparisonService {
     const seen = new Set<string>()
     for (const route of worktreeId || direct?.selected ? [] : run.routes) {
       for (const previous of route.previousManagedWorktrees ?? []) {
-        if (seen.has(previous) || run.routes.some(candidate => candidate.repoRoot === previous) || !await pathExists(previous)) continue
+        if (seen.has(previous) || run.routes.some(candidate => candidate.repoRoot === previous) || !await this.runtime.filesystem.pathExists(previous)) continue
         seen.add(previous)
         items.push({routeId: route.id, sessionId: route.sessionId, title: `${route.title} · 旧工作树`, path: previous,
           generatedTitle: {suffix: 'old-worktree', base: route.generatedTitle},
@@ -7314,9 +7642,9 @@ export class ComparisonService {
           throw new ComparisonError('stale-preview', '宿主归档的会话与预览不一致，请重新核对。')
         }
       }
-      await removeLinkedRoute(target, {expectedFingerprint: proof.worktree, beforeWrite: async working => {
+      await this.runtime.cleanup.removeLinkedRoute(target, {expectedFingerprint: proof.worktree, beforeWrite: async working => {
         const final = await this.assertDirectRouteUnused(run.id, route, true, detached, Boolean(verifyMerged))
-        const branch = await inspectLinkedWorktreeBranch(target.allocation, working.worktreePath)
+        const branch = await this.runtime.cleanup.inspectLinkedWorktreeBranch(target.allocation, working.worktreePath)
         if (!isDeepStrictEqual(final.map(session => session.sessionId), sessionIds) || !isDeepStrictEqual(branch, proof.branch)) {
           throw new ComparisonError('stale-preview', '子会话或分支已变化，请重新核对。')
         }
@@ -7369,7 +7697,7 @@ export class ComparisonService {
       moved = true
       await update({cleanedAt: now(), quarantinePath: result.quarantinePath})
     } catch (error) {
-      if (!moved && (!detached || await pathExists(route.repoRoot!).catch(() => false))) {
+      if (!moved && (!detached || await this.runtime.filesystem.pathExists(route.repoRoot!).catch(() => false))) {
         try {
           await this.native.unarchiveCandidate({sessionId: route.sessionId, cwd: route.cwd!, runId: id, sessionIds: archiveInverse})
           await update({cleanupArchivedSessionIds: undefined, detachedCleanupFingerprint: undefined})
@@ -7461,7 +7789,7 @@ export class ComparisonService {
   }
 
   private async nativeWorktreeRecoveries(sessionId: string): Promise<NativeWorktreeRecovery[]> {
-    const db = await this.store.read()
+    const db = await this.store.readMetadata()
     const matches = new Map<string, NativeWorktreeRecovery>()
     const add = (owner: string, target: NativeWorktreeRecovery) => {
       if (!target.archivedSessionIds?.includes(sessionId) &&
@@ -7525,7 +7853,7 @@ export class ComparisonService {
     for (const target of await this.nativeWorktreeRecoveries(sessionId)) {
       const quarantineCheckout = target.quarantinePath &&
         (target.linked ? join(target.quarantinePath, basename(target.path)) : target.quarantinePath)
-      const current = (!quarantineCheckout || !await pathExists(quarantineCheckout)) &&
+      const current = (!quarantineCheckout || !await this.runtime.filesystem.pathExists(quarantineCheckout)) &&
         await target.inspect().catch(() => undefined)
       if (!current || current.worktreePath !== target.path || current.cwd !== target.cwd) {
         throw new ComparisonError('worktree-recycled', '此会话的工作树还在回收区，请选择「恢复会话和工作树」。', 409)
@@ -7540,7 +7868,7 @@ export class ComparisonService {
       if (!route?.quarantinePath || route.purgedAt) throw new ComparisonError('bad-state', '此窗口不在回收区。')
       const target = this.cleanupTarget(run, route)
       const quarantineCheckout = route.allocatedWorktree?.linked ? join(route.quarantinePath, basename(route.repoRoot!)) : route.quarantinePath
-      if (await pathExists(quarantineCheckout)) {
+      if (await this.runtime.filesystem.pathExists(quarantineCheckout)) {
         const preview = await target.inspect(route.quarantinePath)
         if ('purgePending' in preview && preview.purgePending) throw new ComparisonError('bad-state', '永久删除已开始，目录已不完整。请继续删除。')
         if (fingerprint && fingerprint !== preview.fingerprint) throw new ComparisonError('stale-preview', '回收区内容已变化，请重新预览。')
@@ -7606,10 +7934,10 @@ export class ComparisonService {
         try {
           const linked = branch.allocation.linked!
           await this.assertDetachedBranchUnused(route)
-          if (await readComparisonRepositoryIdentity(linked.repoRoot) !== linked.repositoryIdentity) {
+          if (await this.runtime.snapshots.readComparisonRepositoryIdentity(linked.repoRoot) !== linked.repositoryIdentity) {
             throw new Error('主线仓库已变化。')
           }
-          await deleteMergedWorktreeBranch(linked.repoRoot, branch.branch)
+          await this.runtime.cleanup.deleteMergedWorktreeBranch(linked.repoRoot, branch.branch)
           purgedBranchRemoved = true
           cleanupBranchNotice = `目录和分支 ${branch.allocation.branch} 已永久删除。`
         } catch (error) {
@@ -7649,8 +7977,14 @@ export class ComparisonService {
           const priorRoute = previous.run.routes.find(route => route.id === previous!.selection.routeId)
           const wasMainline=previous.selection.routeId==='mainline' && priorSession===previous.run.sourceSessionId
           const priorAttempt = priorRoute?.sessionId === priorSession ? priorRoute : priorRoute?.priorAttempts?.find(attempt => attempt.sessionId === priorSession)
-          if (!previous.selection.revokedAt && priorSession && (wasMainline || priorRoute && !priorAttempt?.cleanedAt && ownsSession(priorRoute, priorSession))) {
-            previous.run.selection = previous.selection
+          if (!previous.selection.revokedAt && !previous.run.archivedAt && !previous.run.workbenchDeletion &&
+              priorSession && (wasMainline || priorRoute && !priorRoute.detachedAt && !priorRoute.purgedAt &&
+              !priorAttempt?.cleanedAt && ownsSession(priorRoute, priorSession))) {
+            if (previous.run.selectionHistory) {
+              const historyIndex = previous.run.selectionHistory.indexOf(previous.selection)
+              if (historyIndex >= 0) previous.run.selectionHistory.splice(historyIndex, 1)
+            }
+            previous.run.selection = {...previous.selection}
             previous.run.updatedAt = now()
             sessionId = priorSession
             db.continuations[run.taskId] = {sessionId, runId: previous.run.id, routeId: wasMainline?'mainline':priorRoute!.id}
@@ -7688,10 +8022,9 @@ export class ComparisonService {
           cwd !== parent.sourceCwd || routeBaseline(parent, attempt)) {
           throw new ComparisonError('bad-state', '请选择独立只读窗口中已完成的方案。')
         }
-        const existing = (await this.store.read()).runs.find(run => run.parentRunId === id &&
-          run.restoration?.createWorktree && run.restoration.resultId === resultId && !run.dismissedAt && run.phase !== 'cancelled')
+        const existing = await this.store.readRestoration(id, resultId)
         if (existing) return existing
-        if (!await gitWorktreeRoot(cwd).catch(() => undefined)) {
+        if (!await this.runtime.worktrees.gitWorktreeRoot(cwd).catch(() => undefined)) {
           throw new ComparisonError('unavailable', '新建独立工作树需要 Git 项目。')
         }
       }
@@ -7710,7 +8043,7 @@ export class ComparisonService {
         : route.model ?? (await this.native.observe(sessionId)).model
       if (!model) throw new ComparisonError('model-required', '此历史结果缺少可恢复的模型，请在原会话选择模型后重试。')
       const runId = randomUUID(); const childId = randomUUID()
-      const snapshot = createWorktree ? await captureComparisonSnapshot(cwd, {id: `worktree-${runId}`}) : result.snapshot as ComparisonSnapshot
+      const snapshot = createWorktree ? await this.runtime.snapshots.captureComparisonSnapshot(cwd, {id: `worktree-${runId}`}) : result.snapshot as ComparisonSnapshot
       const restoredResult: ComparisonResult = {...result, id: randomUUID(), snapshot, snapshotId: snapshot.id,
         note: createWorktree ? '已带入原方案对话。工作树基于新建时的项目文件快照。' : '已恢复所选版本的会话与代码。'}
       const restored: ComparisonRun = {id:runId,entry:parent.entry,taskId:parent.taskId,sourceSessionId:sessionId,sourceCwd:cwd,
@@ -7737,7 +8070,7 @@ export class ComparisonService {
       if (!run.snapshot || run.sourceAtSeq === undefined || !route.restoredResult) {
         throw new Error('历史结果恢复记录缺少必要信息。')
       }
-      const tree = await materializeComparisonSnapshot(run.snapshot as ComparisonSnapshot, `${route.id}-${route.attempt}`,
+      const tree = await this.runtime.snapshots.materializeComparisonSnapshot(run.snapshot as ComparisonSnapshot, `${route.id}-${route.attempt}`,
         run.worktree ? {preferences: run.worktree, windowTitle: route.title, createdAt: run.createdAt,
           projectRoot: await this.originalProjectRoot(run)} : undefined)
       await this.native.createCandidate({sessionId:route.sessionId,sourceSessionId:run.sourceSessionId,
@@ -7768,7 +8101,7 @@ export class ComparisonService {
       if (run.entry === 'standalone') {
         const target = run.routes[0]
         if (!run.nativeWorkbench || !target?.sessionId || target.cwd !== run.sourceCwd || target.cleanedAt || target.id === routeId) {
-          throw new ComparisonError('bad-state', '窗口 1 需要使用原项目目录才能接收其他窗口的改动。')
+          throw new ComparisonError('bad-state', '窗口 1 需要使用项目目录才能接收其他窗口的改动。')
         }
         targetSessionId = target.sessionId
       } else if (!route || !run.mainline || isNativeMainline(run, route)) {
@@ -7780,29 +8113,48 @@ export class ComparisonService {
     if (!route) throw new ComparisonError('not-found', '找不到结果窗口。')
     const {result, attempt} = this.findResult(route,resultId)
     if (attempt.purgedAt) throw new ComparisonError('bad-state', '结果的工作树已永久删除，已保存的结果仍可查看。')
-    if (attempt.cleanedAt) throw new ComparisonError('bad-state', this.host.directWorktreeCleanupOnly
+    if (attempt.cleanedAt) throw new ComparisonError('bad-state', this.directWorktreeCleanupOnly
       ? '结果的工作树不可用。' : '结果的工作树已回收，请先恢复目录。')
     const baseline = routeBaseline(run, attempt, result)
     if (!baseline || !result.snapshot || result.sharedTurn) throw new ComparisonError('unavailable','此结果没有可独立应用的完整代码快照。')
     return {run,result,baseline,targetSessionId,targetName}
   }
 
+  private integrationActivity(sessionId: string, observation?: ComparisonNativeObservation): string | undefined {
+    if (!observation || observation.sessionId !== sessionId) return '无法读取会话状态，请刷新后重试。'
+    if (observation.status === 'running' || observation.activeTurnStartSeq !== null) return '任务正在运行或尚未记录结束。'
+    if (observation.queued) return '有待处理的消息，请处理队列后再合入。'
+    const child = observation.children?.find(item => item.active)
+    if (child) return child.status === 'queued'
+      ? `子任务「${child.title || child.sessionId}」有待处理的消息。`
+      : `子任务「${child.title || child.sessionId}」仍在运行。`
+    if (observation.childrenKnown !== true) return '无法核实子任务状态，请刷新后重试。'
+  }
+
+  private integrationProblem(sessionId: string, reason: string, title?: string): string {
+    const name = title || this.host.sessionTitle?.(sessionId)
+    const label = title ? `「${title}」` : name ? `目标目录关联会话「${name}」` : '目标目录关联会话'
+    return `${label}（${sessionId}）${reason}`
+  }
+
   private async mergeActivity(route: ComparisonRoute, targetCwd: string, preflight = false) {
-    const source = await this.native.observe(route.sessionId)
-    if (source.sessionId !== route.sessionId || source.cwd !== route.cwd || this.host.archivedSessionIds?.()?.includes(route.sessionId)) {
-      return {status: 'source-unavailable' as const, reason: '所选窗口的工作目录已变化。', blockingSessionId: route.sessionId}
+    const source = await this.native.observe(route.sessionId).catch(() => undefined)
+    if (!source || source.sessionId !== route.sessionId || source.cwd !== route.cwd || this.host.archivedSessionIds?.()?.includes(route.sessionId)) {
+      const issue = !source || source.sessionId !== route.sessionId ? '无法读取会话状态，请刷新后重试。'
+        : source.cwd !== route.cwd ? '工作目录已变化，请重新核对。' : '会话已归档。'
+      return {status: 'source-unavailable' as const, reason: this.integrationProblem(route.sessionId, issue, route.title), blockingSessionId: route.sessionId}
     }
-    if (this.broadcastAdmissionPending(route.sessionId) || sourceBusy(source) || source.childrenKnown !== true ||
-        route.dispatches.some(dispatch => !dispatch.result && unfinished.has(dispatch.phase))) {
-      return {status: 'source-busy' as const, reason: '所选窗口或子任务仍在运行，或状态暂未确认。', blockingSessionId: route.sessionId}
-    }
+    const issue = this.integrationActivity(route.sessionId, source) ??
+      (this.broadcastAdmissionPending(route.sessionId) ? '正在提交广播消息，请稍后重试。' :
+        route.dispatches.some(dispatch => !dispatch.result && unfinished.has(dispatch.phase)) ? '窗口任务尚未完成。' : undefined)
+    if (issue) return {status: 'source-busy' as const, reason: this.integrationProblem(route.sessionId, issue, route.title), blockingSessionId: route.sessionId}
     const refs = await this.integrationTargetSessions(targetCwd, preflight)
     for (const sessionId of refs) {
       if (sessionId === route.sessionId) continue
-      const observation = await this.native.observe(sessionId)
-      if (this.broadcastAdmissionPending(sessionId) || sourceBusy(observation) || observation.childrenKnown !== true) {
-        return {status: 'target-busy' as const, reason: '目标目录仍有运行中或待确认的任务。', blockingSessionId: sessionId}
-      }
+      const observation = await this.native.observe(sessionId).catch(() => undefined)
+      const problem = this.integrationActivity(sessionId, observation) ??
+        (this.broadcastAdmissionPending(sessionId) ? '正在提交广播消息，请稍后重试。' : undefined)
+      if (problem) return {status: 'target-busy' as const, reason: this.integrationProblem(sessionId, problem), blockingSessionId: sessionId}
     }
   }
 
@@ -7822,50 +8174,11 @@ export class ComparisonService {
     return {saved, route}
   }
 
-  private async verifyMergeReceipt(target: ComparisonMergeRecord['target'], identity: string, source: Awaited<ReturnType<Native['observe']>>,
-    verification: ComparisonMainlineVerification, afterTime?: number): Promise<ComparisonMainlineVerification | 'target-changed' | undefined> {
-    if (!verification.version || sourceBusy(source) || source.childrenKnown !== true) return
-    const boundary = afterTime === undefined ? Math.max(verification.sourceAtSeq, verification.endSeq ?? -1) : -1
-    if (afterTime === undefined && (lastSourceEvent(source) ?? -1) <= boundary) return
-    const events = await this.native.readOwnEvents(source.sessionId).catch(() => [])
-    const eligible = afterTime === undefined ? events : events.filter(event => event.time >= afterTime)
-    const {execution, endSeq} = mainlineReply(eligible, {sessionId: source.sessionId, initialCwd: source.cwd,
-      testCommand: verification.command})
-    const test = execution?.tests.filter(test => test.provenance?.standalone &&
-      test.provenance.sessionId === source.sessionId && test.provenance.cwd === source.cwd &&
-      (test.provenance.callSeq ?? -1) > boundary && ['passed', 'failed'].includes(verifiedTestStatus(test)) &&
-      (!verification.command || test.command.trim() === verification.command.trim())).at(-1)
-    if (!test) return
-    const [after, version, branch, observedIdentity] = await Promise.all([
-      this.native.observe(source.sessionId).catch(() => undefined),
-      inspectSnapshotSource(target.cwd, {includeUntracked: 'all'}).catch(() => undefined),
-      gitWorktreeBranch(target.cwd).catch(() => undefined),
-      readComparisonRepositoryIdentity(target.cwd).catch(() => undefined),
-    ])
-    if (!after || sourceBusy(after) || after.childrenKnown !== true || lastSourceEvent(after) !== lastSourceEvent(source) ||
-        after.cwd !== source.cwd) return
-    // An unavailable read cannot establish drift or consume the test's event.
-    if (!version || !branch || !observedIdentity) return
-    if (version.repoRoot !== target.cwd || version.dirty || version.head !== verification.version.head ||
-        version.contentFingerprint !== verification.version.contentFingerprint || branch !== target.branch || observedIdentity !== identity) {
-      return 'target-changed'
-    }
-    const checkout = test.provenance?.checkout
-    if (checkout?.root !== target.cwd || checkout.repositoryIdentity !== identity || checkout.branch !== target.branch ||
-        checkout.head !== verification.version.head || checkout.contentFingerprint !== verification.version.contentFingerprint) {
-      const outcome = verifiedTestStatus(test) === 'passed' ? '命令成功' : '命令失败'
-      return {...verification, status: 'pending', evidence: test, verifiedAt: undefined, endSeq: endSeq ?? test.provenance?.resultSeq,
-        note: outcome + (checkout ? '，执行版本与目标不符，请在目标分支复测' : '，目标版本待核验')}
-    }
-    return {...verification, command: test.command, status: verifiedTestStatus(test) === 'passed' ? 'passed' : 'failed',
-      evidence: test, endSeq: endSeq ?? test.provenance?.resultSeq ?? test.provenance?.callSeq, verifiedAt: now(), note: undefined}
-  }
-
   private async refreshMerges(id: string, allowRecentIntegrationCheck = false): Promise<void> {
     let run = await this.readRunMetadata(id)
     const view = allowRecentIntegrationCheck ? 'workbench' : undefined
     for (const intent of run.integrationIntents ?? []) {
-      if (run.mergeTarget && await integrationBranchContains(intent.target, run.mergeTarget.repositoryIdentity).catch(() => false)) {
+      if (run.mergeTarget && await this.runtime.git.integrationBranchContains(intent.target, run.mergeTarget.repositoryIdentity).catch(() => false)) {
         run = await this.finishIntegrationIntent(run.id, intent, undefined, view)
       }
     }
@@ -7873,52 +8186,7 @@ export class ComparisonService {
     for (const record of run.merges ?? []) latest.set(record.target.cwd, record)
     for (const record of run.merges ?? []) {
       if (latest.get(record.target.cwd) !== record && record.status === 'applied') continue
-      const [head, branch, identity] = await Promise.all([
-        gitWorktreeHead(record.target.cwd).catch(() => undefined),
-        gitWorktreeBranch(record.target.cwd).catch(() => undefined),
-        readComparisonRepositoryIdentity(record.target.cwd).catch(() => undefined),
-      ])
-      const current = head === record.target.head && branch === record.target.branch && identity === run.mergeTarget?.repositoryIdentity
-        ? await inspectSnapshotSource(record.target.cwd, {includeUntracked: 'all'}).catch(() => undefined) : undefined
-      const sameVersion = Boolean(current && current.head === record.target.head && !current.dirty &&
-        current.contentFingerprint === record.verification?.version?.contentFingerprint &&
-        await gitWorktreeBranch(record.target.cwd).catch(() => undefined) === record.target.branch)
-      const updated = structuredClone(record)
-      updated.targetChanged = !sameVersion
-      // The merge definitely landed if its result commit is now on the target branch, even when later commits (or an
-      // uncommitted edit) put the checkout past the exact merged version. This recovers a receipt whose write was lost.
-      const landed = !sameVersion && identity && identity === run.mergeTarget?.repositoryIdentity
-        ? await integrationBranchContains(record.target, identity).catch(() => false) : false
-      if (record.status !== 'applied' && (sameVersion || landed)) {
-        const observed = record.targetSessionId ? await this.native.observe(record.targetSessionId).catch(() => undefined) : undefined
-        updated.status = 'applied'
-        updated.appliedAt = now()
-        if (updated.verification) updated.verification = {...updated.verification, status: 'pending', evidence: undefined,
-          endSeq: undefined, verifiedAt: undefined, sourceAtSeq: observed ? lastSourceEvent(observed) ?? -1 : -1,
-          ...(landed && !sameVersion ? { note: '合入已落到目标分支，但目录已有新提交或未提交改动；请在目标分支复测。' } : {})}
-        if (!observed) updated.targetSessionId = undefined
-      }
-      if (updated.status === 'applied' && sameVersion && identity && updated.verification) {
-        const references = record.targetSessionId ? [{sessionId: record.targetSessionId, archived: false}]
-          : await this.native.readSessionReferences(record.target.cwd).catch(() => [])
-        for (const ref of references) {
-          const selectedSessionId = run.routes.find(route => route.id === record.routeId)?.sessionId
-          if (ref.archived || (ref.sessionId === selectedSessionId && !record.continuation?.completedAt)) continue
-          const source = await this.native.observe(ref.sessionId).catch(() => undefined)
-          if (!source || !within(record.target.cwd, source.cwd)) continue
-          // A newly discovered target conversation must contain evidence after the actual merge.
-          const afterTime = updated.targetSessionId ? undefined : Date.parse(updated.appliedAt ?? record.startedAt)
-          const verification = await this.verifyMergeReceipt(record.target, identity, source, updated.verification, afterTime)
-          if (!verification) continue
-          if (verification === 'target-changed') {
-            updated.targetChanged = true
-            break
-          }
-          updated.targetSessionId = ref.sessionId
-          updated.verification = verification
-          break
-        }
-      }
+      const updated = await this.receipts.refreshMerge(run, record)
       if (!isDeepStrictEqual(record, updated)) await this.mutate(id, saved => {
         const index = saved.merges?.findIndex(item => item.id === record.id) ?? -1
         if (index >= 0) saved.merges![index] = updated
@@ -7930,91 +8198,12 @@ export class ComparisonService {
 
   private async refreshSavedIntegrationReceipt(run: ComparisonRun, integration: ComparisonIntegrationRecord,
     allowRecentIntegrationCheck = false): Promise<void> {
-    const updated = await this.refreshIntegrationReceipt(run, integration, allowRecentIntegrationCheck)
+    const updated = await this.receipts.refreshIntegration(run, integration, allowRecentIntegrationCheck)
     // Compare persisted values. Optional fields cleared to undefined are omitted on disk.
     if (JSON.stringify(integration) !== JSON.stringify(updated)) await this.mutate(run.id, saved => {
       const index = saved.integrations?.findIndex(item => item.id === integration.id) ?? -1
       if (index >= 0) saved.integrations![index] = updated
     }, false, allowRecentIntegrationCheck ? 'workbench' : undefined)
-  }
-
-  private async readIntegrationTargetVersion({cwd, branch, head}: ComparisonIntegrationRecord['target']) {
-    const [currentHead, currentBranch] = await Promise.all([
-      gitWorktreeHead(cwd).catch(() => undefined),
-      gitWorktreeBranch(cwd).catch(() => undefined),
-    ])
-    if (!branch || currentHead !== head || currentBranch !== branch) return
-    const current = await inspectSnapshotSource(cwd, {includeUntracked: 'all'}).catch(() => undefined)
-    if (current?.repoRoot === cwd && current.head === head && !current.dirty && !current.untracked.length &&
-        await gitWorktreeBranch(cwd).catch(() => undefined) === branch) {
-      return {head, contentFingerprint: current.contentFingerprint}
-    }
-  }
-
-  private async refreshIntegrationReceipt(run: ComparisonRun, record: ComparisonIntegrationRecord,
-    allowRecentIntegrationCheck: boolean): Promise<ComparisonIntegrationRecord> {
-    const {cwd, head} = record.target
-    const expectedIdentity = run.mergeTarget?.repositoryIdentity
-    let verification = record.verification ?? {status: 'pending' as const, command: run.testCommand, sourceAtSeq: -1}
-    const checked = this.integrationVersionChecks.get(run.id)
-    // Git status catches normal edits immediately. Re-read raw bytes periodically because
-    // a Git-clean checkout can still change in ways Git normalizes, such as line endings.
-    const checkedAt = Date.now()
-    const currentInGit = allowRecentIntegrationCheck && expectedIdentity && record.targetChanged === false && checked?.receiptId === record.id &&
-      checked.identity === expectedIdentity && verification.version?.head === head &&
-      verification.version.contentFingerprint === checked.contentFingerprint &&
-      checkedAt >= checked.at && checkedAt - checked.at < INTEGRATION_FINGERPRINT_REFRESH_MS &&
-      await isExactMergeTarget(expectedIdentity, record.target)
-    const identity = currentInGit ? expectedIdentity : await readComparisonRepositoryIdentity(cwd).catch(() => undefined)
-    if (!identity || identity !== expectedIdentity) {
-      this.integrationVersionChecks.delete(run.id)
-      return {...record, targetSessionId: undefined, verification, targetChanged: true}
-    }
-    const observeTarget = async (sessionId: string) => {
-      if (this.host.archivedSessionIds?.()?.includes(sessionId)) return
-      const observed = await this.native.observe(sessionId).catch(() => undefined)
-      if (observed?.sessionId === sessionId && await gitWorktreeRoot(observed.cwd).catch(() => undefined) === cwd) return observed
-    }
-    const candidates = new Set([record.targetSessionId, run.entry === 'task' ? run.sourceSessionId : undefined,
-      ...run.routes.filter(route => !route.cleanedAt && (route.repoRoot ?? route.cwd) === cwd).map(route => route.sessionId)])
-    let session: Awaited<ReturnType<typeof observeTarget>>
-    for (const sessionId of candidates) {
-      if (sessionId && (session = await observeTarget(sessionId))) break
-    }
-    if (!session) {
-      for (const ref of await this.native.readSessionReferences(cwd).catch(() => [])) {
-        if (!ref.archived && !candidates.has(ref.sessionId) && (session = await observeTarget(ref.sessionId))) break
-      }
-    }
-    const cleanVersion = currentInGit ? verification.version : await this.readIntegrationTargetVersion(record.target)
-    const hadVersion = Boolean(verification.version)
-    if (cleanVersion && !verification.version) verification = {...verification, version: cleanVersion}
-    let targetChanged = !cleanVersion || cleanVersion.contentFingerprint !== verification.version?.contentFingerprint
-    if (!currentInGit) {
-      for (const [id, check] of this.integrationVersionChecks) {
-        if (checkedAt - check.at >= INTEGRATION_FINGERPRINT_REFRESH_MS) this.integrationVersionChecks.delete(id)
-      }
-      if (cleanVersion && !targetChanged) {
-        this.integrationVersionChecks.set(run.id, {receiptId: record.id, identity, contentFingerprint: cleanVersion.contentFingerprint, at: checkedAt})
-      } else this.integrationVersionChecks.delete(run.id)
-    }
-    if (targetChanged && record.continuation?.targetHead && record.continuation.targetHead !== head) {
-      return {...record, verification, targetChanged}
-    }
-    if (session) {
-      if (session.sessionId !== record.targetSessionId || !hadVersion || targetChanged || record.targetChanged) {
-        // Tests before the target was first bound or while its version was wrong cannot verify this receipt.
-        verification = {...verification, sourceAtSeq: lastSourceEvent(session) ?? -1, endSeq: undefined}
-      } else {
-        const result = await this.verifyMergeReceipt(record.target, identity, session, verification)
-        if (result === 'target-changed') {
-          this.integrationVersionChecks.delete(run.id)
-          targetChanged = true
-          verification = {...verification, sourceAtSeq: lastSourceEvent(session) ?? -1, endSeq: undefined}
-        } else if (result) verification = result
-      }
-    }
-    return {...record, targetSessionId: session?.sessionId, verification, targetChanged}
   }
 
   private candidateIntegrationTarget(run: ComparisonRun, cwd: string, branch: string): boolean {
@@ -8038,19 +8227,19 @@ export class ComparisonService {
   }
 
   private async integrationTarget(run: ComparisonRun, merge?: ComparisonMergeIntegration,
-    worktrees?: Awaited<ReturnType<typeof registeredWorktrees>>) {
+    worktrees?: Awaited<ReturnType<WorkbenchRuntime['worktrees']['registeredWorktrees']>>) {
     const target = run.mergeTarget
     const branch = merge?.targetBranch ?? target?.branch
     if (!target || !branch) throw new ComparisonError('bad-state', '工作台没有绑定可合入的目标分支。')
     const cwd = await this.checkedDirectory(merge?.targetCwd ?? target.cwd)
-    if (merge && (cwd !== merge.targetCwd || !(worktrees ?? await registeredWorktrees(target.cwd, {includeRoot: true}))
+    if (merge && (cwd !== merge.targetCwd || !(worktrees ?? await this.runtime.worktrees.registeredWorktrees(target.cwd, {includeRoot: true}))
       .some(tree => tree.path === cwd && tree.branch === branch))) {
       throw new ComparisonError('bad-state', '所选分支已不在确认的目标工作树检出，请重新选择。')
     }
     this.assertIndependentIntegrationTarget(run, cwd, branch)
     const [git, identity] = await Promise.all([
       this.inspectGit(cwd, {includeDirty: false}),
-      readComparisonRepositoryIdentity(cwd).catch(() => undefined),
+      this.runtime.snapshots.readComparisonRepositoryIdentity(cwd).catch(() => undefined),
     ])
     if (git.status !== 'ready' || !git.head || git.root !== cwd || git.branch !== branch || identity !== target.repositoryIdentity) {
       throw new ComparisonError('bad-state', `请先在工作树切回目标分支「${branch}」。`)
@@ -8059,7 +8248,7 @@ export class ComparisonService {
   }
 
   private async integrationSources(run: ComparisonRun, targetCwd: string, routeIds: unknown,
-    worktrees: Awaited<ReturnType<typeof registeredWorktrees>>) {
+    worktrees: Awaited<ReturnType<WorkbenchRuntime['worktrees']['registeredWorktrees']>>, committedOnly = false) {
     if (!Array.isArray(routeIds) || !routeIds.length || routeIds.some(id => typeof id !== 'string') ||
         new Set(routeIds).size !== routeIds.length) {
       throw new ComparisonError('bad-request', '请选择要合入的窗口。')
@@ -8076,11 +8265,11 @@ export class ComparisonService {
           throw new ComparisonError('bad-state', '所选窗口已移除、仍在运行或工作目录不可用，请重新选择。')
         }
         const cwd = await this.checkedDirectory(route.cwd)
-        const root = await gitWorktreeRoot(cwd).catch(() => undefined)
+        const root = await this.runtime.worktrees.gitWorktreeRoot(cwd).catch(() => undefined)
         const branch = root && registered.get(root)
         // The Git integration helper independently checks the live branch and
         // commit when it inspects the source before preview and before apply.
-        const commit = root && branch ? await gitWorktreeHead(root) : undefined
+        const commit = root && branch ? await this.runtime.worktrees.gitWorktreeHead(root) : undefined
         return {route, cwd, root, branch, commit}
       }))
       for (const item of batch) {
@@ -8094,7 +8283,7 @@ export class ComparisonService {
         }
         roots.add(root)
         selected.push(route)
-        sources.push({ref: route.id, label: route.title, cwd, commit, branch})
+        sources.push({ref: route.id, label: route.title, cwd, commit, branch, ...(committedOnly && {committedOnly})})
       }
     }
     return {selected, sources}
@@ -8116,13 +8305,22 @@ export class ComparisonService {
     const sessions = [...new Set([...expected.keys(), ...referenced])]
     for (let start = 0; start < sessions.length; start += INTEGRATION_READ_CONCURRENCY) {
       const batch = sessions.slice(start, start + INTEGRATION_READ_CONCURRENCY)
-      const idle = await Promise.all(batch.map(async sessionId => {
+      const problems = await Promise.all(batch.map(async sessionId => {
         const observation = await this.native.observe(sessionId).catch(() => undefined)
-        return observation && observation.sessionId === sessionId && !sourceBusy(observation) && observation.childrenKnown === true &&
-          (!expected.has(sessionId) || await this.checkedDirectory(observation.cwd).catch(() => undefined) === expected.get(sessionId))
+        const problem = this.integrationActivity(sessionId, observation)
+        if (problem || !observation) return problem
+        if (expected.has(sessionId)) {
+          const cwd = await this.checkedDirectory(observation.cwd).catch(() => undefined)
+          if (!cwd) return '无法访问会话目录，请检查工作树。'
+          if (cwd !== expected.get(sessionId)) return `工作目录已变化，当前为「${cwd}」，预期为「${expected.get(sessionId)}」。`
+        }
       }))
-      if (batch.some((sessionId, index) => !idle[index] || this.broadcastAdmissionPending(sessionId))) {
-        throw new ComparisonError('bad-state', '所选窗口或目标目录仍有任务在运行、排队，或目录已变化。请核对后再合入。')
+      for (const [index, sessionId] of batch.entries()) {
+        const reason = problems[index] ?? (this.broadcastAdmissionPending(sessionId) ? '正在提交广播消息，请稍后重试。' : undefined)
+        if (!reason) continue
+        const route = run.routes.find(item => item.sessionId === sessionId)
+        const title = route?.title || (sessionId === run.sourceSessionId ? '原会话' : undefined)
+        throw new ComparisonError('bad-state', this.integrationProblem(sessionId, reason, title))
       }
     }
   }
@@ -8159,7 +8357,7 @@ export class ComparisonService {
   }
 
   private assertAdoptedIntegrationResult(run: ComparisonRun, route: ComparisonRoute): void {
-    if (!this.versionedAdoption(run) && !this.host.adoption?.continueInIntegrationTarget) return
+    if (!this.versionedAdoption(run) && !this.policy.adoption.continueInIntegrationTarget) return
     const result = route.result ?? route.restoredResult
     if (result && result.id !== run.selection?.resultId) {
       throw new ComparisonError('comparison-stale-result', '窗口已有新回复，请先采纳当前结果，再合入或接续到主线。')
@@ -8168,7 +8366,7 @@ export class ComparisonService {
 
   private adoptedIntegrationDecision(run: ComparisonRun, routeIds: unknown, merge?: ComparisonMergeIntegration): string {
     const selection = run.selection
-    if (!this.host.adoption?.continueInIntegrationTarget || run.entry !== 'standalone' || !run.nativeWorkbench || run.chatOnly || merge ||
+    if (!this.policy.adoption.continueInIntegrationTarget || run.entry !== 'standalone' || !run.nativeWorkbench || run.chatOnly || merge ||
         !selection || !Array.isArray(routeIds) || routeIds.length !== 1 || routeIds[0] !== selection.routeId) {
       throw new ComparisonError('bad-state', '请在独立工作台中采纳一个窗口，然后接续到其原项目主线。')
     }
@@ -8180,7 +8378,7 @@ export class ComparisonService {
     const selection = run?.selection
     const route = run?.routes.find(candidate => candidate.id === selection?.routeId)
     const active = run && continuationCheckpoint(db, run.taskId)
-    if (!this.host.adoption?.continueInIntegrationTarget || !run?.nativeWorkbench || run.entry !== 'task' || run.chatOnly ||
+    if (!this.policy.adoption.continueInIntegrationTarget || !run?.nativeWorkbench || run.entry !== 'task' || run.chatOnly ||
         !selection || !route || !Array.isArray(routeIds) || routeIds.length !== 1 || routeIds[0] !== route.id ||
         selectionKey(selection) !== decisionId || selection.sessionId !== route.sessionId || active?.runId !== id ||
         active.routeId !== route.id || active.sessionId !== route.sessionId || active.decisionId !== decisionId) {
@@ -8226,7 +8424,7 @@ export class ComparisonService {
   }
 
   private async refreshIntegrationSelection(id: string, routeIds: unknown) {
-    const selected = this.host.adoption?.continueInIntegrationTarget && Array.isArray(routeIds) && routeIds.length &&
+    const selected = this.policy.adoption.continueInIntegrationTarget && Array.isArray(routeIds) && routeIds.length &&
       routeIds.every(routeId => typeof routeId === 'string') ? new Set<string>(routeIds) : undefined
     // The selected results must be current. Task activity and the exact Git
     // contents are checked independently before preview and again before writing.
@@ -8235,7 +8433,7 @@ export class ComparisonService {
   }
 
   async applyIntegration(id: string, fingerprint: string, routeIds?: unknown, merge?: ComparisonMergeIntegration,
-    continuationResultId?: string, continueInTarget = false, taskAdoptionDecisionId?: string) {
+    continuationResultId?: string, continueInTarget = false, taskAdoptionDecisionId?: string, committedOnly = false) {
     return this.locked(id, async () => {
       const run = await this.refreshIntegrationSelection(id, routeIds)
       this.requireActiveRun(run)
@@ -8253,7 +8451,7 @@ export class ComparisonService {
               prior.target.branch !== merge.targetBranch || prior.target.cwd !== merge.targetCwd))) {
           throw new ComparisonError('stale-preview', '所选窗口与本次确认不符，请重新预览。')
         }
-        if (!run.mergeTarget || !await integrationBranchContains(prior.target, run.mergeTarget.repositoryIdentity).catch(() => false)) {
+        if (!run.mergeTarget || !await this.runtime.git.integrationBranchContains(prior.target, run.mergeTarget.repositoryIdentity).catch(() => false)) {
           return {applied: false, steps: [], receipt: prior, error: '无法在目标分支确认上次合入的提交，请重新预览。'}
         }
         return {applied: true, target: prior.target, steps: prior.sources.map(source => ({ref: source.routeId,
@@ -8261,16 +8459,19 @@ export class ComparisonService {
           warning: prior.warning, receipt: prior}
       }
       const gitFingerprint = fingerprint.slice(id.length + 1).split(':', 1)[0]
-      const worktrees = run.mergeTarget ? await registeredWorktrees(run.mergeTarget.cwd, {includeRoot: true}) : []
+      const worktrees = run.mergeTarget ? await this.runtime.worktrees.registeredWorktrees(run.mergeTarget.cwd, {includeRoot: true}) : []
       const target = await this.integrationTarget(run, merge, worktrees)
-      const {selected, sources} = await this.integrationSources(run, target.checkout.cwd, routeIds, worktrees)
+      if (committedOnly && (continueInTarget || continuationResultId || merge?.decisionId || taskAdoptionDecisionId)) {
+        throw new ComparisonError('bad-state', '仅合入已提交的改动时，不能同时采纳或接续会话。')
+      }
+      const {selected, sources} = await this.integrationSources(run, target.checkout.cwd, routeIds, worktrees, committedOnly)
       const continuationSource = await this.integrationContinuationSource(run, merge, selected, sources, continuationResultId, decisionId)
       if (fingerprint !== this.integrationFingerprint(run, gitFingerprint, merge, continuationSource, adoptedDecisionId, taskAdoptionDecisionId)) {
         throw new ComparisonError('stale-preview', '合入预览已失效，请重新预览。')
       }
       await this.assertIntegrationIdle(run, selected, target.checkout.cwd, true)
       let intent: ComparisonIntegrationRecord | undefined
-      const result = await applyIntegrationGit(target.identity, target.checkout, sources, gitFingerprint,
+      const result = await this.runtime.git.applyIntegration(target.identity, target.checkout, sources, gitFingerprint,
         async (preview, destination) => {
           await this.assertIntegrationIdle(run, selected, target.checkout.cwd)
           const pending = run.integrationIntents?.find(record => record.fingerprint === fingerprint)
@@ -8325,106 +8526,270 @@ export class ComparisonService {
     })
   }
 
-  async cleanupAfterIntegration(id: string, integrationId: string): Promise<{removed: string[]; kept: Array<{routeId: string; reason: string}>}> {
+  private async cleanupContinuedIntegrationBranch(run: ComparisonRun, receipt: ComparisonIntegrationRecord,
+    route: ComparisonRoute, tree: RetainedComparisonWorktree,
+    verify: (checkout: {path: string; branch?: string; commit: string}) => Promise<void>): Promise<ComparisonDismissCleanupResult> {
+    const decisionId = receipt.continuation?.decisionId
+    if (run.entry !== 'standalone' || !receipt.continueInTarget || receipt.sources.length !== 1 || !decisionId) {
+      throw new ComparisonError('bad-state', '完成主线接续后才能清理采纳窗口的原分支。')
+    }
+    const scope = await this.completedAdoptionCleanupScope(run, route.id, decisionId, receipt.id, true)
+    const dismissal = {runId: run.id, routeId: route.id, worktreeId: tree.id}
+    const cleanupId = gitCleanupId(tree.path)
+    const result: ComparisonDismissCleanupResult = {routeId: route.id, worktreeId: tree.id, path: tree.path,
+      branch: tree.allocation?.branch, directoryRemoved: true, branchDeleted: false}
+    const branchProof = async (current: ComparisonRun, release: ReleasedGitCheckout, removed: boolean) => {
+      await verify(release)
+      const branch = await this.dismissBranchProof(current, route, release, removed, scope, undefined, tree)
+      if (branch.proof.unmergedCommits !== 0) {
+        throw new ComparisonError('stale-preview', '仍有提交未合入，原分支会保留。')
+      }
+      return branch.fingerprint
+    }
+    const saved = await this.store.readReleasedCheckout(cleanupId)
+    if (saved && isDeepStrictEqual(saved.dismissal, dismissal) && await this.reconcileGitCheckoutRelease(cleanupId, saved)) {
+      const current = await this.readRunMetadata(run.id)
+      const currentTree = current.retainedWorktrees?.find(item => item.id === tree.id && item.routeId === route.id)
+      if (!currentTree) throw new ComparisonError('stale-preview', '原工作树的清理记录已变化。')
+      const release = await this.recheckedReleasedCheckout(current, route, currentTree)
+      await verify(release)
+      if (!release.branchDeletion) throw new ComparisonError('stale-preview', '找不到原分支的清理授权。')
+      if (await this.dismissedBranchAbsent(release)) {
+        await this.finishDismissedBranch(release, true)
+        return {...result, branchDeleted: true}
+      }
+      if (release.branchDeletion.status === 'deleted') {
+        return {...result, reason: '原本地分支已重新出现，会保留。'}
+      }
+      const branchFingerprint = await branchProof(current, release, true)
+      return this.cleanupReleasedBranch(current, {routeId: route.id, worktreeId: tree.id, branchFingerprint,
+        fingerprint: recheckedBranchOnlyFingerprint(run.id, tree.id, release.fingerprint, scope)}, scope)
+    }
+    if (tree.purgedAt) throw new ComparisonError('stale-preview', '无法核对已删除工作树的原分支。')
+    await this.assertGitCheckoutIdle(tree.path)
+    const proof = this.directWorktreeCleanupOnly && this.native.releaseIdleEnvironment
+      ? await this.runtime.worktrees.createGitWorktreeRemovalLookup(run.sourceCwd).inspectForAdoption(tree.path)
+      : await this.runtime.worktrees.inspectGitWorktreeRemoval(run.sourceCwd, tree.path)
+    const release = await this.checkoutRelease(proof, [], tree.allocation)
+    const branchFingerprint = await branchProof(run, release, false)
+    await this.deleteGitProjectCheckout(run.sourceCwd, cleanupId,
+      scopedCheckoutFingerprint(run.id, tree.id, release.fingerprint, scope), undefined, async checkout => {
+        const current = await this.readRunMetadata(run.id)
+        await this.assertCleanupAlternativeTarget(current, scope)
+        const pending = await this.checkoutRelease(checkout, [], tree.allocation)
+        if (await branchProof(current, pending, false) !== branchFingerprint) {
+          throw new ComparisonError('stale-preview', '原分支已变化，会保留工作树。')
+        }
+      }, {dismissal, branchFingerprint, alternative: scope, releaseIdle: this.adoptionIdleRelease(run.id, tree, tree.path)})
+    const current = await this.readRunMetadata(run.id)
+    const currentTree = current.retainedWorktrees?.find(item => item.id === tree.id && item.routeId === route.id)
+    if (!currentTree) throw new ComparisonError('stale-preview', '原工作树的清理记录已变化。')
+    const removed = await this.recheckedReleasedCheckout(current, route, currentTree)
+    return this.completeDismissedBranch(result, removed, run.id, branchFingerprint, scope)
+  }
+
+  private async resumeAdoptionCleanups() {
+    if (this.directWorktreeCleanupOnly) this.cleanupQueue.resume((await this.store.readMetadata()).runs)
+  }
+
+  private async remainingAdoptionCheckout(id: string, integrationId: string): Promise<'tree' | 'branch' | 'none'> {
+    const run = await this.readRunMetadata(id)
+    const receipt = run.integrations?.find(record => record.id === integrationId)
+    const tree = receipt?.sources[0]?.worktree
+    if (!tree || !receipt || !run.mergeTarget?.repositoryIdentity ||
+        await this.runtime.snapshots.readComparisonRepositoryIdentity(receipt.target.cwd) !== run.mergeTarget.repositoryIdentity) {
+      throw new ComparisonError('stale-preview', '工作树所属的 Git 仓库已变化。')
+    }
+    const [directory, registrations] = await Promise.all([
+      this.runtime.filesystem.lstat(tree.path).catch(error => { if (error.code !== 'ENOENT') throw error }),
+      this.runtime.snapshots.comparisonStorageGit(receipt.target.cwd, ['worktree', 'list', '--porcelain', '-z'], {includeUserConfig: true}),
+    ])
+    const recorded = registrations.split('\0').includes('worktree ' + tree.path)
+    if (directory?.isDirectory() && recorded) return 'tree'
+    if (directory || recorded) throw new ComparisonError('stale-preview', '工作树删除状态待核对，请检查 Git 工作树登记。')
+    return (await this.runtime.worktrees.listLocalBranches(receipt.target.cwd)).includes(tree.branch) ? 'branch' : 'none'
+  }
+
+  private async writeAdoptionCleanup(id: string, job: AdoptionCleanupJob) {
+    await this.mutate(id, run => {
+      run.adoptionCleanups = [...(run.adoptionCleanups ?? []).filter(item => item.integrationId !== job.integrationId), job]
+    }, false, 'workbench')
+  }
+
+  async manageAdoptionCleanup(id: string, integrationId: string, action: string, token?: string, deleteSourceBranch = false) {
+    return this.locked(id, async () => {
+      const run = await this.readRunMetadata(id)
+      this.requireActiveRun(run)
+      const receipt = run.integrations?.find(record => record.id === integrationId)
+      if (!this.directWorktreeCleanupOnly || !this.supportsWorkbenchCleanup || !receipt?.continueInTarget ||
+          !receipt.continuation?.completedAt || !receipt.continuation.decisionId || !receipt.sources[0]?.worktree ||
+          receipt.sources.length !== 1 || run.entry !== 'standalone') throw new ComparisonError('bad-state', '无法核对采纳记录。')
+      const prior = run.adoptionCleanups?.find(item => item.integrationId === integrationId)
+      if (action === 'start' && deleteSourceBranch && prior) {
+        this.cleanupQueue.schedule(id, prior)
+        return prior
+      }
+      if (action === 'start' ? !deleteSourceBranch || token !== undefined :
+          !prior || prior.token !== token || !['waiting','blocked'].includes(prior.state) ||
+          !((action === 'keep' && prior.state === 'blocked') || (action === 'retry' && deleteSourceBranch))) {
+        throw new ComparisonError('stale-preview', '清理状态已变化，请刷新后再试。')
+      }
+      const remaining = action === 'keep' ? await this.remainingAdoptionCheckout(id, integrationId) : undefined
+      const job: AdoptionCleanupJob = {integrationId, token:randomUUID(), started:Date.now(), attempts:0,
+        state:remaining === 'none' ? 'done' : remaining ? 'kept' : 'waiting',
+        branchOnly:remaining ? remaining !== 'tree' : prior?.branchOnly}
+      await this.writeAdoptionCleanup(id, job)
+      if (prior) this.cleanupQueue.cancel(prior.token)
+      if (job.state !== 'waiting') return job
+      // Persist intent for crash recovery, but await the first attempt in this request.
+      return this.locked('worktree:allocation', () => this.cleanupQueue.finish(id, job))
+    })
+  }
+
+  async cleanupAfterIntegration(id: string, integrationId: string, deleteSourceBranch = false): Promise<{
+    removed: string[]; kept: Array<{routeId: string; reason: string}>; branchesDeleted?: string[]
+  }> {
     if (!this.supportsWorkbenchCleanup) throw new ComparisonError('bad-state', '当前宿主未启用合入后的工作树清理。')
+    return this.locked(id, () => this.locked('worktree:allocation', () =>
+      this.cleanupAfterIntegrationLocked(id, integrationId, deleteSourceBranch)))
+  }
+
+  private async cleanupAfterIntegrationLocked(id: string, integrationId: string, deleteSourceBranch: boolean) {
+    const run = await this.readRunMetadata(id)
+    this.requireActiveRun(run)
+    this.assertDirectCleanupArchive(run, false)
+    const receipt = run.integrations?.find(record => record.id === integrationId)
+    const identity = run.mergeTarget?.repositoryIdentity
+    if (!receipt || !identity) throw new ComparisonError('not-found', '找不到已完成的合入记录。', 404)
+    const assertMerged = async () => {
+      if (receipt.after !== receipt.target.head || !await this.runtime.git.integrationBranchContains(receipt.target, identity).catch(() => false)) {
+        throw new ComparisonError('stale-preview', '目标分支已变化，无法确认本次合入的提交。')
+      }
+    }
+    await assertMerged()
+    const removed: string[] = []
+    const kept: Array<{routeId: string; reason: string}> = []
+    const branchesDeleted: string[] = []
+    for (const source of receipt.sources) {
+      try {
+        if (source.included && (!receipt.continueInTarget || receipt.before !== receipt.after)) {
+          throw new ComparisonError('bad-state', '此窗口的提交已由其他所选窗口带入，工作树会保留。')
+        }
+        const binding = source.worktree
+        const handoff = receipt.continuationSource?.routeId === source.routeId ? receipt.continuationSource : undefined
+        const continuation = handoff && receipt.continuation
+        if (!continuation?.completedAt && (receipt.continueInTarget || handoff?.resultId || continuation)) {
+          throw new ComparisonError('busy', '请先完成对话接续，原工作树会保留。')
+        }
+        const current = await this.readRunMetadata(id)
+        let route = current.routes.find(candidate => candidate.id === source.routeId)
+        if (!binding || !route || within(binding.path, receipt.target.cwd)) {
+          throw new ComparisonError('stale-preview', '无法核实本次合入时的工作树，目录会保留。')
+        }
+        // A finished handoff now runs in the target; its old checkout belongs to the saved attempt.
+        const retained = continuation?.completedAt && continuation.sourceSessionId === binding.sessionId &&
+          handoff?.sessionId === binding.sessionId && handoff.attempt === binding.attempt &&
+          route.priorAttempts?.some(attempt => attempt.sessionId === binding.sessionId && attempt.cwd === binding.cwd &&
+            attempt.branch === binding.branch)
+          ? current.retainedWorktrees?.find(tree => tree.routeId === source.routeId && tree.sessionId === binding.sessionId &&
+            tree.path === binding.path && tree.cwd === binding.cwd && tree.routeKey === `${source.routeId}-${binding.attempt}`)
+          : undefined
+        const allocation = retained ? retained.allocation : route.allocatedWorktree
+        if ((!retained && (route.detachedAt || route.sessionId !== binding.sessionId || route.attempt !== binding.attempt ||
+            route.repoRoot !== binding.path || route.cwd !== binding.cwd)) ||
+            !allocation?.linked?.ready || allocation.path !== binding.path || allocation.branch !== binding.branch) {
+          throw new ComparisonError('stale-preview', '无法核实本次合入时的工作树，目录会保留。')
+        }
+        if (retained?.directDeleteIntent || retained?.quarantinePath || retained?.recyclePending) {
+          throw new ComparisonError('busy', '此工作树另有未完成的清理，请先核对。')
+        }
+        if (!retained && route.directDeleteIntent) {
+          await this.reconcileDirectDelete(id, route.id)
+          route = (await this.readRunMetadata(id)).routes.find(candidate => candidate.id === source.routeId)!
+          if (route.directDeleteIntent) throw new ComparisonError('busy', '上次删除的状态待核对，请先刷新工作台。')
+        }
+        const verify = async (proof: {path: string; branch?: string; commit: string}) => {
+          if (proof.path !== binding.path || proof.branch !== binding.branch || proof.commit !== source.commit ||
+              !await this.runtime.snapshots.comparisonStorageGit(receipt.target.cwd, ['merge-base', '--is-ancestor', source.commit, receipt.after])
+                .then(() => true, () => false)) {
+            throw new ComparisonError('stale-preview', '窗口分支已有变化，或无法确认该提交已合入。')
+          }
+          await assertMerged()
+        }
+        if (deleteSourceBranch) {
+          if (!retained) throw new ComparisonError('stale-preview', '无法核对已接续窗口的原工作树。')
+          const cleaned = await this.cleanupContinuedIntegrationBranch(current, receipt, route, retained, verify)
+          if (cleaned.directoryRemoved) removed.push(source.routeId)
+          if (cleaned.branchDeleted) branchesDeleted.push(source.routeId)
+          else kept.push({routeId: source.routeId, reason: cleaned.reason ?? '原本地分支仍保留。'})
+          continue
+        }
+        if (!(retained ? retained.purgedAt : route.purgedAt)) {
+          const cleanupId = gitCleanupId(binding.path)
+          const released = retained ? await this.store.readReleasedCheckout(cleanupId) : route.releasedWorktree
+          if (released) await verify(released)
+          let fingerprint = released?.fingerprint
+          if (!fingerprint) {
+            const [item] = (await this.previewGitProjectCleanup(current.sourceCwd, cleanupId, allocation)).items
+            if (!item?.canRemove || !item.fingerprint) throw new ComparisonError('stale-preview', item?.reason ?? 'Git 工作树登记已变化。')
+            fingerprint = item.fingerprint
+          }
+          await this.deleteGitProjectCheckout(current.sourceCwd, cleanupId, fingerprint, undefined, async proof => {
+            this.assertCheckoutAllocation(proof, await this.runtime.worktrees.readWorktreeRepositoryEvidence(proof.repository), allocation)
+            await verify(proof)
+          })
+          if (retained) await this.mutate(id, saved => this.updateRetainedWorktree(saved, retained.id, {
+            purgedAt: now(), directoryReleased: true, directDeleteFingerprint: fingerprint,
+          }), false, 'workbench')
+        }
+        removed.push(source.routeId)
+      } catch (error) {
+        kept.push({routeId: source.routeId, reason: message(error)})
+      }
+    }
+    return {removed, kept, ...(deleteSourceBranch && {branchesDeleted})}
+  }
+
+  async checkoutIntegrationTarget(id: string, branch: string) {
     return this.locked(id, () => this.locked('worktree:allocation', async () => {
       const run = await this.readRunMetadata(id)
       this.requireActiveRun(run)
-      this.assertDirectCleanupArchive(run, false)
-      const receipt = run.integrations?.find(record => record.id === integrationId)
-      const identity = run.mergeTarget?.repositoryIdentity
-      if (!receipt || !identity) throw new ComparisonError('not-found', '找不到已完成的合入记录。', 404)
-      const assertMerged = async () => {
-        if (receipt.after !== receipt.target.head || !await integrationBranchContains(receipt.target, identity).catch(() => false)) {
-          throw new ComparisonError('stale-preview', '目标分支已变化，无法确认本次合入的提交。')
-        }
+      this.requireEditableCheckout(run)
+      const target = run.mergeTarget
+      if (!run.nativeWorkbench || !target || branch === 'HEAD' || branch.startsWith('-') ||
+          !branch || !(await this.runtime.worktrees.listLocalBranches(target.cwd)).includes(branch) ||
+          await this.runtime.snapshots.readComparisonRepositoryIdentity(target.cwd) !== target.repositoryIdentity) {
+        throw new ComparisonError('bad-state', '请重新核对项目和本地分支。')
       }
-      await assertMerged()
-      const removed: string[] = []
-      const kept: Array<{routeId: string; reason: string}> = []
-      for (const source of receipt.sources) {
-        try {
-          if (source.included && (!receipt.continueInTarget || receipt.before !== receipt.after)) {
-            throw new ComparisonError('bad-state', '此窗口的提交已由其他所选窗口带入，工作树会保留。')
-          }
-          const binding = source.worktree
-          const handoff = receipt.continuationSource?.routeId === source.routeId ? receipt.continuationSource : undefined
-          const continuation = handoff && receipt.continuation
-          if (!continuation?.completedAt && (receipt.continueInTarget || handoff?.resultId || continuation)) {
-            throw new ComparisonError('busy', '请先完成对话接续，原工作树会保留。')
-          }
-          const current = await this.readRunMetadata(id)
-          let route = current.routes.find(candidate => candidate.id === source.routeId)
-          if (!binding || !route || within(binding.path, receipt.target.cwd)) {
-            throw new ComparisonError('stale-preview', '无法核实本次合入时的工作树，目录会保留。')
-          }
-          // A finished handoff now runs in the target; its old checkout belongs to the saved attempt.
-          const retained = continuation?.completedAt && continuation.sourceSessionId === binding.sessionId &&
-            handoff?.sessionId === binding.sessionId && handoff.attempt === binding.attempt &&
-            route.priorAttempts?.some(attempt => attempt.sessionId === binding.sessionId && attempt.cwd === binding.cwd &&
-              attempt.branch === binding.branch)
-            ? current.retainedWorktrees?.find(tree => tree.routeId === source.routeId && tree.sessionId === binding.sessionId &&
-              tree.path === binding.path && tree.cwd === binding.cwd && tree.routeKey === `${source.routeId}-${binding.attempt}`)
-            : undefined
-          const allocation = retained ? retained.allocation : route.allocatedWorktree
-          if ((!retained && (route.detachedAt || route.sessionId !== binding.sessionId || route.attempt !== binding.attempt ||
-              route.repoRoot !== binding.path || route.cwd !== binding.cwd)) ||
-              !allocation?.linked?.ready || allocation.path !== binding.path || allocation.branch !== binding.branch) {
-            throw new ComparisonError('stale-preview', '无法核实本次合入时的工作树，目录会保留。')
-          }
-          if (retained?.directDeleteIntent || retained?.quarantinePath || retained?.recyclePending) {
-            throw new ComparisonError('busy', '此工作树另有未完成的清理，请先核对。')
-          }
-          if (!retained && route.directDeleteIntent) {
-            await this.reconcileDirectDelete(id, route.id)
-            route = (await this.readRunMetadata(id)).routes.find(candidate => candidate.id === source.routeId)!
-            if (route.directDeleteIntent) throw new ComparisonError('busy', '上次删除的状态待核对，请先刷新工作台。')
-          }
-          if (!(retained ? retained.purgedAt : route.purgedAt)) {
-            const cleanupId = gitCleanupId(binding.path)
-            const released = retained ? (await this.store.readMetadata()).releasedGitCheckouts?.[cleanupId] : route.releasedWorktree
-            const verify = async (proof: {path: string; branch?: string; commit: string}) => {
-              if (proof.path !== binding.path || proof.branch !== binding.branch || proof.commit !== source.commit ||
-                  !await comparisonStorageGit(receipt.target.cwd, ['merge-base', '--is-ancestor', source.commit, receipt.after])
-                    .then(() => true, () => false)) {
-                throw new ComparisonError('stale-preview', '窗口分支已有变化，或无法确认该提交已合入。')
-              }
-              await assertMerged()
-            }
-            if (released) await verify(released)
-            let fingerprint = released?.fingerprint
-            if (!fingerprint) {
-              const [item] = (await this.previewGitProjectCleanup(current.sourceCwd, cleanupId, allocation)).items
-              if (!item?.canRemove || !item.fingerprint) throw new ComparisonError('stale-preview', item?.reason ?? 'Git 工作树登记已变化。')
-              fingerprint = item.fingerprint
-            }
-            await this.deleteGitProjectCheckout(current.sourceCwd, cleanupId, fingerprint, undefined, async proof => {
-              this.assertCheckoutAllocation(proof, await readWorktreeRepositoryEvidence(proof.repository), allocation)
-              await verify(proof)
-            })
-            if (retained) await this.mutate(id, saved => this.updateRetainedWorktree(saved, retained.id, {
-              purgedAt: now(), directoryReleased: true, directDeleteFingerprint: fingerprint,
-            }), false, 'workbench')
-          }
-          removed.push(source.routeId)
-        } catch (error) {
-          kept.push({routeId: source.routeId, reason: message(error)})
-        }
-      }
-      return {removed, kept}
+      const root = target.cwd
+      const trees = await this.runtime.worktrees.listWorktrees(root)
+      if (trees.some(tree => tree.branch === branch)) throw new ComparisonError('bad-state', '分支已经检出，请重新预检。')
+      const project = await this.primaryCheckoutProjectRoot(run, root)
+      this.assertIndependentIntegrationTarget(run, project, branch)
+      const commit = await this.runtime.git.runGitText(root, ['rev-parse', '--verify', '--end-of-options', 'refs/heads/' + branch])
+      const {path} = await this.worktreeDestination(run, root, project,
+        {title: '合入目标', createdAt: now(), suffix: randomUUID().slice(0, 12)})
+      this.assertIndependentIntegrationTarget(run, path, branch)
+      // Like a manually created worktree this is owned by the repository. Never add it
+      // to candidate cleanup or switch an existing working directory.
+      await this.runtime.worktrees.recreateReleasedWorktree(root,
+        {path, branch, commit, repositoryIdentity: target.repositoryIdentity}, path)
+      return (await this.integrationTarget(run, {targetCwd:path, targetBranch:branch})).checkout
     }))
   }
 
   async previewIntegration(id: string, routeIds?: unknown, merge?: ComparisonMergeIntegration,
-    continuationResultId?: string, continueInTarget = false, beforeAdoption = false, taskAdoptionDecisionId?: string): Promise<IntegrationPreview> {
+    continuationResultId?: string, continueInTarget = false, beforeAdoption = false, taskAdoptionDecisionId?: string, committedOnly = false): Promise<IntegrationPreview> {
     return this.locked(id, async () => {
-      const run = await this.refreshIntegrationSelection(id, routeIds)
+      const targetsOnly = Array.isArray(routeIds) && routeIds.length === 0 && !merge?.decisionId &&
+        !continuationResultId && !continueInTarget && !beforeAdoption && taskAdoptionDecisionId === undefined
+      const run = targetsOnly ? await this.readRunMetadata(id) : await this.refreshIntegrationSelection(id, routeIds)
       this.requireActiveRun(run)
       const empty: IntegrationPreview = {target: {cwd: merge?.targetCwd ?? run.mergeTarget?.cwd ?? run.sourceCwd,
-        branch: merge?.targetBranch, head: ''},
+        branch: merge?.targetBranch ?? run.mergeTarget?.branch, head: ''},
         steps: [], canApply: false, fingerprint: ''}
       try {
-        if (beforeAdoption && (!continueInTarget || !this.host.adoption?.continueInIntegrationTarget ||
+        if (beforeAdoption && (!continueInTarget || !this.policy.adoption.continueInIntegrationTarget ||
             run.entry !== 'standalone' || !run.nativeWorkbench || run.chatOnly || merge ||
             !Array.isArray(routeIds) || routeIds.length !== 1)) {
           throw new ComparisonError('bad-state', '请在独立工作台中选择一个窗口预览合入主线。')
@@ -8432,30 +8797,41 @@ export class ComparisonService {
         const adoptedDecisionId = continueInTarget && !beforeAdoption ? this.adoptedIntegrationDecision(run, routeIds, merge) : undefined
         await this.checkTaskIntegrationAdoption(run, routeIds, taskAdoptionDecisionId, merge,
           continueInTarget || beforeAdoption || Boolean(continuationResultId))
-        const worktrees = run.mergeTarget ? await registeredWorktrees(run.mergeTarget.cwd, {includeRoot: true}) : []
+        const worktrees = run.mergeTarget ? await this.runtime.worktrees.registeredWorktrees(run.mergeTarget.cwd, {includeRoot: true}) : []
         if (run.mergeTarget) {
           const ids = Array.isArray(routeIds) ? routeIds : []
           const routes = run.routes.filter(route => ids.includes(route.id))
           const sourceBranches = new Set(routes.map(route => route.branch))
           const sourceRoots = new Set(routes.map(route => route.repoRoot ?? route.cwd))
+          if (run.nativeWorkbench && !beforeAdoption && !continueInTarget && !merge?.decisionId && !taskAdoptionDecisionId) {
+            const checked = new Set(worktrees.map(tree => tree.branch))
+            const root = run.mergeTarget.cwd
+            empty.availableBranches = (await this.runtime.worktrees.listLocalBranches(root)).filter(branch =>
+              branch !== 'HEAD' && !branch.startsWith('-') && !checked.has(branch) && !sourceBranches.has(branch) &&
+              !this.candidateIntegrationTarget(run, root, branch))
+          }
           empty.targets = worktrees.flatMap(tree => tree.branch && !sourceBranches.has(tree.branch) && !sourceRoots.has(tree.path) &&
             !this.candidateIntegrationTarget(run, tree.path, tree.branch)
             ? [{cwd: tree.path, branch: tree.branch}] : [])
         }
         const target = await this.integrationTarget(run, merge, worktrees)
-        const {selected, sources} = await this.integrationSources(run, target.checkout.cwd, routeIds, worktrees)
+        if (targetsOnly) return {...empty, target: target.checkout}
+        if (committedOnly && (beforeAdoption || continueInTarget || continuationResultId || merge?.decisionId || taskAdoptionDecisionId)) {
+          throw new ComparisonError('bad-state', '仅合入已提交的改动时，不能同时采纳或接续会话。')
+        }
+        const {selected, sources} = await this.integrationSources(run, target.checkout.cwd, routeIds, worktrees, committedOnly)
         const continuationSource = await this.integrationContinuationSource(run, merge, selected, sources, continuationResultId,
           adoptedDecisionId ?? merge?.decisionId)
         await this.assertIntegrationIdle(run, selected, target.checkout.cwd)
-        const preview = await previewIntegrationGit(target.identity, target.checkout, sources, Boolean(continuationSource && !merge?.decisionId), continueInTarget)
+        const preview = await this.runtime.git.previewIntegration(target.identity, target.checkout, sources, Boolean(continuationSource && !merge?.decisionId), continueInTarget)
         if (preview.uncommitted) {
           const cwd = preview.uncommitted.cwd
           const sessionId = selected.find(route => route.cwd === cwd)?.sessionId ??
             (await this.native.readSessionReferences(cwd).catch(() => [])).find(ref => !ref.archived)?.sessionId
           preview.uncommitted.sessionId = sessionId
         }
-        return {...preview, targets: empty.targets,
-          ...(preview.canApply && (continueInTarget || (this.host.adoption?.continueInIntegrationTarget && run.nativeWorkbench && run.entry === 'task')) &&
+        return {...preview, targets: empty.targets, availableBranches: empty.availableBranches,
+          ...(preview.canApply && (continueInTarget || (this.policy.adoption.continueInIntegrationTarget && run.nativeWorkbench && run.entry === 'task')) &&
             {gitFingerprint: preview.fingerprint}),
           fingerprint: preview.canApply && !beforeAdoption
             ? this.integrationFingerprint(run, preview.fingerprint, merge, continuationSource, adoptedDecisionId, taskAdoptionDecisionId) : ''}
@@ -8522,7 +8898,7 @@ export class ComparisonService {
       if (decisionId) this.assertAdoptedIntegrationResult(run, route)
       else this.assertIntegrationAdoptionResult(run, route)
       const target = receipt.target
-      const head = await readMergedCheckoutHead(repoIdentity, {...target, head: receipt.continuation?.targetHead ?? target.head})
+      const head = await this.runtime.git.readMergedCheckoutHead(repoIdentity, {...target, head: receipt.continuation?.targetHead ?? target.head})
       if (!head) throw new ComparisonError('source-changed', '请确认目标工作树干净，且检出的目标分支仍包含已确认的提交。')
       return {...target, head}
     })
@@ -8543,7 +8919,7 @@ export class ComparisonService {
       const boundTarget = {...target, head: continuation?.targetHead ?? target.head}
       const continuationTarget = {...target, head: confirmedHead ?? target.head}
       const checkTarget = async () => {
-        if (!await isExactMergeTarget(repoIdentity, continuationTarget)) {
+        if (!await this.runtime.git.isExactMergeTarget(repoIdentity, continuationTarget)) {
           throw new ComparisonError('source-changed', '目标分支、提交或文件已变化。请核对目标工作树和当前提交后重试。')
         }
       }
@@ -8558,7 +8934,7 @@ export class ComparisonService {
         if (resumed.sessionId !== sessionId || resumed.cwd !== target.cwd) {
           throw new ComparisonError('source-changed', '接续会话的目录已变化。')
         }
-        if (!await readMergedCheckoutHead(repoIdentity, boundTarget)) {
+        if (!await this.runtime.git.readMergedCheckoutHead(repoIdentity, boundTarget)) {
           throw new ComparisonError('source-changed', '接续会话所在的目标分支或工作树已变化。')
         }
         await this.restoreContinuationPermissions()
@@ -8581,7 +8957,7 @@ export class ComparisonService {
       }
       checkSourceBinding(route)
       if (confirmedHead) {
-        if (confirmedHead !== await readMergedCheckoutHead(repoIdentity, boundTarget)) {
+        if (confirmedHead !== await this.runtime.git.readMergedCheckoutHead(repoIdentity, boundTarget)) {
           throw new ComparisonError('source-changed', '当前目标提交与确认时不符。请重新核对当前提交。')
         }
       } else {
@@ -8590,17 +8966,20 @@ export class ComparisonService {
       }
       await checkSource(true)
       const sourceCheckout = {cwd: route.repoRoot ?? source.cwd, branch: source.branch, head: source.head}
-      if (!await isExactMergeTarget(repoIdentity, sourceCheckout)) {
+      if (!await this.runtime.git.isExactMergeTarget(repoIdentity, sourceCheckout)) {
         throw new ComparisonError('source-changed', '原窗口的工作树、分支或提交已变化，请在原对话中核对。')
       }
       const events = await this.native.readDurableEvents(sourceSessionId)
-      const atSeq = events.reduce((previous, event) => event.type === 'workspace/changes' ? previous : event.seq, -1)
+      const atSeq = this.continuationBoundary(events, continuation?.atSeq)
       if (atSeq < 0) throw new ComparisonError('bad-state', '所选对话没有可接续的完整历史。')
       validateBoundary(events, atSeq)
       const prefix = events.slice(0, atSeq + 1)
       const historyFingerprint = createHash('sha256').update(JSON.stringify(prefix)).digest('hex')
       const model = await this.native.readSelectedModel(sourceSessionId)
-      if (continuation && (continuation.atSeq !== atSeq || !isDeepStrictEqual(continuation.model, model) ||
+      if (continuation && !isDeepStrictEqual(continuation.model, model)) {
+        throw new ComparisonError('source-changed', '原窗口的模型已更换或暂不可用。请恢复原模型后重试接续。', 409)
+      }
+      if (continuation && (continuation.atSeq !== atSeq ||
           (continuation.historyFingerprint && continuation.historyFingerprint !== historyFingerprint))) {
         throw new ComparisonError('source-changed', '接续期间原对话有新进度，已保留原对话。')
       }
@@ -8628,7 +9007,7 @@ export class ComparisonService {
       }
 
       // Each capture owns a snapshot ID so a checkout race cannot bind a retry to a different commit.
-      const snapshot = await captureCommittedComparisonSnapshot(target.cwd)
+      const snapshot = await this.runtime.snapshots.captureCommittedComparisonSnapshot(target.cwd)
       if (snapshot.baseCommit !== continuationTarget.head || snapshot.repositoryIdentity !== repoIdentity) {
         throw new ComparisonError('source-changed', '目标版本已变化，请先核对合入后的目标目录。')
       }
@@ -8645,12 +9024,12 @@ export class ComparisonService {
       const latestModel = await this.native.readSelectedModel(sourceSessionId)
       if (resumed.sessionId !== sessionId || resumed.cwd !== target.cwd ||
           !isDeepStrictEqual(latest.slice(0, atSeq + 1), prefix) ||
-          latest.slice(atSeq + 1).some(event => event.type !== 'workspace/changes') ||
-          !isDeepStrictEqual(latestModel, pending.model) || !await isExactMergeTarget(repoIdentity, sourceCheckout)) {
+          latest.slice(atSeq + 1).some(event => this.continuationProgress(event)) ||
+          !isDeepStrictEqual(latestModel, pending.model) || !await this.runtime.git.isExactMergeTarget(repoIdentity, sourceCheckout)) {
         throw new ComparisonError('source-changed', '无法确认接续目录，或原对话有新进度。原对话已保留。')
       }
       const replyBoundaries = !decisionId ? await this.captureAdoptionReplyBoundaries(run) : undefined
-      const updated = await withTargetWorktreeLock(target.cwd, async () => {
+      const updated = await this.runtime.git.withTargetWorktreeLock(target.cwd, async () => {
         await checkSource()
         await checkTarget()
         return this.store.update(db => {
@@ -8698,10 +9077,8 @@ export class ComparisonService {
     const sameDirectory = source?.cwd === run.sourceCwd
     const sourceAtSeq = Math.max(intent.sourceAtSeq, (source && lastSourceEvent(source)) ?? -1)
     const snapshot = sameDirectory && source && !sourceBusy(source) && source.childrenKnown === true
-      ? await inspectSnapshotSource(run.sourceCwd, {includeUntracked: 'all'}).catch(() => undefined) : undefined
-    const testCommand = run.testCommand || result.tests.find(test => test.provenance?.standalone &&
-      (test.status === 'passed' || test.status === 'failed'))?.command
-    const verification: ComparisonMainlineVerification = {status: 'pending', command: testCommand, sourceAtSeq,
+      ? await this.runtime.snapshots.inspectSnapshotSource(run.sourceCwd, {includeUntracked: 'all'}).catch(() => undefined) : undefined
+    const verification: ComparisonMainlineVerification = {status: 'pending', command: run.testCommand, sourceAtSeq,
       version: snapshot && {head: snapshot.head, contentFingerprint: snapshot.contentFingerprint},
       note: !snapshot ? '暂时无法确认应用后的目标代码版本。' : undefined}
     const continued = await this.recordMainlineSelection(run, {intent, continueMainline: sameDirectory,
@@ -8719,7 +9096,7 @@ export class ComparisonService {
     const route = run.routes.find(candidate => candidate.id === intent.routeId)
     const stored = route && this.findResult(route, intent.resultId)
     const baseline = stored && routeBaseline(run, stored.attempt, stored.result)
-    const status = baseline && stored.result.snapshot ? await checkComparisonApplication(baseline,
+    const status = baseline && stored.result.snapshot ? await this.runtime.git.checkComparisonApplication(baseline,
       stored.result.snapshot as ComparisonSnapshot, run.sourceCwd, intent.gitFingerprint) : 'uncertain'
     if (status === 'applied' && stored) {
       await this.finishMainlineApplication(run, intent, stored.result, true)
@@ -8740,9 +9117,9 @@ export class ComparisonService {
 
   async previewApplication(id: string, routeId: string, resultId: string, toMainline = false) {
     const {run,result,baseline,targetSessionId,targetName}=await this.applicationContext(id,routeId,resultId,toMainline)
-    const preview=await previewComparisonApplication(baseline,result.snapshot as ComparisonSnapshot,run.sourceCwd)
+    const preview=await this.runtime.git.previewComparisonApplication(baseline,result.snapshot as ComparisonSnapshot,run.sourceCwd)
     const [source, targetBranch] = await Promise.all([this.native.observe(targetSessionId),
-      gitWorktreeBranch(run.sourceCwd).catch(() => undefined)])
+      this.runtime.worktrees.gitWorktreeBranch(run.sourceCwd).catch(() => undefined)])
     const reason = run.applicationIntent ? '上次应用的写入结果待核对，请先检查目标文件。'
       : source.cwd !== run.sourceCwd ? `${targetName}的目录已变化，请重新核对目标。`
       : source.childrenKnown !== true ? `${targetName}的子任务状态未确认，暂不能应用代码。`
@@ -8764,7 +9141,7 @@ export class ComparisonService {
       }
       const operation: {intent?: ComparisonApplicationIntent} = {}
       await assertSourceIdle()
-      const applied = {...await applyComparisonApplication(baseline, result.snapshot as ComparisonSnapshot,
+      const applied = {...await this.runtime.git.applyComparisonApplication(baseline, result.snapshot as ComparisonSnapshot,
         run.sourceCwd, fingerprint, async gitFingerprint => {
           const source = await assertSourceIdle()
           if (!toMainline) return

@@ -1,3 +1,4 @@
+import { containsPath, isAbsentError } from './path-utils.js'
 import { createHash } from 'node:crypto'
 import { constants, type BigIntStats } from 'node:fs'
 import { chmod, lstat, mkdir, mkdtemp, open, readFile, realpath, rename, rm, unlink, writeFile } from 'node:fs/promises'
@@ -5,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, sep, win32 } from 'node:path'
 import { comparisonSnapshotLimits, comparisonStorageGit, readComparisonRepositoryIdentity } from './comparison-snapshot.js'
 import { ComparisonError } from './comparison-helpers.js'
+import { withoutCheckoutFilters } from './git-checkout.js'
 
 export interface WorkbenchGitState {
   status: 'ready' | 'missing' | 'unborn'
@@ -46,21 +48,11 @@ function useGit(cwd: string, gitDirectory?: string, worktree?: string): Git {
   return (args, options) => comparisonStorageGit(cwd, [...context, ...args], {includeUserConfig: true, ...options})
 }
 
-function absent(error: unknown): boolean {
-  const code = (error as NodeJS.ErrnoException)?.code
-  return code === 'ENOENT' || code === 'ENOTDIR'
-}
-
 async function exists(path: string): Promise<boolean> {
   return lstat(path).then(() => true, error => {
-    if (absent(error)) return false
+    if (isAbsentError(error)) return false
     throw error
   })
-}
-
-function within(root: string, directory: string): boolean {
-  const path = relative(root, directory)
-  return !isAbsolute(path) && path !== '..' && !path.startsWith('..' + sep)
 }
 
 function records(value: string): string[] {
@@ -85,7 +77,7 @@ export async function inspectWorkbenchGit(directory: string, {includeDirty = tru
     if (await exists(join(cwd, '.git'))) throw new Error('当前项目的 Git 信息无法读取，请先在 Git 中核对。')
     return {status: 'missing', cwd, root: cwd}
   }
-  if (!within(root, cwd)) throw new Error('当前目录不在 Git 工作区内。')
+  if (!containsPath(root, cwd)) throw new Error('当前目录不在 Git 工作区内。')
   const git = useGit(root)
   const [ref, head] = await Promise.all([
     git(['symbolic-ref', '--quiet', 'HEAD']).catch(() => ''),
@@ -93,7 +85,9 @@ export async function inspectWorkbenchGit(directory: string, {includeDirty = tru
   ])
   const branch = ref ? branchName(ref) : undefined
   if (gitOid.test(head)) {
-    const dirty = includeDirty ? Boolean(await git(['status', '--porcelain=v1', '-z', '--untracked-files=normal'])) : undefined
+    const dirty = includeDirty
+      ? Boolean(await git([...(await withoutCheckoutFilters(root)), 'status', '--porcelain=v1', '-z', '--untracked-files=normal']))
+      : undefined
     return {status: 'ready', cwd, root, branch, head, dirty}
   }
   if (!branch || (await git(['for-each-ref', '--format=%(refname)', '--', ref])).split('\n').includes(ref)) {
@@ -126,7 +120,7 @@ async function readInitialFile(root: string, path: string, keepData = false): Pr
 } | undefined> {
   const target = join(root, path)
   const before = await lstat(target, {bigint: true}).catch(error => {
-    if (absent(error)) return undefined
+    if (isAbsentError(error)) return undefined
     throw error
   })
   if (!before?.isFile() || before.size > comparisonSnapshotLimits.fileBytes || await realpath(dirname(target)) !== dirname(target)) return
@@ -314,7 +308,7 @@ async function publishUnborn(state: WorkbenchGitState & {status: 'unborn'}, git:
     if (verified.fingerprint !== fingerprint) throw new Error('项目文件或暂存区已变化，请重新预览。')
     const next = join(scratch, 'next-index')
     const previous = await readFile(index).catch(error => {
-      if (absent(error)) return undefined
+      if (isAbsentError(error)) return undefined
       throw error
     })
     const newlyStaged = entries.filter(entry => !entry.alreadyStaged)

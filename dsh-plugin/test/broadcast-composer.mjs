@@ -264,3 +264,69 @@ test('native dictation edits the captured broadcast selection and detects a chan
   assert.equal(find(VoiceComposer({...props, textOnly: true}), VoiceInput), undefined)
   assert.equal(find(VoiceComposer({...props, nativeInput: true}), VoiceInput), undefined)
 })
+
+test('IME preedit stays local across rerenders, blocks submission and commits the final DOM text', async () => {
+  for (const textOnly of [true, false]) {
+    let index = 0
+    const slots = []
+    const writes = [], sends = []
+    const view = createBroadcastComposer({
+      createElement(type, props, ...children) { return {type, props, children} },
+      useEffect() {},
+      useRef(value) { return slots[index++] ??= {current:value} },
+      useState(value) {
+        const i = index++
+        if (!(i in slots)) slots[i] = value
+        return [slots[i], next => { slots[i] = next }]
+      },
+    })
+    const props = {text:'已有', textOnly, files:[], busy:false, selectedPaneIds:['a'],
+      recipients:[{id:'a', title:'A'}], onTextChange(value) { writes.push(value); props.text = value },
+      onSend(mode) { sends.push(mode) }}
+    function render() {
+      index = 0
+      const form = view(props)
+      return {form:form.props, field:form.children.find(item => item?.type === 'textarea').props}
+    }
+    const event = {currentTarget:{value:'已有'}, preventDefault() {}}
+    render().field.onCompositionStart(event)
+    event.currentTarget.value = '已有语'
+    render().field.onChange({...event, nativeEvent:{isComposing:true}})
+    assert.equal(render().field.value, '已有语')
+    assert.deepEqual(writes, [])
+    render().form.onSubmit(event)
+    render().field.onKeyDown({...event, key:'Enter'})
+    event.currentTarget.value = '已有语音'
+    render().field.onCompositionEnd(event)
+    render().field.onKeyDown({...event, key:'Enter'})
+    await Promise.resolve()
+    render().field.onChange(event)
+    assert.deepEqual(writes, ['已有语音'])
+    render().field.onKeyDown({...event, key:'Process'})
+    render().field.onKeyDown({...event, key:'Enter', keyCode:229})
+    assert.deepEqual(sends, [])
+    render().field.onKeyDown({...event, key:'Enter'})
+    assert.deepEqual(sends, ['queue'])
+    event.currentTarget.value = '第二段'
+    render().field.onChange({...event, nativeEvent:{isComposing:true}})
+    event.currentTarget.value = '第二段结束'
+    render().field.onChange({...event, nativeEvent:{isComposing:false}})
+    await Promise.resolve()
+    assert.equal(render().field.value, '第二段结束')
+    render().field.onCompositionStart(event)
+    event.currentTarget.value = '失焦落字'
+    render().field.onBlur(event)
+    assert.deepEqual(writes, ['已有语音', '第二段结束', '失焦落字'])
+  }
+})
+
+test('Enter in a locked retry preview cannot resend the original web message', () => {
+  const sends = []
+  const form = Composer({textOnly:true, text:'previous', readOnly:true, busy:false, files:[],
+    recipients:[{id:'site', title:'Website'}], selectedPaneIds:['site'], onSend:mode => sends.push(mode)})
+  const field = form.children.find(item => item?.type === 'textarea')
+  field.props.onKeyDown({key:'Enter', preventDefault() {}})
+  assert.deepEqual(sends, [])
+  form.props.onSubmit({preventDefault() {}})
+  assert.deepEqual(sends, ['queue'])
+})

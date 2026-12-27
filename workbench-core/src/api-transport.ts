@@ -1,7 +1,8 @@
 import { ComparisonError } from './comparison-helpers.js'
 import { NativeSessionDeleteError } from './session-deletion-port.js'
+import { WORKBENCH_API_PREFIX, workbenchApiMethod, workbenchApiPrefix } from './api-path.js'
 
-export const WORKBENCH_API_PREFIX = '/multipane/api'
+export { WORKBENCH_API_PREFIX, WORKBENCH_API_PREFIXES } from './api-path.js'
 
 type Payload = Record<string, unknown>
 type Handler = (payload: Payload) => Promise<unknown>
@@ -21,7 +22,15 @@ export function createWorkbenchHttpHandler(handlers: ReadonlyMap<string, Handler
   authorize?(request: Request): boolean
   allowWhitespaceBody?: boolean
   mapError?(error: unknown): ComparisonError | undefined
+  fallback?: Handler
 } = {}) {
+  const routes = new Map(handlers)
+  for (const [method, handler] of handlers) {
+    const canonical = workbenchApiMethod(method)
+    if (canonical === method) continue
+    if (routes.has(canonical)) throw new Error(`Conflicting workbench API method: ${canonical}`)
+    routes.set(canonical, handler)
+  }
   return async (request: Request, response: Response): Promise<void> => {
     function reply(status: number, body: unknown): void {
       if (response.headersSent) { response.destroy?.(); return }
@@ -40,9 +49,11 @@ export function createWorkbenchHttpHandler(handlers: ReadonlyMap<string, Handler
       if (contentType?.trim() && !/^application\/json\b/i.test(contentType.trim())) {
         throw new ComparisonError('bad-request', 'content-type must be application/json', 415)
       }
-      const prefix = WORKBENCH_API_PREFIX + '/'
       const path = new URL(request.url ?? '/', 'http://workbench.internal').pathname
-      const handler = path.startsWith(prefix) ? handlers.get(path.slice(prefix.length)) : undefined
+      const prefix = workbenchApiPrefix(path)
+      const handler = prefix
+        ? (prefix === WORKBENCH_API_PREFIX ? routes : handlers).get(path.slice(prefix.length + 1)) ?? options.fallback
+        : undefined
       if (!handler) throw new ComparisonError('not-found', 'unknown method', 404)
       const payload = await readPayload(request, options.allowWhitespaceBody === true)
       reply(200, {ok: true, value: await handler(payload)})

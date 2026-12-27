@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -58,7 +58,7 @@ async function waitFor(read, ready) {
   assert.fail('The comparison fixture did not reach its expected state')
 }
 
-test('Pi reclaims a shared snapshot after the last reference and an active peer are gone', { timeout: 30_000 }, async t => {
+test('Pi restores a pinned snapshot and reclaims it after the last peer exits and its backups rotate', { timeout: 120_000 }, async t => {
   const directory = await realpath(await mkdtemp(join(tmpdir(), 'qask-pi-collection-')))
   const cwd = join(directory, 'git')
   const agentDir = join(directory, 'agent')
@@ -111,11 +111,19 @@ test('Pi reclaims a shared snapshot after the last reference and an active peer 
   const first = start(dataDir)
   const firstCore = await connect(first)
   const firstRun = await open(firstCore, 'first-owner')
+  const newCheckout = firstRun.routes.find(route => route.repoRoot && dirname(route.repoRoot) === join(pluginData, 'qask', 'worktrees'))
+  assert.ok(newCheckout, 'old state and vault can coexist with a new Qask checkout path')
   const second = start(alias)
   const secondCore = await connect(second)
   const secondRun = await open(secondCore, 'second-owner')
   assert.ok(secondRun.snapshotId)
   assert.equal(secondRun.snapshotId, firstRun.snapshotId)
+  // Startup takes a recovery checkpoint under the same canonical namespace.
+  const checkpointHost = start(alias)
+  const checkpointApi = await connect(checkpointHost)
+  const checkpoint = await waitFor(() => checkpointApi('state.backups'), preview => preview.backups.some(b => b.runs === 2))
+  const saved = checkpoint.backups.find(b => b.runs === 2)
+  await checkpointHost.close()
   const settings = await secondCore('settings.get')
   await Promise.all([
     close(firstCore, firstRun),
@@ -162,7 +170,25 @@ test('Pi reclaims a shared snapshot after the last reference and an active peer 
   assert.deepEqual((await state()).releasedSnapshots, [secondRun.snapshotId])
   await holder.close('SIGKILL')
   const restarted = start(alias)
-  await connect(restarted)
+  const recoveredApi = await connect(restarted)
+  const preview = await recoveredApi('state.backups')
+  assert.ok(preview.backups.some(b => b.id === saved.id))
+  assert.ok(await manifest(secondRun.snapshotId), 'retained recovery checkpoint pins the private Git objects')
+  const {previousBackupId} = await recoveredApi('state.restore', {backupId: saved.id, expectedRevision: preview.revision, digest: saved.digest})
+  assert.equal((await recoveredApi('get', {runId: firstRun.id})).snapshotId, firstRun.snapshotId)
+  const undo = await recoveredApi('state.backups')
+  const previous = undo.backups.find(b => b.id === previousBackupId)
+  await recoveredApi('state.restore', {backupId: previous.id, expectedRevision: undo.revision, digest: previous.digest})
+  await restarted.close()
+  // Each new process creates a real checkpoint, rotating out both run-bearing
+  // backups. The pending release must survive GC while the backups own it.
+  for (let index = 0; index < 8; index++) {
+    const rotate = start(alias)
+    const api = await connect(rotate)
+    await api('state.backups')
+    await rotate.close()
+  }
+  await connect(start(alias))
   await waitFor(state, db => db.releasedSnapshots === undefined)
   assert.equal(await manifest(secondRun.snapshotId), false)
   assert.ok(!(await readdir(join(stateDirectory, '.leases'))).some(name => name.startsWith(`activity-${holder.child.pid}-`)))

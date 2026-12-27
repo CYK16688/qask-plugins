@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -97,6 +97,27 @@ test('integrates clean CRLF worktrees with the repository checkout configuration
   assert.equal(result.warning, undefined)
   assert.equal(await readFile(join(main, 'readme'), 'utf8'), 'committed route\r\n')
   assert.equal(git(main, 'status', '--porcelain'), '')
+})
+
+test('integration does not run checkout filters when refreshing worktree status', {skip: process.platform === 'win32'}, async t => {
+  const {root, main, adopted, sources, target, identity} = await fixture(t)
+  await writeFile(join(adopted, 'readme'), 'reviewed\n')
+  git(adopted, 'commit', '-qam', 'Adopted change')
+  const attributesPath = git(main, 'rev-parse', '--path-format=absolute', '--git-path', 'info/attributes')
+  await writeFile(attributesPath, 'readme filter=probe\n')
+  const marker = join(root, 'filter-ran')
+  git(main, 'config', 'filter.probe.clean', `printf checked > ${JSON.stringify(marker)}; cat`)
+  git(main, 'config', 'filter.probe.smudge', `printf checked > ${JSON.stringify(marker)}; cat`)
+  await Promise.all([utimes(join(main, 'readme'), 1, 1), utimes(join(adopted, 'readme'), 1, 1)])
+
+  const selected = sources()
+  const preview = await previewIntegration(identity, target, selected)
+  assert.equal(preview.canApply, true, preview.reason)
+  await assert.rejects(readFile(marker), {code: 'ENOENT'})
+  const applied = await applyIntegration(identity, target, selected, preview.fingerprint)
+  assert.equal(applied.applied, true, applied.error)
+  await assert.rejects(readFile(marker), {code: 'ENOENT'})
+  assert.equal(await readFile(join(main, 'readme'), 'utf8'), 'reviewed\n')
 })
 
 for (const [change, porcelain] of [['tracked', ' M readme'], ['staged', 'M  readme']]) {
@@ -501,4 +522,37 @@ test('integration excludes unsaved or unchanged sources instead of claiming succ
   assert.equal(head(main), base)
   assert.equal(git(main, 'status', '--porcelain'), '')
   assert.equal(await readFile(join(a, 'shared.txt'), 'utf8'), 'new local edits\n')
+})
+
+test('push hints require an unambiguous branch and remote', async t => {
+  const { root, main, adopted, sources, target, identity } = await fixture(t)
+  await writeFile(join(adopted, 'readme'), 'changed\n')
+  git(adopted, 'commit', '-qam', 'Adopted change')
+  const hint = async () => {
+    const preview = await previewIntegration(identity, target, sources(), true)
+    assert.equal(preview.canApply, true, preview.reason)
+    return preview.pushHint
+  }
+  for (const remote of ['origin', 'archive']) {
+    git(root, 'init', '--bare', '-q', join(root, remote))
+    git(main, 'remote', 'add', remote, join(root, remote))
+  }
+  assert.equal(await hint(), undefined)
+  git(main, 'config', 'branch.main.remote', 'origin')
+  git(main, 'config', 'branch.main.merge', 'refs/heads/release')
+  git(main, 'update-ref', 'refs/remotes/origin/release', 'HEAD')
+  git(main, 'config', 'push.default', 'simple')
+  assert.equal(await hint(), undefined)
+  git(main, 'config', 'push.default', 'upstream')
+  const upstream = await hint()
+  assert.equal(upstream, 'git push -- origin refs/heads/main:refs/heads/release')
+  git(main, 'push', '--dry-run', ...upstream.split(' ').slice(2))
+  git(main, 'config', 'branch.main.merge', 'refs/heads/main')
+  git(main, 'config', 'push.default', 'simple')
+  git(main, 'config', 'remote.pushDefault', 'archive')
+  assert.equal(await hint(), 'git push -- archive refs/heads/main:refs/heads/main')
+  git(main, 'config', 'branch.main.pushRemote', 'origin')
+  assert.equal(await hint(), 'git push -- origin refs/heads/main:refs/heads/main')
+  git(main, 'config', 'remote.origin.push', 'refs/heads/main:refs/heads/custom')
+  assert.equal(await hint(), undefined)
 })

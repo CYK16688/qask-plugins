@@ -6,9 +6,9 @@
 
 .dsh-pane-worktree .dsh-pane-worktree__trigger {
   max-width: 100%;
-  min-height: 26px;
-  padding: 2px 5px 2px 7px;
-  gap: 5px;
+  min-height: 28px;
+  padding: 3px 7px;
+  gap: 6px;
   border-color: var(--qask-line);
   color: var(--qask-muted);
   font: var(--qask-font-small);
@@ -36,16 +36,18 @@
   inset: 52px 10px auto auto;
   box-sizing: border-box;
   margin: 0;
-  inline-size: min(270px, calc(100vw - 20px));
-  max-block-size: min(52vh, 328px);
+  inline-size: min(312px, calc(100vw - 20px));
+  max-block-size: min(64dvh, 480px);
   overflow: auto;
-  padding: 5px;
-  border: 1px solid var(--qask-stroke);
-  border-radius: var(--qask-radius-medium);
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: 4px;
+  border: 1px solid var(--qask-line);
+  border-radius: var(--qask-radius-menu);
   background: var(--qask-surface-raised);
-  box-shadow: var(--qask-shadow);
+  box-shadow: var(--qask-shadow-prominent);
   color: var(--qask-text);
-  font: inherit;
+  font: var(--qask-font);
 }
 
 @supports (position-area: block-end span-inline-start) {
@@ -64,9 +66,10 @@
 }
 
 .dsh-pane-worktree__section-label {
-  padding: 2px 8px;
+  padding: 6px 10px 2px;
   color: var(--qask-muted);
   font: var(--qask-font-small);
+  font-weight: 500;
 }
 
 .dsh-pane-worktree__menu .dsh-pane-worktree__option {

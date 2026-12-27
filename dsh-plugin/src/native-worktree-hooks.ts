@@ -1,8 +1,6 @@
-import { AsyncLocalStorage } from 'node:async_hooks'
 import { stat } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 import type { ComparisonService } from './comparison.js'
-import { wrapNativeWorktreeMethod } from './comparison-native.js'
 import type { AgentFace, SessionFace, MultipaneHostContext } from './host-context.js'
 
 function committedCwd(ctx: MultipaneHostContext, session: SessionFace | undefined, agent?: AgentFace): string | undefined {
@@ -17,20 +15,6 @@ function committedCwd(ctx: MultipaneHostContext, session: SessionFace | undefine
 }
 
 export function installNativeWorktreeHooks(ctx: MultipaneHostContext, comparisons: ComparisonService) {
-  const controller = () => ctx.sessionController ?? ctx.get?.('sessionController')
-  comparisons.native.setNativePromptAdmissionCheck(() => false)
-  ctx.effect(() => {
-    const dispose = wrapNativeWorktreeMethod(controller(), 'prompt', ([request], next) => {
-      const sessionId = (request as {sessionId?: unknown} | undefined)?.sessionId
-      return typeof sessionId === 'string' ? comparisons.native.withNativePrompt(sessionId, next) : next()
-    })
-    if (!dispose) return
-    comparisons.native.setNativePromptAdmissionCheck(() => dispose.isInstalledOn(controller()))
-    return () => {
-      comparisons.native.setNativePromptAdmissionCheck(() => false)
-      dispose()
-    }
-  }, 'multipane: native prompt admission')
   async function prepareNativeWorktree(sessionId: string | undefined, cwd: string | undefined, signal?: AbortSignal) {
     signal?.throwIfAborted()
     if (!cwd || (sessionId && ctx.get?.('workspaceRegistry')?.archivedSessionIds?.includes(sessionId))) return false
@@ -41,24 +25,30 @@ export function installNativeWorktreeHooks(ctx: MultipaneHostContext, comparison
       return directoryExists()
     }, true))
   }
-  const fileCandidateSession = new AsyncLocalStorage<string>()
-  ctx.inject?.(['sessionFileReferences'], scope => {
-    scope.effect(() => wrapNativeWorktreeMethod(scope.get('sessionFileReferences'), 'list', ([candidate], next) => {
-      const agent = candidate as AgentFace | undefined
-      const sessionId = agent?.session?.header.id
-      return sessionId ? fileCandidateSession.run(sessionId, next) : next()
-    }), 'multipane: resume worktree for native file candidates')
+  // The client blocks unconfigured panes. A native submission can also come
+  // from another DSH view, so check again before the first model call. If a
+  // cleanup won the race while DSH was admitting a prompt, resolve its
+  // persisted checkout release before any model or tool uses the directory.
+  ctx.on('agent/pre-step', async ({agent, signal, step}, next) => {
+    if (step !== 1) return next()
+    signal.throwIfAborted()
+    return comparisons.native.withNativeStep(agent.session, async () => {
+      const cwd = committedCwd(ctx, agent.session, agent)
+      if (cwd) await prepareNativeWorktree(agent.session.header.id, cwd, signal)
+      signal.throwIfAborted()
+      return next()
+    })
   })
-  ctx.on?.('working-directory/access', async ({ agent, path, signal }, next) => {
+  ctx.on('working-directory/access', async ({ agent, path, signal }, next) => {
     if (path !== null) return next()
     const cwd = committedCwd(ctx, agent.session, agent)
     if (!cwd) return next()
     // The native skill catalog prewarms while opening history. Only a running
-    // turn, an actual file candidate query or an explicit composer request can
+    // turn or an explicit composer request (including @ and /) can
     // recreate a checkout.
     const id = agent.session.header.id
     const archived = id && ctx.get?.('workspaceRegistry')?.archivedSessionIds?.includes(id)
-    const shouldRestore = !archived && (agent.status === 'running' || Boolean(id && fileCandidateSession.getStore() === id))
+    const shouldRestore = !archived && agent.status === 'running'
     signal.throwIfAborted()
     return comparisons.store.data.run(() => comparisons.withWorktreeContinuation(cwd, () => {
       signal.throwIfAborted()

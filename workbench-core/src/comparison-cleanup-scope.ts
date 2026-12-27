@@ -3,7 +3,8 @@ import type { ComparisonRun } from './comparison-types.js'
 import { within } from './comparison-validation.js'
 
 export type DirectCleanupSelection = {routeId: string; worktreeId?: string; fingerprint: string}
-export type DismissCleanupSelection = {routeId: string; worktreeId?: string; fingerprint: string; branchFingerprint?: string; branchOnly?: true}
+export type DismissCleanupSelection = {routeId: string; worktreeId?: string; fingerprint: string; branchFingerprint?: string; branchOnly?: true;
+  discardLocalChanges?: true}
 export type IntegrationAlternativeScope = {routeId: string; before: string; after?: string}
 export type AdoptionAlternativeScope = {routeId: string; sourceSessionId: string; decisionId?: string; recheck?: true;
   integration?: {before: string; after: string; continuedSessionId?: string}}

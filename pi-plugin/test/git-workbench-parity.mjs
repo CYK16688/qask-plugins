@@ -7,6 +7,7 @@ import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { startWorkbench } from '../dist/server.mjs'
+import { assertWorkbenchHostContract } from '../../workbench-core/test/fixtures/workbench-host-contract.mjs'
 
 test('Pi preflights Git, exposes exact checkout cleanup, and preserves worktrees with uncertain references', {
   skip: !['darwin', 'linux'].includes(process.platform), timeout: 40_000,
@@ -50,6 +51,12 @@ test('Pi preflights Git, exposes exact checkout cleanup, and preserves worktrees
   const html = await (await fetch(host.url)).text()
   const token = html.match(/name="qask-token" content="([^"]+)"/)?.[1]
   assert.ok(token)
+  await assertWorkbenchHostContract(async (prefix, method, payload) => {
+    const response = await fetch(new URL(prefix.slice(1) + '/' + method, host.url), {
+      method: 'POST', headers: {'content-type': 'application/json', 'x-qask-token': token}, body: JSON.stringify(payload),
+    })
+    return {status: response.status, json: await response.json()}
+  }, {recycle: true})
   const post = (method, payload) => fetch(new URL('multipane/api/comparison.' + method, host.url), {
     method: 'POST', headers: {'content-type': 'application/json', 'x-qask-token': token}, body: JSON.stringify(payload),
   })
@@ -124,7 +131,7 @@ test('Pi preflights Git, exposes exact checkout cleanup, and preserves worktrees
   // Simulate the durable record from an interrupted switch before candidate creation.
   await host.close()
   host = undefined
-  const state = join(dataDir, 'plugin-data', 'dsh-multipane', 'comparisons', 'state.json')
+  const state = join(dataDir, 'plugin-data', 'qask', 'workbench', 'state.json')
   const data = JSON.parse(await readFile(state, 'utf8'))
   const route = data.runs.find(run => run.id === opened.id).routes.find(route => route.id === pointer.id)
   route.workspaceTransition = {choice: {mode: 'existing', path: missingDestination}, destinationCwd: missingDestination,

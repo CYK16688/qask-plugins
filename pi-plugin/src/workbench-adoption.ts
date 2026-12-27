@@ -1,8 +1,15 @@
-import type { WorkbenchAdoptionCapabilities } from '../../workbench-core/src/host.js'
+import { defineWorkbenchPolicy } from '../../workbench-core/src/workbench-policy.js'
 
-export const piWorkbenchAdoption = {
-  versionedResults: true,
-  continueInheritedResults: true,
-  continueInIntegrationTarget: true,
-  isolateNextRound: true,
-} satisfies WorkbenchAdoptionCapabilities
+export const piWorkbenchPolicy = defineWorkbenchPolicy({
+  worktrees: {
+    launch: 'configurable', cleanup: 'managed', projectCheckouts: true,
+    validateBeforeCreation: true, collectSnapshots: true,
+  },
+  adoption: {
+    versionedResults: true,
+    continueInheritedResults: true,
+    continueInIntegrationTarget: true,
+    isolateNextRound: true,
+  },
+  keepOtherWindowsOnAdoption: true,
+})

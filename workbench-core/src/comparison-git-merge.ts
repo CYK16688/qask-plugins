@@ -4,7 +4,8 @@ import { isAbsolute, join, relative, sep } from 'node:path'
 import { withTargetWorktreeLock } from './comparison-apply.js'
 import type { ComparisonIntegrationRecord } from './comparison-types.js'
 import { comparisonStorageGit, readComparisonRepositoryIdentity } from './comparison-snapshot.js'
-import { liveCheckoutOptions as gitOptions } from './git-checkout.js'
+import { liveCheckoutOptions as gitOptions, withoutCheckoutFilters } from './git-checkout.js'
+import { pushHintFor } from './git-push-hint.js'
 import { platformName } from './platform.js'
 import { runGit, runGitWithCode } from './safe-git.js'
 
@@ -39,10 +40,11 @@ async function worktreeRoot(cwd: string): Promise<string> {
 
 async function inspectCheckout(root: string, repositoryIdentity: string) {
   if (await readComparisonRepositoryIdentity(root) !== repositoryIdentity) throw new Error('工作目录所属的 Git 仓库已变化。')
+  const filters = await withoutCheckoutFilters(root)
   const [revision, stat, changes, index] = await Promise.all([
     git(root, ['rev-parse', '--absolute-git-dir', 'HEAD^{commit}', '--symbolic-full-name', 'HEAD']),
     lstat(root, { bigint: true }),
-    git(root, ['-c', 'core.ignoreStat=false', 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none']),
+    git(root, [...filters, '-c', 'core.ignoreStat=false', 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none']),
     git(root, ['ls-files', '-v', '-z']),
   ])
   // Revision names cannot contain LF. Read from the end so a directory path can.
@@ -64,7 +66,8 @@ async function inspectCheckout(root: string, repositoryIdentity: string) {
 }
 
 async function fastForward(root: string, repositoryIdentity: string, branch: string, head: string) {
-  await runGit(root, ['-c', 'submodule.recurse=false', 'merge', '--ff-only', '--no-autostash', '--no-squash',
+  const filters = await withoutCheckoutFilters(root)
+  await runGit(root, [...filters, '-c', 'submodule.recurse=false', 'merge', '--ff-only', '--no-autostash', '--no-squash',
     '--no-edit', '--no-stat', '--no-overwrite-ignore', '--end-of-options', head], {...gitOptions,
     // The key and value are separate so branch names containing '=' are safe.
     env: {GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `branch.${branch}.mergeOptions`, GIT_CONFIG_VALUE_0: ''},
@@ -96,31 +99,11 @@ const maxConflictFiles = 300
 const commitPattern = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
 const unavailableConflictPreview = (reason: string): MergeConflictPreview => ({ status: 'unavailable', files: [], truncated: false, reason })
 
-/**
- * Dry-run a merge between two commits and report what would conflict.
- *
- * `git merge-tree --write-tree` computes the merged tree without touching the
- * worktree, the index, HEAD or any branch, so this is safe to call while the
- * user is still deciding. It does write one unreachable tree object into the
- * object store (normal git behaviour, later garbage-collected).
- */
-export async function inspectMergeConflicts(repositoryIdentity: string,
-  ours: {cwd: string; commit: string}, theirs: {cwd: string; commit: string}): Promise<MergeConflictPreview> {
-  if (!commitPattern.test(ours.commit) || !commitPattern.test(theirs.commit)) return unavailableConflictPreview('无法核对要比较的提交。')
-  let root: string
-  try {
-    root = await worktreeRoot(ours.cwd)
-    if (await readComparisonRepositoryIdentity(root) !== repositoryIdentity) return unavailableConflictPreview('工作目录所属的 Git 仓库已变化。')
-  } catch (error) {
-    return unavailableConflictPreview(error instanceof Error ? error.message : '无法读取工作目录。')
-  }
-  return mergeTrees(root, ours.commit, theirs.commit)
-}
-
 async function mergeTrees(root: string, ours: string, theirs: string): Promise<MergeConflictPreview> {
   let result: {stdout: Buffer; code: number}
   try {
-    result = await runGitWithCode(root, ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', ours, theirs], {timeout: 120_000})
+    const filters = await withoutCheckoutFilters(root)
+    result = await runGitWithCode(root, [...filters, 'merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', ours, theirs], {timeout: 120_000})
   } catch (error) {
     return unavailableConflictPreview(error instanceof Error ? error.message : '无法预演合并。')
   }
@@ -152,6 +135,7 @@ export interface IntegrationStep {
 export interface IntegrationPreview {
   target: {cwd: string; branch?: string; head: string}
   targets?: Array<{cwd: string; branch: string}>
+  availableBranches?: string[]
   fastForward?: boolean
   pushHint?: string
   uncommitted?: {cwd: string; files: string[]; truncated: boolean; sessionId?: string}
@@ -165,7 +149,7 @@ export interface IntegrationPreview {
 }
 
 type IntegrationTarget = IntegrationPreview['target']
-type IntegrationSource = {ref: string; label: string; cwd: string; commit: string; branch?: string}
+type IntegrationSource = {ref: string; label: string; cwd: string; commit: string; branch?: string; committedOnly?: boolean}
 
 class DirtyMergeCheckout extends Error {
   readonly uncommitted: NonNullable<IntegrationPreview['uncommitted']>
@@ -190,7 +174,7 @@ async function inspectIntegrationDirectory(cwd: string, identity: string) {
   }
 }
 
-async function inspectIntegrationTarget(identity: string, target: IntegrationTarget, {allowHeadAdvance = false} = {}) {
+async function inspectIntegrationTarget(identity: string, target: IntegrationTarget, {allowHeadAdvance = false, allowDirty = false} = {}) {
   const checkout = await inspectIntegrationDirectory(target.cwd, identity)
   const {state} = checkout
   if (!state.branch) throw new Error('目标目录未检出分支，请先切换到要合入的分支。')
@@ -198,24 +182,24 @@ async function inspectIntegrationTarget(identity: string, target: IntegrationTar
     throw new Error('目标分支或提交已变化，请重新预览。')
   }
   if (state.busy || state.hiddenFiles) throw new Error('目标目录正在执行 Git 操作，或有未能核验的索引项。')
-  if (state.dirty) throw new DirtyMergeCheckout('目标目录有未提交改动，请先处理后再合入。', target.cwd, state.changes)
+  if (state.dirty && !allowDirty) throw new DirtyMergeCheckout('目标目录有未提交改动，请先处理后再合入。', target.cwd, state.changes)
   return checkout
 }
 
-export async function isExactMergeTarget(identity: string, target: IntegrationTarget): Promise<boolean> {
+export async function isExactMergeTarget(identity: string, target: IntegrationTarget, options?: {allowDirty?: boolean}): Promise<boolean> {
   if (!target.branch) return false
-  const checkout = await inspectIntegrationTarget(identity, target).catch(() => undefined)
+  const checkout = await inspectIntegrationTarget(identity, target, options).catch(() => undefined)
   return checkout?.root === target.cwd && checkout.binding[0] === target.cwd
 }
 
-export async function readMergedCheckoutHead(identity: string, target: IntegrationTarget): Promise<string | undefined> {
+export async function readMergedCheckoutHead(identity: string, target: IntegrationTarget, {allowDirty = false} = {}): Promise<string | undefined> {
   if (!target.branch || !commitPattern.test(target.head)) return
-  const checkout = await inspectIntegrationTarget(identity, target, {allowHeadAdvance: true}).catch(() => undefined)
+  const checkout = await inspectIntegrationTarget(identity, target, {allowHeadAdvance: true, allowDirty}).catch(() => undefined)
   if (!checkout || checkout.root !== target.cwd || checkout.binding[0] !== target.cwd) return
   const {head} = checkout.state
   if (head === target.head) return head
   const witness = await runGitWithCode(checkout.root, ['merge-base', '--is-ancestor', target.head, head]).catch(() => undefined)
-  if (witness?.code === 0 && await isExactMergeTarget(identity, {...target, head})) return head
+  if (witness?.code === 0 && await isExactMergeTarget(identity, {...target, head}, {allowDirty})) return head
 }
 
 async function inspectIntegrationSource(identity: string, source: IntegrationSource, targetRoot: string) {
@@ -227,7 +211,8 @@ async function inspectIntegrationSource(identity: string, source: IntegrationSou
     throw new Error('窗口的工作树、分支或提交不匹配。')
   }
   if (state.busy || state.hiddenFiles) throw new Error('窗口正在执行 Git 操作，或有未能核验的索引项。')
-  if (state.dirty) throw new DirtyMergeCheckout('窗口有未提交改动，请先审阅并提交。', source.cwd, state.changes)
+  if (source.committedOnly && /(?:^|\0)(?:DD|AU|UD|UA|DU|AA|UU) /.test(state.changes)) throw new Error('窗口仍有未解决的冲突。')
+  if (state.dirty && !source.committedOnly) throw new DirtyMergeCheckout('窗口有未提交改动，请先审阅并提交。', source.cwd, state.changes)
   return checkout
 }
 
@@ -371,6 +356,7 @@ async function prepareIntegration(repositoryIdentity: string, target: Integratio
     preview.fingerprint = createHash('sha256').update(JSON.stringify([
       repositoryIdentity, destination.binding,
       execution.map(({source, binding, tree}) => [source.ref, binding, tree]),
+      ...(sources.some(source => source.committedOnly) ? ['committed-only', sources.map(source => !!source.committedOnly)] : []),
       ...(preview.fastForward ? ['ff'] : []),
       ...(allowIncluded ? ['allow-included'] : []),
     ])).digest('hex')
@@ -460,36 +446,10 @@ export async function applyIntegration(repositoryIdentity: string, target: Integ
         const reason = error instanceof Error ? error.message : ''
         return fail(`无法确认合入成功，请在 ${platformName()} 核对目标分支和文件。${reason}`)
       }
-      return {applied: true, ...verification, steps: execution.map(({source}) => ({ref: source.ref, status: 'merged'})),
+      return {applied: true, ...verification, steps: execution.map(({source, tree}) => ({ref: source.ref, status: tree ? 'merged' : 'included'})),
         target: appliedTarget}
     } catch (error) {
       return fail(error instanceof Error ? error.message : '无法核对合入结果，请检查目标分支。')
     }
   })
-}
-
-/**
- * A copy-pasteable command to publish the target branch, if this repository has
- * a remote. We deliberately never run it: pushing is an outward action that
- * belongs to the user, not to a local workbench.
- */
-async function pushHintFor(root: string, branch: string | undefined): Promise<string | undefined> {
-  if (!branch) return undefined
-  const shellWord = (value: string) => /^[\w./-]+$/.test(value) ? value : "'" + value.replace(/'/g, "'\\''") + "'"
-  const command = (remote: string) => `git push -- ${shellWord(remote)} ${shellWord(branch)}`
-  try {
-    const [upstream, remote] = await Promise.all([
-      git(root, ['rev-parse', '--symbolic-full-name', '@{u}']),
-      git(root, ['config', '--get', `branch.${branch}.remote`]),
-    ])
-    if (remote && remote !== '.' && upstream.startsWith(`refs/remotes/${remote}/`)) {
-      return remote === 'origin' ? 'git push' : command(remote)
-    }
-  } catch { /* no upstream yet */ }
-  try {
-    const remote = (await git(root, ['remote'])).split('\n').map(name => name.trim()).filter(Boolean)[0]
-    return remote ? command(remote) : undefined
-  } catch {
-    return undefined
-  }
 }

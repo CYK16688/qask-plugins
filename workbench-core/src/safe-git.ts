@@ -82,29 +82,36 @@ function safeGitEnv(options: SafeGitOptions = {}): NodeJS.ProcessEnv {
   return env
 }
 
-/** Run git with the hardened environment and guards; resolves to raw stdout bytes. */
-export function runGit(cwd: string, args: readonly string[], options: SafeGitOptions = {}): Promise<Buffer> {
+function execGit(cwd: string, args: readonly string[], options: SafeGitOptions = {}): Promise<{
+  error: (Error & { code?: number | string }) | null; stdout: Buffer; stderr: Buffer
+}> {
   const env = safeGitEnv(options)
-  return new Promise((resolve, reject) => {
+  return new Promise(resolve => {
     const child = execFile('git', guardedArgs(args, options), {
       cwd, env, encoding: 'buffer',
       maxBuffer: options.maxBytes ?? DEFAULT_MAX_BYTES,
       timeout: options.timeout ?? DEFAULT_TIMEOUT_MS,
       windowsHide: true,
     }, (error, stdout, stderr) => {
-      if (error === null) { resolve(stdout); return }
-      const failure = new Error(`Git ${args[0]}: ${stderr.toString().trim() || error.message}`) as Error & { code?: number | string; partial?: Buffer }
-      // Preserve the underlying code so callers can distinguish "not found" (git exit 1)
-      // from a real failure, and detect maxBuffer truncation (ERR_CHILD_PROCESS_STDIO_MAXBUFFER).
-      const code = (error as { code?: number | string }).code
-      if (typeof code === 'number' || typeof code === 'string') failure.code = code
-      // Keep whatever stdout git produced before the buffer filled, for callers that tolerate truncation.
-      if (code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' && Buffer.isBuffer(stdout)) failure.partial = stdout
-      reject(failure)
+      resolve({
+        error: error as (Error & { code?: number | string }) | null,
+        stdout: Buffer.isBuffer(stdout) ? stdout : Buffer.alloc(0),
+        stderr: Buffer.isBuffer(stderr) ? stderr : Buffer.alloc(0),
+      })
     })
     child.stdin?.on('error', () => undefined)
     child.stdin?.end(options.input)
   })
+}
+
+/** Run git with the hardened environment and guards; resolves to raw stdout bytes. */
+export async function runGit(cwd: string, args: readonly string[], options: SafeGitOptions = {}): Promise<Buffer> {
+  const { error, stdout, stderr } = await execGit(cwd, args, options)
+  if (error === null) return stdout
+  const failure = new Error(`Git ${args[0]}: ${stderr.toString().trim() || error.message}`) as Error & { code?: number | string; partial?: Buffer }
+  if (typeof error.code === 'number' || typeof error.code === 'string') failure.code = error.code
+  if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') failure.partial = stdout
+  throw failure
 }
 
 /**
@@ -113,23 +120,11 @@ export function runGit(cwd: string, args: readonly string[], options: SafeGitOpt
  * writing useful output (e.g. `merge-tree` exits 1 when the merge conflicts).
  * Only a spawn failure rejects; a non-zero exit resolves normally.
  */
-export function runGitWithCode(cwd: string, args: readonly string[], options: SafeGitOptions = {}): Promise<{ stdout: Buffer; code: number }> {
-  const env = safeGitEnv(options)
-  return new Promise((resolve, reject) => {
-    const child = execFile('git', guardedArgs(args, options), {
-      cwd, env, encoding: 'buffer',
-      maxBuffer: options.maxBytes ?? DEFAULT_MAX_BYTES,
-      timeout: options.timeout ?? DEFAULT_TIMEOUT_MS,
-      windowsHide: true,
-    }, (error, stdout) => {
-      if (error === null) { resolve({ stdout, code: 0 }); return }
-      const code = (error as { code?: number | string }).code
-      if (typeof code === 'number') { resolve({ stdout: Buffer.isBuffer(stdout) ? stdout : Buffer.alloc(0), code }); return }
-      reject(new Error(`Git ${args[0]}: ${error.message}`))
-    })
-    child.stdin?.on('error', () => undefined)
-    child.stdin?.end(options.input)
-  })
+export async function runGitWithCode(cwd: string, args: readonly string[], options: SafeGitOptions = {}): Promise<{ stdout: Buffer; code: number }> {
+  const { error, stdout } = await execGit(cwd, args, options)
+  if (error === null) return { stdout, code: 0 }
+  if (typeof error.code === 'number') return { stdout, code: error.code }
+  throw new Error(`Git ${args[0]}: ${error.message}`)
 }
 
 /** Consume stdout as Git produces it without keeping the whole result in memory. */

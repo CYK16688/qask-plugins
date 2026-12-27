@@ -1,6 +1,6 @@
 .dsh-multipane,
 .dsh-comparison__settings-modal {
-  --qask-gap: 4px;
+  --qask-gap: 8px;
   color: var(--qask-text);
   font: var(--qask-font);
 }
@@ -40,18 +40,17 @@
 .dsh-multipane__panel {
   flex: none;
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: var(--qask-gap);
   min-width: 0;
-  padding: 3px 6px;
+  padding: 5px 8px;
   border-bottom: 1px solid var(--qask-line);
 }
 
 .dsh-multipane__header > .dsh-multipane__toolbar {
   position: relative;
   margin-inline-start: auto;
-  gap: 2px;
+  gap: 6px;
   padding: 0;
   border: 0;
 }
@@ -59,7 +58,8 @@
 .dsh-multipane__header {
   position: relative;
   z-index: 12;
-  min-height: 32px;
+  min-height: 36px;
+  white-space: nowrap;
 }
 
 .dsh-multipane[data-maximized='true'] > .dsh-multipane__header { -webkit-app-region: drag; }
@@ -69,7 +69,7 @@
 
 .dsh-multipane__header-leading {
   display: flex;
-  flex-wrap: wrap;
+  flex: 1 1 auto;
   align-items: center;
   gap: 6px;
   min-width: 0;
@@ -81,16 +81,48 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .dsh-multipane__title {
   margin: 0;
   font-size: 14px;
+  line-height: 22px;
+  font-weight: 500;
 }
 
 .dsh-multipane__panel {
+  flex-wrap: wrap;
   background: var(--qask-surface);
+}
+
+.dsh-multipane__header[data-narrow] {
+  gap: 4px;
+}
+.dsh-multipane__header[data-narrow] > :is(.dsh-multipane__header-leading, .dsh-multipane__toolbar) {
+  gap: 3px;
+}
+.dsh-multipane__layout-picker {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  inline-size: 34px;
+  block-size: 30px;
+  border-radius: var(--qask-radius);
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+.dsh-multipane__layout-picker:hover { background: var(--qask-hover); }
+.dsh-multipane__layout-picker:focus-within { outline: 2px solid var(--qask-focus); }
+.dsh-multipane__layout-picker:has(select:disabled) { opacity: .46; }
+.dsh-multipane__layout-picker select {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  opacity: 0;
+  cursor: inherit;
 }
 
 .dsh-multipane__actions {
@@ -117,9 +149,9 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  min-height: 28px;
-  padding: 2px 8px;
+  gap: 6px;
+  min-height: 30px;
+  padding: 4px 9px;
   border: 1px solid transparent;
   border-radius: var(--qask-radius);
   background: transparent;
@@ -127,6 +159,7 @@
   font: inherit;
   white-space: nowrap;
   cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 
 .dsh-multipane__button:hover:enabled {
@@ -149,9 +182,9 @@
 }
 
 .dsh-multipane__button--icon {
-  width: 28px;
-  min-width: 28px;
-  height: 28px;
+  width: 30px;
+  min-width: 30px;
+  height: 30px;
   padding: 0;
   color: var(--qask-muted);
 }
@@ -216,21 +249,21 @@
   min-width: 0;
   max-width: 100%;
   min-height: 30px;
-  padding: 3px 8px;
+  padding: 3px 10px;
   border: 1px solid var(--qask-stroke);
   border-radius: var(--qask-radius);
   background: var(--qask-input);
   color: var(--qask-text);
   font: inherit;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.dsh-multipane__field:hover:enabled:not(:focus) {
+  border-color: color-mix(in srgb, var(--qask-text) 24%, var(--qask-stroke));
 }
 
 .dsh-multipane__field::placeholder {
   color: var(--qask-placeholder);
-}
-
-.dsh-multipane__hub-select {
-  inline-size: clamp(112px, 18cqi, 210px);
-  text-overflow: ellipsis;
 }
 
 .dsh-multipane__popover {
@@ -241,62 +274,24 @@
   inline-size: min(292px, calc(100cqi - 24px));
   max-block-size: min(55vh, 390px);
   overflow: auto;
-  padding: 5px;
-  border: 1px solid var(--qask-stroke);
-  border-radius: var(--qask-radius-medium);
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: 4px;
+  border: 1px solid var(--qask-line);
+  border-radius: var(--qask-radius-menu);
   background: var(--qask-surface-raised);
-  box-shadow: var(--qask-shadow);
+  box-shadow: var(--qask-shadow-prominent);
   color: var(--qask-text);
+  font: var(--qask-font);
 }
 
-.dsh-multipane__pane-picker {
-  padding: 0;
-  margin: 0;
-  list-style: none;
-}
-
-.dsh-multipane__pane-picker > li {
-  display: flex;
-}
-
-.dsh-multipane__pane-picker-focus,
 .dsh-multipane__popover-action {
+  min-block-size: 34px;
+  padding-inline: 10px;
+  text-align: start;
   justify-content: flex-start;
   min-width: 0;
   gap: 8px;
-}
-
-.dsh-multipane__pane-picker-focus {
-  flex: 1;
-  justify-content: space-between;
-}
-
-.dsh-multipane__pane-picker-focus > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.dsh-multipane__pane-picker-focus[aria-current='true'] {
-  color: var(--qask-accent);
-}
-
-.dsh-multipane__popover-action {
-  inline-size: 100%;
-}
-
-.dsh-multipane__popover-shortcut {
-  margin-inline-start: auto;
-  color: var(--qask-muted);
-  font: var(--qask-font-small);
-}
-
-.dsh-multipane__popover-picker {
-  padding: 6px 8px;
-  margin-block: 4px;
-  border-block: 1px solid var(--qask-line);
-}
-
-.dsh-multipane__popover-picker .dsh-multipane__hub-select {
   inline-size: 100%;
 }
 
@@ -330,7 +325,7 @@
   min-height: 0;
   overflow: hidden;
   border: 1px solid var(--qask-line);
-  border-radius: var(--qask-radius);
+  border-radius: var(--qask-radius-medium);
   background: var(--qask-background);
 }
 
@@ -343,10 +338,10 @@
   flex: none;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
-  min-height: 30px;
-  padding: 0 6px;
+  min-height: 34px;
+  padding: 0 8px;
   border-bottom: 1px solid var(--qask-line);
   background: var(--qask-surface);
 }
@@ -354,14 +349,16 @@
 .dsh-multipane__pane-title {
   flex: 1;
   margin: 0;
-  font-size: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
 }
 
 .dsh-multipane__pane-header > .dsh-multipane__button--icon {
-  width: 26px;
-  min-width: 26px;
-  height: 26px;
-  min-height: 26px;
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  min-height: 28px;
 }
 
 .dsh-multipane__conversation {
@@ -374,70 +371,22 @@
   overflow: hidden;
 }
 
-.dsh-multipane__fallback-form {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  padding: 5px 8px;
-  border: 1px solid var(--qask-stroke);
-  border-radius: var(--qask-radius-medium);
-  background: var(--qask-input);
-}
-
-.dsh-multipane__fallback-form .dsh-multipane__field {
-  flex: 1 1 120px;
-  border-color: transparent;
-  background: transparent;
-}
-
 .dsh-multipane__footer {
   flex: none;
   min-width: 0;
   padding: 0 var(--qask-gap) var(--qask-gap);
 }
 
-
-.dsh-multipane__fallback-messages {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 12px;
-  min-height: 0;
-  overflow: auto;
-  padding: 12px;
-  font-size: var(--qask-content-font-size);
-}
-
-.dsh-multipane__fallback-message {
-  align-self: flex-start;
-  max-width: 100%;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-}
-
-.dsh-multipane__fallback-message[data-role='user'] {
-  align-self: flex-end;
-  max-width: 90%;
-  padding: 7px 10px;
-  border-radius: var(--qask-radius-medium);
-  background: var(--qask-platform-surface);
-}
-
-.dsh-multipane__fallback-form {
-  flex: none;
-  margin: 4px 8px 8px;
-}
-
 .dsh-multipane__alert {
   flex: none;
   overflow-wrap: anywhere;
   margin: 8px 12px 0;
-  padding: 7px 10px;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--qask-danger) 24%, var(--qask-line));
   border-radius: var(--qask-radius);
-  background: color-mix(in srgb, var(--qask-danger) 10%, var(--qask-background));
+  background: color-mix(in srgb, var(--qask-danger) 8%, var(--qask-surface));
   color: var(--qask-danger);
+  font: var(--qask-font-small);
 }
 
 .dsh-multipane__delivery {
@@ -451,13 +400,6 @@
   border-bottom: 1px solid var(--qask-line);
   color: var(--qask-muted);
   font: var(--qask-font-small);
-}
-
-.dsh-multipane__delivery-message {
-  display: flex;
-  gap: 6px;
-  min-width: 0;
-  white-space: nowrap;
 }
 
 .dsh-multipane__delivery-detail {
@@ -482,11 +424,4 @@
   padding: 16px;
   color: var(--qask-muted);
   text-align: center;
-}
-
-@container dsh-multipane (max-width: 680px) {
-  .dsh-multipane__pane-header {
-    flex-wrap: wrap;
-  }
-
 }

@@ -62,7 +62,8 @@ export function sourceWorkbenchTitle(events: readonly ComparisonNativeEvent[]): 
   }
 }
 
-export function workbenchMembers(run: ComparisonRun, archived: ReadonlySet<string>): WorkbenchMember[] {
+export function workbenchMembers(run: ComparisonRun, archived: ReadonlySet<string>,
+  purpose: 'management' | 'display' = 'management'): WorkbenchMember[] {
   const members = new Map<string, WorkbenchMember>()
   const append = (member: WorkbenchMember) => {
     const {sessionId} = member
@@ -76,13 +77,19 @@ export function workbenchMembers(run: ComparisonRun, archived: ReadonlySet<strin
       ...(run.mainline.phase === 'unavailable' ? {unavailable: true} : {})})
   }
   for (const [index, route] of run.routes.entries()) {
-    if (route.detachedAt || (run.nativeWorkbench && route.cleanedAt)) continue
+    if (route.detachedAt) continue
+    // Git-only cleanup retains the chat even when the user also discards its branch.
+    // A link to this transcript must not enlarge archive or deletion scope.
+    const retainedChat = purpose === 'display' && run.nativeWorkbench && route.purgedBranchRemoved &&
+      route.purgedAt && route.cleanedAt === route.purgedAt && !route.cleanupArchivedSessionIds
+    if (run.nativeWorkbench && route.cleanedAt && !retainedChat) continue
     const created = route.sessionId !== run.sourceSessionId && isWorkbenchRouteSession(route, route.sessionId)
     const title = workbenchTitleLine(route.title)
     const generatedTitle = title ? route.generatedTitle : true
     append({sessionId: route.sessionId, title: title || `窗口 ${index + 1}`,
       ...(generatedTitle ? {generatedTitle} : {}),
-      ...(!route.cwd || route.cleanedAt || route.purgedAt ? {unavailable: true} : {}),
+      ...(!retainedChat && (!route.cwd || route.cleanedAt || route.purgedAt) ? {unavailable: true} : {}),
+      ...(retainedChat ? {retainedChat: true} : {}),
       ...(created ? {createdByWorkbench: true} : {})})
   }
   return [...members.values()]
@@ -117,7 +124,24 @@ export function workbenchGroup(run: ComparisonRun, members: WorkbenchMember[],
     ...(title ? {title} : {title: `${members.length} 窗口工作台`, generatedTitle: true}), members}
 }
 
-export function forgetRunBlocker(run: ComparisonRun, db: ComparisonDatabase, dissolve = false): string | undefined {
+export function referencedRunIds(db: ComparisonDatabase): Set<string> {
+  const referenced = new Set<string>()
+  for (const entry of Object.values(db.continuations)) referenced.add(entry.runId)
+  for (const other of db.runs) {
+    if (other.parentRunId && other.parentRunId !== other.id) referenced.add(other.parentRunId)
+    const appRunId = other.applicationIntent?.previousContinuation?.runId
+    if (appRunId && appRunId !== other.id) referenced.add(appRunId)
+    const selRunId = other.selection?.priorDecision?.runId
+    if (selRunId && selRunId !== other.id) referenced.add(selRunId)
+    for (const item of other.selectionHistory ?? []) {
+      if (item.priorDecision?.runId && item.priorDecision.runId !== other.id) referenced.add(item.priorDecision.runId)
+    }
+  }
+  return referenced
+}
+
+export function forgetRunBlocker(run: ComparisonRun, db: ComparisonDatabase, dissolve = false,
+  referencedRuns?: ReadonlySet<string>): string | undefined {
   if (run.workbenchDeletion) return '组合会话正在删除。'
   if (hasWorkbenchCleanupRecovery(run)) {
     if (!dissolve) return '请先打开「清理工作树」，恢复回收区的目录或确认永久删除。'
@@ -131,9 +155,11 @@ export function forgetRunBlocker(run: ComparisonRun, db: ComparisonDatabase, dis
     return dissolve ? '请等待工作台结束，或先点「结束本次对比」再解散。' : '只能删除已结束的工作台。可先点「结束本次对比」。'
   }
   if (run.selection || run.applicationIntent || run.appliedResult) return '工作台包含已采纳或待确认的结果，请先处理采纳记录。'
-  if (Object.values(db.continuations).some(entry => entry.runId === run.id) || db.runs.some(other =>
-    other.id !== run.id && (other.parentRunId === run.id || other.applicationIntent?.previousContinuation?.runId === run.id ||
-      other.selection?.priorDecision?.runId === run.id || other.selectionHistory?.some(item => item.priorDecision?.runId === run.id)))) {
+  const isReferenced = referencedRuns ? referencedRuns.has(run.id) : (
+    Object.values(db.continuations).some(entry => entry.runId === run.id) || db.runs.some(other =>
+      other.id !== run.id && (other.parentRunId === run.id || other.applicationIntent?.previousContinuation?.runId === run.id ||
+        other.selection?.priorDecision?.runId === run.id || other.selectionHistory?.some(item => item.priorDecision?.runId === run.id))))
+  if (isReferenced) {
     return '这次工作台仍被后续会话或恢复记录引用。'
   }
   if ((run.taskAdoption && (!run.taskAdoption.confirmedAt || (run.taskAdoption.cleanup && !run.taskAdoption.cleanup.completedAt))) ||
@@ -254,9 +280,9 @@ export function adoptionRequestEvidence(events: readonly ComparisonNativeEvent[]
       // Native user messages carry their turn through the enclosing journal boundaries.
       if (turn === undefined || (event.data.turn !== undefined && event.data.turn !== turn)) return
       user = event
-    } else if (!user && !queued && event.type === 'agent/inbox/spliced' &&
-        Array.isArray(event.data.inserted) && event.data.inserted.some(matches)) {
-      queued = event
+    } else if (!user && event.type === 'agent/inbox/spliced') {
+      if (queued && Array.isArray(event.data.removed) && event.data.removed.some(matches)) queued = undefined
+      if (!queued && Array.isArray(event.data.inserted) && event.data.inserted.some(matches)) queued = event
     }
   }
 }
@@ -303,6 +329,27 @@ export function mainlineReply(events: ComparisonNativeEvent[], options: TestEvid
   return {execution:readBroadcastProgress(projected, marker, undefined,
     {...options, initialCwd: previousDirectory?.data.cwd ?? options.initialCwd, wholeTurn: true}).execution,
     endSeq:turnEvents.find(event => event.type === 'turn/end')?.seq}
+}
+
+/** A slow poll may span several completed turns. Do not lose failures between polls. */
+export function completedTestTurns(events: ComparisonNativeEvent[], boundary: number, options: TestEvidenceOptions) {
+  let cwd = options.initialCwd
+  let start = -1
+  let initialCwd = cwd
+  const tests: import('./test-evidence.js').TestEvidence[] = []
+  let endSeq: number | undefined
+  for (const [index, event] of events.entries()) {
+    if (event.type === 'working-directory/change') cwd = event.data.cwd
+    if (event.type === 'turn/start') { start = index; initialCwd = cwd }
+    if (event.type !== 'turn/end' || start < 0 || event.seq <= boundary) continue
+    const reply = mainlineReply(events.slice(start, index + 1), {...options, initialCwd})
+    for (const test of reply.execution?.tests ?? []) {
+      if ((test.provenance?.callSeq ?? -1) > boundary) tests.push(test)
+    }
+    endSeq = event.seq
+    start = -1
+  }
+  return {tests, endSeq}
 }
 
 export function nativeDispatches(route: ComparisonRoute, events: ComparisonNativeEvent[], standalone = false): ComparisonDispatch[] | undefined {
@@ -358,7 +405,13 @@ export function nativeDispatches(route: ComparisonRoute, events: ComparisonNativ
     changed = true
     return {...dispatch, ...fields}
   })
-  if (changed) return merged.sort((a, b) => (a.nativeAtSeq ?? Infinity) - (b.nativeAtSeq ?? Infinity))
+  if (!changed) return
+  // Reservations that never entered the native queue have no sequence number.
+  // Preserve their positions while reconciling host order among observed messages.
+  const delivered = merged.filter(item => item.nativeAtSeq !== undefined)
+    .sort((a, b) => a.nativeAtSeq! - b.nativeAtSeq!)
+  let index = 0
+  return merged.map(item => item.nativeAtSeq === undefined ? item : delivered[index++])
 }
 
 function matchesToolAcknowledgement(content: unknown, runId: string): boolean {

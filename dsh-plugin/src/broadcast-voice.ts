@@ -1,4 +1,4 @@
-import type {BroadcastVoiceProps} from './broadcast-composer.js'
+import type {BroadcastVoiceProps} from '../../workbench-ui/src/broadcast-composer.js'
 
 const activitySlot = 'conversation.input.activity'
 const namespace = 'voice-input'

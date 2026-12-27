@@ -23,9 +23,10 @@ function fixture(currentUrl, { draft = '', disabled = false, hidden = false, top
   const queries = []
   const navigation = new EventTarget()
   let waits = 0
-  const form = { querySelector: () => authenticationForm ? {} : null, contains: () => !outsideComposer }
-  const composer = { contains: () => !outsideComposer }
+  const form = { querySelectorAll: () => [], querySelector: () => authenticationForm ? {} : null, contains: () => !outsideComposer }
+  const composer = { querySelectorAll: () => [], contains: () => !outsideComposer }
   const base = {
+    getAttribute: key => key === 'aria-label' && labelled ? 'Message' : null,
     isConnected: true,
     getClientRects: () => hidden ? [] : [{}],
     closest: selector => selector === 'form' && !competingButton ? form : selector === '._77cefa5' ? composer : null,
@@ -89,13 +90,18 @@ function fixture(currentUrl, { draft = '', disabled = false, hidden = false, top
   const selection = { removeAllRanges() {}, addRange() {}, toString: () => draft }
   const window = { getSelection: () => selection, navigation }
   window.top = topFrame ? window : {}
-  const run = (configuredUrl, message = prompt, activeUrl = location.href, expiresAt) =>
-    vm.runInNewContext(buildWebChatDispatchScript(configuredUrl, message, activeUrl, expiresAt), {
+  const run = (configuredUrl, message = prompt, activeUrl = location.href, expiresAt) => {
+    // Advance the script's clock with its mocked timers. A real clock plus
+    // immediate callbacks can generate millions of DOM queries per timeout.
+    let now = Date.now()
+    return vm.runInNewContext(buildWebChatDispatchScript(configuredUrl, message, activeUrl, expiresAt), {
       location, window, document, HTMLTextAreaElement, HTMLInputElement,
       getComputedStyle: () => ({ visibility: 'visible' }),
       Event: class { constructor(type) { this.type = type } },
-      setTimeout: resolve => { waits++; beforeSend?.(location, target); resolve() },
+      Date: {now: () => now},
+      setTimeout: (resolve, delay) => { now += Math.max(1, delay); waits++; beforeSend?.(location, target); resolve() },
     })
+  }
   return { run, events, writes, clicks, queries }
 }
 
@@ -138,11 +144,21 @@ test('a recognized chat fills and clicks the send control exactly once', async (
   assert.deepEqual(redirected.clicks, [prompt])
 })
 
+test('ChatGPT recognizes the signed-out compact composer with an empty message', async () => {
+  const view = fixture(chatGpt, { editorSelector: 'textarea#mobile-composer-prompt[name="prompt"]' })
+  const result = await view.run(chatGpt, '')
+  assert.equal(result.status, 'unavailable')
+  assert.equal(result.message, '请输入消息')
+  assert.deepEqual(view.writes, [])
+  assert.deepEqual(view.events, [])
+  assert.deepEqual(view.clicks, [])
+})
+
 test('Doubao and DeepSeek send through their unlabelled composer buttons', async () => {
   for (const url of [doubao, deepSeek]) {
     const view = fixture(url)
     const result = await view.run(url)
-    assert.equal(result.status, 'sent', url + ': ' + result.message + ' (' + view.queries.join('; ') + ')')
+    assert.equal(result.status, 'sent', url + ': ' + result.message + ' (' + view.queries.slice(-12).join('; ') + ')')
     assert.deepEqual(view.writes, [prompt])
     assert.deepEqual(view.clicks, [prompt])
   }
@@ -152,7 +168,7 @@ test('DeepSeek preserves the draft if the action is Stop or belongs to another c
   for (const options of [{ stopControl: true }, { outsideComposer: true }]) {
     const view = fixture(deepSeek, options)
     const result = await view.run(deepSeek)
-    assert.equal(result.status, 'filled', result.message + ' (' + view.queries.join('; ') + ')')
+    assert.equal(result.status, 'filled', result.message + ' (' + view.queries.slice(-12).join('; ') + ')')
     assert.deepEqual(view.writes, [prompt])
     assert.deepEqual(view.clicks, [])
   }
@@ -209,14 +225,15 @@ test('multiline contenteditable drafts preserve their exact copyable text', asyn
 })
 
 test('custom destinations fill a unique editor without clicking a send control', async () => {
-  const view = fixture(custom)
+  assert.equal((await fixture(custom).run(custom)).status, 'unavailable')
+  const view = fixture(custom, { labelled: true })
   assert.equal((await view.run(custom)).status, 'filled')
   assert.deepEqual(view.writes, [prompt])
   assert.deepEqual(view.events, ['input'])
   assert.deepEqual(view.clicks, [])
   assert.equal(view.queries.some(selector => selector.includes('send-button')), false)
 
-  const incomplete = fixture(custom, { editable: true, rejectInsertion: true })
+  const incomplete = fixture(custom, { editable: true, labelled: true, rejectInsertion: true })
   assert.equal((await incomplete.run(custom)).status, 'fill-uncertain')
   assert.deepEqual(incomplete.clicks, [])
 

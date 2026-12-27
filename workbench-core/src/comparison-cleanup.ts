@@ -1,3 +1,4 @@
+import { containsPath, isEnoent, pathExists } from './path-utils.js'
 import { qaskNativeDarwinPath } from './native-runtime.js'
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
@@ -6,7 +7,7 @@ import {
   renameSync, rmdirSync, unlinkSync, writeFileSync, type BigIntStats,
 } from 'node:fs'
 import { lstat, open, readdir, readFile, readlink, realpath } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { TextDecoder } from 'node:util'
 import {
@@ -48,15 +49,6 @@ export async function* readCleanupEntries(directory: string, names: readonly str
     }))
     yield* entries
   }
-}
-
-function contains(root: string, path: string): boolean {
-  const delta = relative(root, path)
-  return delta !== '..' && !delta.startsWith('..' + sep) && !isAbsolute(delta)
-}
-
-function absent(error: unknown): boolean {
-  return (error as NodeJS.ErrnoException)?.code === 'ENOENT'
 }
 
 function changed(path: string): Error {
@@ -120,7 +112,7 @@ function rejectLinuxMounts(path: string): void {
   const mounts = readFileSync('/proc/self/mountinfo', 'utf8')
   for (const line of mounts.trimEnd().split('\n')) {
     const mount = line.split(' ')[4].replace(/\\([0-7]{3})/g, (_, octal: string) => String.fromCharCode(parseInt(octal, 8)))
-    if (contains(path, mount)) throw new Error('A filesystem is mounted inside the comparison worktree: ' + mount)
+    if (containsPath(path, mount)) throw new Error('A filesystem is mounted inside the comparison worktree: ' + mount)
   }
 }
 
@@ -132,6 +124,9 @@ function verifyInventory(inventory: InspectedRoute): void {
   }
   for (const entry of [...entries, manifest, ...(routeLayout ? [routeLayout] : []), ...(journal ? [journal] : [])]) {
     if (stamp(lstatSync(entry.path, { bigint: true })) !== stamp(entry.stat)) throw changed(entry.path)
+  }
+  if (journal && !entries.length && lstatSync(preview.wrapperPath, {throwIfNoEntry: false})) {
+    throw changed(preview.wrapperPath)
   }
   rejectLinuxMounts(preview.wrapperPath)
 }
@@ -146,11 +141,11 @@ async function storagePaths({ snapshotId, routeKey }: ManagedRouteTarget) {
   validateComparisonStorageId(snapshotId)
   validateComparisonStorageId(routeKey)
   const configuredRoot = comparisonStorageRoot()
-  const configuredHome = resolve(configuredRoot, '..', '..', '..')
-  const home = await realpath(configuredHome)
-  const pluginData = join(home, 'plugin-data')
-  const pluginRoot = join(pluginData, 'dsh-multipane')
-  const store = join(pluginRoot, 'comparison')
+  const store = configuredRoot
+  const pluginRoot = dirname(store)
+  const pluginData = dirname(pluginRoot)
+  const home = dirname(pluginData)
+  if (basename(pluginData) !== 'plugin-data' || await realpath(home) !== home) throw changed(store)
   const snapshotDir = join(store, 'snapshots')
   const routesDir = join(store, 'routes')
   const routeParent = join(routesDir, snapshotId)
@@ -159,7 +154,7 @@ async function storagePaths({ snapshotId, routeKey }: ManagedRouteTarget) {
   const manifest = await readMetadata(join(snapshotDir, snapshotId + '.json'), 32 * 1024 * 1024)
   const snapshot = parseComparisonSnapshot(snapshotId, manifest.contents)
   const routeLayout = await readMetadata(comparisonRouteLayoutPath(store, snapshotId, routeKey), 16 * 1024)
-    .catch((error) => { if (!absent(error)) throw error })
+    .catch((error) => { if (!isEnoent(error)) throw error })
   if (routeLayout && ((routeLayout.entry.stat.mode & 0o077n) !== 0n || routeLayout.entry.stat.uid !== storeDirectory.stat.uid ||
       routeLayout.entry.stat.dev !== storeDirectory.stat.dev)) throw new Error('Comparison route layout ownership does not match')
   const layout = routeLayout ? parseComparisonRouteLayout(store, snapshot, routeKey, routeLayout.contents) : undefined
@@ -197,9 +192,9 @@ async function routeInspectionPaths(target: ManagedRouteTarget | QuarantinedRout
   for (const source of [sourceRoot, snapshot.repoRoot, layout?.projectRoot]) {
     if (source === undefined) continue
     if (!isAbsolute(source)) throw new Error('Invalid comparison source path')
-    const canonical = await realpath(source).catch((error) => { if (absent(error)) return source; throw error })
-    if (contains(canonical, wrapperPath) || contains(wrapperPath, canonical) ||
-        contains(canonical, originalPath) || contains(originalPath, canonical)) {
+    const canonical = await realpath(source).catch((error) => { if (isEnoent(error)) return source; throw error })
+    if (containsPath(canonical, wrapperPath) || containsPath(wrapperPath, canonical) ||
+        containsPath(canonical, originalPath) || containsPath(originalPath, canonical)) {
       throw new Error('Comparison cleanup target overlaps a source worktree')
     }
   }
@@ -428,18 +423,31 @@ function validatePurgeJournal(raw: string, target: QuarantinedRouteTarget, layou
   return { journal, records }
 }
 
-async function inspectPendingPurge(target: QuarantinedRouteTarget, layout: RouteInspectionPaths): Promise<
+async function inspectPendingPurge(target: QuarantinedRouteTarget, layout: RouteInspectionPaths, finishEmptyJournal = false): Promise<
   (InspectedRoute & { preview: QuarantinedRoute; journal: Entry }) | undefined
 > {
   const location = journalPaths(layout.store, target)
   const journalParents: Entry[] = []
   for (const directory of [...location.parents, location.folder]) {
     try { journalParents.push(await privateDirectory(directory)) } catch (error) {
-      if (absent(error)) return undefined
+      if (isEnoent(error)) return undefined
       throw error
     }
   }
-  const metadata = await readMetadata(location.path, maxJournalBytes)
+  let metadata: Awaited<ReturnType<typeof readMetadata>>
+  try { metadata = await readMetadata(location.path, maxJournalBytes) } catch (error) {
+    // The journal file was unlinked just before a crash. Remove only its verified empty parent.
+    if (!finishEmptyJournal || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    for (const parent of journalParents) {
+      if (realpathSync(parent.path) !== parent.path || identity(lstatSync(parent.path, {bigint: true})) !== identity(parent.stat)) {
+        throw changed(parent.path)
+      }
+    }
+    if (lstatSync(target.quarantinePath, {throwIfNoEntry: false})) throw changed(target.quarantinePath)
+    rmdirSync(location.folder)
+    syncDirectory(dirname(location.folder))
+    return
+  }
   if ((metadata.entry.stat.mode & 0o077n) !== 0n || metadata.entry.stat.uid !== journalParents.at(-1)!.stat.uid ||
       metadata.entry.stat.dev !== layout.storeDevice) throw invalidJournal()
   const { journal, records } = validatePurgeJournal(metadata.contents, target, layout)
@@ -473,9 +481,13 @@ async function inspectPendingPurge(target: QuarantinedRouteTarget, layout: Route
   }
 
   rejectLinuxMounts(quarantinePath)
-  const wrapper = await privateDirectory(quarantinePath)
-  if (layout.layout && !comparisonRouteOwnsDirectory(layout.layout, wrapper.stat)) throw invalidJournal()
-  await walk(wrapper, '')
+  let wrapper: Entry | undefined
+  try { wrapper = await privateDirectory(quarantinePath) }
+  catch (error) { if (!isEnoent(error)) throw error }
+  if (wrapper) {
+    if (layout.layout && !comparisonRouteOwnsDirectory(layout.layout, wrapper.stat)) throw invalidJournal()
+    await walk(wrapper, '')
+  }
   const preview: QuarantinedRoute = { snapshotId, routeKey, quarantinePath, wrapperPath: quarantinePath, worktreePath,
     cwd, bytes, files, dirty: journal.dirty, fingerprint: journal.fingerprint, purgePending: true,
     purgePartial: entries.length !== journal.entries.length }
@@ -486,20 +498,10 @@ async function inspectPendingPurge(target: QuarantinedRouteTarget, layout: Route
   return inspected
 }
 
-async function exists(path: string): Promise<boolean> {
-  try {
-    await lstat(path)
-    return true
-  } catch (error) {
-    if (!absent(error)) throw error
-    return false
-  }
-}
-
 export async function findQuarantinedRoute(target: ManagedRouteTarget): Promise<QuarantinedRoute | undefined> {
   try {
     const { originalPath, quarantineRoot, quarantineParent } = await storagePaths(target)
-    if (await exists(originalPath)) return undefined
+    if (await pathExists(originalPath)) return undefined
     for (const directory of [quarantineRoot, dirname(quarantineParent), quarantineParent]) {
       await privateDirectory(directory)
     }
@@ -507,15 +509,22 @@ export async function findQuarantinedRoute(target: ManagedRouteTarget): Promise<
     if (candidates.length === 0) return undefined
     if (candidates.length !== 1 || !quarantineId.test(candidates[0])) throw new Error('Comparison route quarantine is ambiguous')
     const found = await inspectQuarantinedRoute({ ...target, quarantinePath: join(quarantineParent, candidates[0]) })
-    if (await exists(originalPath)) throw changed(originalPath)
+    if (await pathExists(originalPath)) throw changed(originalPath)
     return found
   } catch (error) {
-    if (!absent(error)) throw error
+    if (!isEnoent(error)) throw error
   }
 }
 
-function processUsingRoute(pid: string): Error {
-  return new Error(`进程 ${pid} 正在使用此目录，可能是宿主保留的执行环境。请先结束相关任务并关闭占用程序；若任务已结束，可重启宿主应用后重新预览。`)
+export class WorktreeProcessBusy extends Error {}
+
+async function processUsingRoute(pid: string): Promise<Error> {
+  // Display only a basename, never arguments. PID is diagnostic, not release authority.
+  const name = await new Promise<string>(resolve => {
+    execFile('/bin/ps', ['-p', pid, '-o', 'comm='], {timeout:500, maxBuffer:4096}, (error, output) =>
+      resolve(error ? '' : basename(output.trim()).replace(/[\x00-\x1f（）]/g, '').slice(0, 64)))
+  })
+  return new WorktreeProcessBusy(`进程 ${pid} 正在使用此目录${name ? '（' + name + '）' : ''}，可能是宿主保留的执行环境。请先结束相关任务并关闭占用程序；若任务已结束，可重启宿主应用后重新预览。`)
 }
 
 async function assertLinuxRouteUnused(path: string): Promise<void> {
@@ -530,14 +539,14 @@ async function assertLinuxRouteUnused(path: string): Promise<void> {
       for (const file of [join(directory, 'cwd'), ...fdPaths]) {
         try {
           const linked = await readlink(file)
-          if (isAbsolute(linked) && contains(path, linked)) throw processUsingRoute(pid)
+          if (isAbsolute(linked) && containsPath(path, linked)) throw await processUsingRoute(pid)
         } catch (error) {
-          if (!absent(error)) throw error
+          if (!isEnoent(error)) throw error
         }
       }
     } catch (error) {
       const code = (error as NodeJS.ErrnoException)?.code
-      if (absent(error) || code === 'ESRCH') return
+      if (isEnoent(error) || code === 'ESRCH') return
       if (code === 'EACCES' || code === 'EPERM') {
         // An unreaped process has released its files, but /proc may deny access to
         // fd. A zombie group leader with live sibling threads can still hold files.
@@ -546,7 +555,7 @@ async function assertLinuxRouteUnused(path: string): Promise<void> {
           if (/^State:\s+[ZX]\s/m.test(status) && /^Threads:\s+1$/m.test(status) &&
               /^Tgid:\s+(\d+)$/m.exec(status)?.[1] === pid) return
         } catch (statusError) {
-          if (absent(statusError) || (statusError as NodeJS.ErrnoException)?.code === 'ESRCH') return
+          if (isEnoent(statusError) || (statusError as NodeJS.ErrnoException)?.code === 'ESRCH') return
         }
         // /proc can revoke access during exec/exit before status reports Z or the PID vanishes.
         // Rescan this PID once; a persistent unreadable process still blocks the operation.
@@ -568,16 +577,23 @@ async function assertLinuxRouteUnused(path: string): Promise<void> {
 export async function assertManagedRouteUnused(path: string): Promise<void> {
   if (process.platform === 'linux') return assertLinuxRouteUnused(path)
   if (process.platform !== 'darwin') throw new Error('当前系统无法核对进程是否在使用此目录。')
-  return new Promise((resolve, reject) => {
-    execFile(qaskNativeDarwinPath(), ['busy', path], { timeout: 12_000, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
-      if (!error && !stderr.trim()) {
-        const pid = stdout.trim()
-        if (!pid) return resolve()
-        if (/^[1-9]\d*$/.test(pid)) return reject(processUsingRoute(pid))
-      }
-      reject(new Error('系统无法确认此目录已停止使用，请重新预览。'))
+  // A process may vanish while libproc is inspecting it. Retry one
+  // inconclusive scan, never a positive PID or a malformed response.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = await new Promise<{pid: string; retry: boolean; failed: boolean}>(resolve => {
+      execFile(qaskNativeDarwinPath(), ['busy', path], {timeout: 12_000, maxBuffer: 1024 * 1024}, (error, stdout, stderr) => {
+        resolve({pid: stdout.trim(), failed: Boolean(error || stderr.trim()),
+          retry: error?.code === 1 && !error.killed && !stdout.trim() && !stderr.trim()})
+      })
     })
-  })
+    if (!result.failed) {
+      if (!result.pid) return
+      if (/^[1-9]\d*$/.test(result.pid)) throw await processUsingRoute(result.pid)
+    }
+    if (!result.retry || attempt) break
+    await delay(50)
+  }
+  throw new Error('系统无法确认此目录已停止使用，请重新预览。')
 }
 
 async function authorize(inventory: InspectedRoute, guard: WriteGuard): Promise<void> {
@@ -585,7 +601,8 @@ async function authorize(inventory: InspectedRoute, guard: WriteGuard): Promise<
     throw new Error('Comparison worktree changed since cleanup preview')
   }
   await guard.beforeWrite(inventory.preview)
-  await assertManagedRouteUnused(inventory.preview.wrapperPath)
+  // A validated purge journal may outlive its wrapper. Only the journal remains to remove.
+  if (!inventory.journal || inventory.entries.length) await assertManagedRouteUnused(inventory.preview.wrapperPath)
 }
 
 function moveIntoEmptyDirectory(source: string, destination: string): void {
@@ -641,7 +658,7 @@ export async function cleanupManagedRoute(target: ManagedRouteTarget & WriteGuar
 export async function restoreManagedRoute(target: QuarantinedRouteTarget & WriteGuard): Promise<ManagedRoutePreview> {
   const layout = await routeInspectionPaths(target)
   const { folder } = journalPaths(layout.store, target)
-  if (await exists(folder)) throw new Error('此目录已开始永久删除，只能继续删除。')
+  if (await pathExists(folder)) throw new Error('此目录已开始永久删除，只能继续删除。')
   const inventory = await inspect(target, layout)
   await authorize(inventory, target)
   verifyInventory(inventory)
@@ -691,6 +708,30 @@ function persistPurgeJournal(target: QuarantinedRouteTarget, layout: RouteInspec
   inventory.journal = { path: location.path, stat: lstatSync(location.path, { bigint: true }) }
 }
 
+function removePurgeJournal(journal: Entry): void {
+  const journalDirectory = dirname(journal.path)
+  if (realpathSync(journalDirectory) !== journalDirectory) throw changed(journalDirectory)
+  if (stamp(lstatSync(journal.path, { bigint: true })) !== stamp(journal.stat)) throw changed(journal.path)
+  unlinkSync(journal.path)
+  rmdirSync(journalDirectory)
+  syncDirectory(dirname(journalDirectory))
+}
+
+/** Reconcile a persisted purge intent after its wrapper disappeared. Never remove checkout entries during preview. */
+export async function finishMissingManagedPurge(target: QuarantinedRouteTarget, expectedFingerprint: string): Promise<void> {
+  const layout = await routeInspectionPaths(target)
+  if (lstatSync(target.quarantinePath, {throwIfNoEntry: false})) throw changed(target.quarantinePath)
+  const inventory = await inspectPendingPurge(target, layout, true)
+  if (!inventory) {
+    if (lstatSync(target.quarantinePath, {throwIfNoEntry: false})) throw changed(target.quarantinePath)
+    return
+  }
+  if (inventory.entries.length || inventory.preview.fingerprint !== expectedFingerprint) throw invalidJournal()
+  verifyInventory(inventory)
+  syncDirectory(dirname(target.quarantinePath))
+  removePurgeJournal(inventory.journal)
+}
+
 export async function purgeManagedRoute(target: QuarantinedRouteTarget & WriteGuard): Promise<QuarantinedRoute> {
   const layout = await routeInspectionPaths(target)
   const inventory = await inspectPendingPurge(target, layout) ?? await inspect(target, layout)
@@ -711,12 +752,17 @@ export async function purgeManagedRoute(target: QuarantinedRouteTarget & WriteGu
   }
   verifyInventory(inventory)
   // Remove only entries inventoried in the approved quarantine, without following symlinks.
+  const verifiedParents = new Set<string>()
   for (const { path, stat } of inventory.entries.reverse()) {
     const parent = dirname(path)
-    if (realpathSync(parent) !== parent) throw changed(parent)
+    if (!verifiedParents.has(parent)) {
+      if (realpathSync(parent) !== parent) throw changed(parent)
+      verifiedParents.add(parent)
+    }
     const current = lstatSync(path, { bigint: true })
     if (stat.isDirectory()) {
       if (identity(current) !== identity(stat)) throw changed(path)
+      verifiedParents.delete(path)
       rmdirSync(path)
     } else {
       if (stamp(current) !== stamp(stat)) throw changed(path)
@@ -724,12 +770,6 @@ export async function purgeManagedRoute(target: QuarantinedRouteTarget & WriteGu
     }
   }
   syncDirectory(dirname(target.quarantinePath))
-  const journal = inventory.journal!
-  const journalDirectory = dirname(journal.path)
-  if (realpathSync(journalDirectory) !== journalDirectory) throw changed(journalDirectory)
-  if (stamp(lstatSync(journal.path, { bigint: true })) !== stamp(journal.stat)) throw changed(journal.path)
-  unlinkSync(journal.path)
-  rmdirSync(journalDirectory)
-  syncDirectory(dirname(journalDirectory))
+  removePurgeJournal(inventory.journal!)
   return { ...inventory.preview, quarantinePath: target.quarantinePath }
 }

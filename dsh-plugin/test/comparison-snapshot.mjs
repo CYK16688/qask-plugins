@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmod, lstat, mkdir, readFile, readlink, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, readFile, readdir, readlink, rename, rm, symlink, truncate, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, relative } from 'node:path'
 import { fixtureRoot, testWithWorkbenchData as test } from './fixtures/workbench-data.mjs'
 import { dshWorkbenchData } from '../lib/workbench-data.js'
@@ -158,6 +158,33 @@ test('source inspection invalidates the capture fingerprint when checkout settin
     /source changed since snapshot inspection/i)
 })
 
+test('snapshot capture reports a loose object write failure without an unhandled rejection', async (t) => {
+  const {source, fixture} = await repository(t)
+  const {objectFormat} = await captureComparisonSnapshot(source)
+  const {snapshotVault} = dshWorkbenchData(join(fixture, 'dsh-home')).paths
+  const objects = join(snapshotVault, objectFormat + '.git', 'objects')
+  const existing = new Set(await readdir(objects))
+  const blobDirectory = (data) => createHash(objectFormat).update(`blob ${data.length}\0`).update(data).digest('hex').slice(0, 2)
+  const content = Array.from({length: 256}, (_, index) => Buffer.from(`new object ${index}\n`))
+    .find(data => !existing.has(blobDirectory(data)))
+  assert.ok(content)
+  const obstruction = join(objects, blobDirectory(content))
+  await writeFile(obstruction, 'a file where a loose object directory is needed')
+  await writeFile(join(source, 'aa.txt'), content)
+  const largerPaths = ['zz-first.bin', 'zz-second.bin']
+  for (const [index, file] of largerPaths.entries()) {
+    await writeFile(join(source, file), '')
+    await truncate(join(source, file), (24 + index) * 1024 * 1024)
+  }
+
+  const options = {id: 'loose-object-retry', includeUntracked: ['aa.txt', ...largerPaths]}
+  await assert.rejects(captureComparisonSnapshot(source, options), {code: 'EEXIST'})
+  assert.equal(await readComparisonSnapshot(options.id), undefined)
+  await rm(obstruction)
+  const snapshot = await captureComparisonSnapshot(source, options)
+  assert.deepEqual(snapshot.includedUntracked, options.includeUntracked)
+})
+
 test('result versions include route commits, renames, binary changes, and untracked files', async (t) => {
   const { source } = await repository(t)
   const base = await captureComparisonSnapshot(source)
@@ -286,7 +313,7 @@ test('names independent routes using frozen settings and keeps historical restor
   const managed = await materializeComparisonSnapshot(snapshot, 'managed', {
     ...options, preferences: { ...options.preferences, location: 'managed' },
   })
-  assert.equal(dirname(dirname(managed.path)), join(fixtureRoot(t), 'dsh-home', 'plugin-data', 'dsh-multipane', 'comparison',
+  assert.equal(dirname(dirname(managed.path)), join(fixtureRoot(t), 'dsh-home', 'plugin-data', 'qask', 'snapshot-vault',
     'routes', snapshot.id))
   assert.match(basename(dirname(managed.path)), /^source-检查-路径-/)
 })

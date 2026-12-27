@@ -1,5 +1,4 @@
-const workspaceRow = '[role="treeitem"][data-row-key^="workspace:"]'
-const sessionRow = '[role="treeitem"][data-row-key^="session:"]'
+import { workspaceRow, sessionRow, treeSelector } from './workspace-tree.js'
 const primaryButton = '[data-dsh-workbench-nav]'
 const navigableRow = `${workspaceRow}, ${sessionRow}, ${primaryButton}`
 const hiddenRow = '[hidden], [aria-hidden="true"], [data-dsh-workbench-grouped-session]'
@@ -64,11 +63,13 @@ export function bindWorkbenchSidebarNavigation(tree: HTMLElement): () => void {
     const vertical = key === 'ArrowUp' || key === 'ArrowDown' || key === 'Home' || key === 'End'
     if (!horizontal && !vertical) return
     const current = event.target as HTMLElement | null
-    if (!current?.matches(navigableRow) || !isNavigable(current)) return
+    if (!current?.matches(navigableRow) || current.closest(treeSelector) !== tree || !isNavigable(current)) return
     if (horizontal) {
       if (!navigateGroup(current, key)) return
     } else {
-      const rows = Array.from(tree.querySelectorAll<HTMLElement>(navigableRow)).filter(isNavigable)
+      const rows = Array.from(tree.querySelectorAll<HTMLElement>(navigableRow))
+        .filter(row => row.closest(treeSelector) === tree && isNavigable(row))
+      if (!rows.some(row => row.matches(primaryButton))) return
       const index = rows.indexOf(current)
       const next = key === 'Home' ? rows[0] : key === 'End' ? rows.at(-1) : rows[index + (key === 'ArrowDown' ? 1 : -1)]
       if (!next || index === -1) return

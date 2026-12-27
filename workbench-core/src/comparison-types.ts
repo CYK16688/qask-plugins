@@ -44,6 +44,7 @@ export interface ComparisonSettings {
 export interface ComparisonAttachment { name: string; type: string; size: number; sha256?: string }
 export type ComparisonTest = TestEvidence
 export interface ComparisonResult {
+  baseCommit?: string
   workspaceBaseline?: unknown
   id: string; createdAt: string; replies: string[]; tests: ComparisonTest[]
   status: 'completed' | 'failed' | 'interrupted'
@@ -65,7 +66,17 @@ export interface ComparisonMainline {
   result?: ComparisonResult; results?: ComparisonResult[]; note?: string; evidenceKey?: string
 }
 export type ComparisonRoutePhase = 'idle' | 'pending' | 'preparing' | 'needs-attachments' | 'not-sent' | 'queued' | 'sent' | 'steered' | 'running' | 'completed' | 'failed' | 'interrupted' | 'cancelled' | 'uncertain'
+export interface AnalysisTarget {
+  sessionId: string
+  cwd: string
+  provider: string
+  model: string
+}
+
 export interface ComparisonBroadcast {
+  analysisTarget?: AnalysisTarget
+  reviewTargets?: AnalysisTarget[]
+  extensionOf?: string
   id: string; question: string; mode: 'queue' | 'steer'; routeIds: string[]; createdAt: string
   attachments?: ComparisonAttachment[]
   mainlineResultId?: string
@@ -73,7 +84,22 @@ export interface ComparisonBroadcast {
   /** This broadcast must still use the sessions and worktrees prepared for this decision at delivery. */
   roundDecisionId?: string
 }
+export const MAX_BROADCAST_CHARS = 40_000
+export interface AssignmentPreview {
+  routeId: string
+  sessionId: string
+  cwd: string
+  branch?: string
+  model?: ComparisonModel
+  fingerprint: string
+}
 export interface ComparisonBroadcastSubmission {
+  analysisTarget?: AnalysisTarget
+  reviewTargets?: AnalysisTarget[]
+  assignmentFingerprint?: string
+  extensionOf?: string
+  recipientSessionId?: string
+  recipientCwd?: string
   clientRequestId?: string
   /** An explicit broadcast from the candidate worktrees prepared for this adoption. */
   roundDecisionId?: string
@@ -85,7 +111,9 @@ export interface ComparisonBroadcastSubmission {
 export interface ComparisonDispatch {
   id: string; question: string; text: string; requestId: string; mode: 'queue' | 'steer'
   broadcastId?: string
-  /** Checkout at attachment reservation. Null means the checkout could not be verified. */
+  /** The model and workspace reviewed for a per-window assignment, retained across retries. */
+  assignmentFingerprint?: string
+  /** Checkout at attachment or assignment reservation. Null means the checkout could not be verified. */
   deliveryWorkspace?: {
     cwd: string
     git?: {root: string; repositoryIdentity: string; directoryIdentity: string; head: string}
@@ -140,6 +168,7 @@ export interface ComparisonRoute {
   additionRequestId?: string
   layoutModelSlot?: {layout: LayoutPresetId; index: number}
   layoutModelSince?: number
+  modelRestoreFailure?: 'unavailable' | 'temporary'
   taskMode?: ComparisonMode
   permissionMode?: import('./host.js').ComparisonNativeObservation['permissionMode']
   sessionId: string; cwd?: string; branch?: string; repoRoot?: string
@@ -216,9 +245,14 @@ export interface ComparisonAdoptionRoundProgress {
 }
 export interface ComparisonMainlineVerification {
   status: 'pending' | 'passed' | 'failed'
+  /** Last verified command or the initial suggestion. Only run.testCommand restricts verification. */
   command?: string
   sourceAtSeq: number
   version?: {head: string; contentFingerprint: string}
+  /** When the clean target was confirmed without an open session. */
+  unboundSince?: number
+  /** Latest verified exit per distinct test command on this version. */
+  checks?: Array<{command: string; exitCode: number}>
   evidence?: ComparisonTest
   verifiedAt?: string
   endSeq?: number
@@ -266,6 +300,17 @@ export interface ComparisonMergeRecord {
   continuationSource?: ComparisonMergeContinuationSource
   continuation?: ComparisonMergeContinuation
 }
+export interface AdoptionCleanupJob {
+  integrationId: string
+  token: string
+  state: 'waiting' | 'blocked' | 'kept' | 'done'
+  started: number
+  attempts: number
+  next?: number
+  reason?: string
+  branchOnly?: boolean
+}
+
 export interface ComparisonIntegrationRecord {
   fingerprint?: string
   id: string
@@ -295,12 +340,15 @@ export interface ComparisonRun {
   gitLaunch?: true
   gitSetupRequired?: true
   chatOnly?: true
+  /** Only the destination is retained. Review text is chosen afresh on return. */
+  reviewOrigin?: {runId: string; sessionId: string}
   gitWarning?: string
   mergeTarget?: {cwd: string; branch?: string; repositoryIdentity: string}
   merges?: ComparisonMergeRecord[]
   /** Each successful multi-window integration (several branches folded into the mainline at once). */
   integrationIntents?: ComparisonIntegrationRecord[]
   integrations?: ComparisonIntegrationRecord[]
+  adoptionCleanups?: AdoptionCleanupJob[]
   layout?: LayoutPresetId
   /** Display order only. Route membership and the layout's model slots retain their own order. */
   windowOrder?: string[]
@@ -313,7 +361,7 @@ export interface ComparisonRun {
   /** Write-ahead log of native changes to reverse if the group transition did not commit. */
   workbenchArchiveRollback?: string[]
   workbenchDeletion?: WorkbenchSessionDeletion[]
-  /** An explicitly closed, unsent workbench still being kept for its draft or resources. */
+  /** Keep an unsent workbench discoverable for draft recovery, including interrupted review setup. */
   keepClosedDraft?: true
   /** Stop scheduling preparation after the current native and Git transactions drain. */
   preparationCancelRequested?: true
@@ -360,6 +408,22 @@ export interface ComparisonRun {
   remindWorktreeCleanup?: boolean
 }
 
+export interface ReviewWindow { sessionId: string; cwd: string; routeId: string }
+
+export function reviewWindow(run: ComparisonRun, sessionId: string): ReviewWindow | undefined {
+  if (!sessionId || !run.nativeWorkbench || run.archivedAt || run.dismissedAt || run.workbenchDeletion ||
+      run.workbenchArchiveRollback?.length) return
+  if (run.entry !== 'standalone' && sessionId === run.sourceSessionId) {
+    if (run.sourceCwd && run.mainline?.phase !== 'unavailable') return {sessionId, cwd: run.sourceCwd, routeId: 'mainline'}
+    return
+  }
+  const route = run.routes.find(item => item.sessionId === sessionId)
+  if (route?.cwd && !route.cleanedAt && !route.releasedWorktree && !route.detachedAt && !route.purgeIntent &&
+      !route.directDeleteIntent && !route.pendingWorkspace && !route.workspaceTransition && !route.observedWorkspace && !route.purgedAt) {
+    return {sessionId, cwd: route.cwd, routeId: route.id}
+  }
+}
+
 export function isNativeMainline(run: ComparisonRun, route: ComparisonRoute): boolean {
   return run.nativeWorkbench === true && run.entry === 'task' && route.id === 'mainline' &&
     route.sessionId === run.sourceSessionId
@@ -371,8 +435,17 @@ export function adoptionRoundCandidates(run: ComparisonRun): ComparisonRoute[] {
 }
 
 export function hasPreparedRoundBinding(round: ComparisonAdoptionRound, route: ComparisonRoute): boolean {
-  return round.routeIds.includes(route.id) && round.bindings[route.id]?.sessionId === route.sessionId &&
+  return Boolean(route.sessionId) && round.routeIds.includes(route.id) && round.bindings[route.id]?.sessionId === route.sessionId &&
     !route.workspaceTransition && !route.observedWorkspace
+}
+
+function adoptionRoundPartition(run: ComparisonRun, decisionId: string | undefined, proposed: ComparisonAdoptionRound | undefined) {
+  const currentDecision = run.selection?.decisionId ?? run.selection?.selectedAt ?? run.adoptionRound?.decisionId
+  const round = proposed && decisionId && decisionId === currentDecision && proposed.decisionId === decisionId ? proposed : undefined
+  const routes = adoptionRoundCandidates(run)
+  const pending = round ? routes.filter(route => !hasPreparedRoundBinding(round, route)) : routes
+  const readyCount = routes.length - pending.length
+  return {round, pending, total: routes.length, readyCount, ready: readyCount > 0 && readyCount === routes.length}
 }
 
 /**
@@ -380,21 +453,32 @@ export function hasPreparedRoundBinding(round: ComparisonAdoptionRound, route: C
  * Deriving it from the candidates keeps detaching or cleaning the last pending
  * window from leaving `ready` stale in saved state.
  */
-export function adoptionRoundReady(run: ComparisonRun, round = run.adoptionRound): boolean {
-  const routes = adoptionRoundCandidates(run)
-  return Boolean(round && routes.length > 0 && routes.every(route => hasPreparedRoundBinding(round, route)))
+export function adoptionRoundReady(run: ComparisonRun, ...requested: [] | [ComparisonAdoptionRound | undefined]): boolean {
+  // A caller that looked up a specific round can explicitly pass a failed lookup.
+  const round = requested.length ? requested[0] : run.adoptionRound
+  return adoptionRoundPartition(run, round?.decisionId, round).ready
+}
+
+export function adoptionRoundMergeReceipt(run: ComparisonRun, selection: ComparisonSelection) {
+  const decisionId = selection.decisionId ?? selection.selectedAt
+  const belongs = (item: ComparisonIntegrationRecord | ComparisonMergeRecord) =>
+    (item.decisionId ?? item.continuation?.decisionId) === decisionId
+  const integration = run.integrations?.slice().reverse().find(item => belongs(item) &&
+    item.sources.length === 1 && item.sources[0].routeId === selection.routeId)
+  const receipt = integration ?? run.merges?.slice().reverse().find(item => belongs(item) &&
+    item.routeId === selection.routeId && item.status === 'applied')
+  if (!receipt) return
+  const head = receipt.continuation?.targetHead ?? integration?.after ?? receipt.target.head
+  return {...receipt, target: {...receipt.target, head}}
 }
 
 export function comparisonAdoptionRoundProgress(run: ComparisonRun, decisionId: string, activeRouteId?: string): ComparisonAdoptionRoundProgress {
-  const round = run.adoptionRound?.decisionId === decisionId ? run.adoptionRound : undefined
-  const routes = adoptionRoundCandidates(run)
-  const pending = round ? routes.filter(route => !hasPreparedRoundBinding(round, route)) : routes
+  const {round, pending, total, readyCount, ready} = adoptionRoundPartition(run, decisionId, run.adoptionRound)
   const active = pending.find(route => route.id === activeRouteId)
   const waiting = round ? pending.filter(route => route.id !== activeRouteId && round.bindings[route.id]?.waiting) : []
   const title = ({id, title, generatedTitle}: ComparisonRoute) => ({id, title, generatedTitle})
   return {
-    runId: run.id, decisionId, total: routes.length, readyCount: routes.length - pending.length,
-    ready: adoptionRoundReady(run, round),
+    runId: run.id, decisionId, total, readyCount, ready,
     ...(active && {activeRoute: title(active)}),
     ...(waiting.length > 0 && {waitingRoutes: waiting.map(title)}),
   }
@@ -473,6 +557,7 @@ export interface WorkbenchMember {
   archived?: true
   unavailable?: true
   createdByWorkbench?: true
+  retainedChat?: true
   showSeparately?: true
 }
 export type WorkbenchArchiveFilter = 'active' | 'archived' | 'all'
@@ -537,17 +622,32 @@ export interface ComparisonStart {
   nativeWorkbench?: true
   resumeExisting?: true
   requireGitChoice?: true
+  /** Refuse to create a worktree when the source checkout is dirty unless launchDirty says how to handle it. */
+  requireDirtyChoice?: true
+  launchDirty?: ComparisonLaunchDirty
   windowCount?: number
   sourceSessionId: string; question: string; presetId?: string; mode?: ComparisonMode; slots?: ComparisonSlot[]
   attachments?: ComparisonAttachment[]; includeUntracked?: string[]; expectedFingerprint?: string; testCommand?: string
   startFrom?: 'latest-completed' | 'after-current' | 'after-team'
 }
 
+/** The user's answer to a source checkout with uncommitted changes. */
+export interface ComparisonLaunchDirty {
+  choice: 'commit' | 'head'
+  /** Required for commit: the preview the user saw and the message shown in the dialog. */
+  commit?: { fingerprint: string; message: string }
+}
+
 export interface ComparisonStandaloneStart {
   clientRequestId: string; cwd?: string; presetId?: string; mode?: ComparisonMode; slots?: ComparisonStandaloneSlot[]
   nativeWorkbench?: true
   requireGitChoice?: true
+  requireDirtyChoice?: true
+  launchDirty?: ComparisonLaunchDirty
   chatOnly?: true
+  reviewModels?: ComparisonModel[]
+  reviewFromRunId?: string
+  reviewFromSessionId?: string
   layout?: LayoutPresetId
   contextSessionId?: string
   includeUntracked?: string[]; expectedFingerprint?: string; testCommand?: string
@@ -565,7 +665,7 @@ export interface ComparisonCleanupItem {
 export interface ComparisonCleanupPreview { fingerprint: string; items: ComparisonCleanupItem[]; worktreeId?: string }
 export interface ComparisonDismissCleanupItem {
   routeId: string; worktreeId?: string; title: string; generatedTitle?: GeneratedTitle; path: string; branch?: string
-  canRemove: boolean; reason?: string; fingerprint?: string
+  canRemove: boolean; reason?: string; fingerprint?: string; dirty?: boolean; discardLocalChanges?: true
   canDeleteBranch?: boolean; branchFingerprint?: string; unmergedCommits?: number; branchReason?: string
   directoryRemoved?: boolean; branchDeleted?: boolean
 }

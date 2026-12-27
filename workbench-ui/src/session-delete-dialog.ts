@@ -49,16 +49,20 @@ export function createSessionDeleteDialog(document: Document, actions: SessionDe
     const dialog = element('dialog', '', cls('selection-dialog'))
     const frame = element('div', '', cls('dialog-frame'))
     const header = element('header', '', cls('dialog-header'))
-    const title = element('h2', dissolving ? `解散「${label || '此组合'}」？` : group ? '删除组合会话' : '永久删除会话')
+    const title = element('h2', dissolving ? '解散组合' : group ? '删除组合会话' : '永久删除会话')
+    const subject = element('strong', dissolving ? label || '此组合' : '', cls('removal-subject'))
+    const summary = element('div', '', cls('removal-summary'))
+    if (!dissolving) summary.setAttribute('data-destructive', 'true')
     title.id = 'multipane-delete-title'
     const body = element('div', '', cls('dialog-body'))
     const checking = group ? '正在核对组合会话及保留范围…' : '正在核对会话和成果位置…'
     const description = element('p', dissolving
-      ? `将移除组合和对比记录，保留各个会话、归档状态和工作树。工作树仍可在${worktreeCleanupLocation}中清理。`
+      ? `将移除组合、对比记录、组合内的广播草稿和网页回执。各个会话、归档状态和工作树都会保留。工作树仍可在${worktreeCleanupLocation}中清理。`
       : checking)
     description.id = 'multipane-delete-description'
     dialog.setAttribute('aria-labelledby', title.id)
-    dialog.setAttribute('aria-describedby', description.id)
+    subject.id = 'multipane-delete-subject'
+    dialog.setAttribute('aria-describedby', subject.id + ' ' + description.id)
     const details = element('div', '', cls('session-delete-details'))
     const status = element('p', '', cls('muted'))
     status.setAttribute('role', 'status')
@@ -77,8 +81,13 @@ export function createSessionDeleteDialog(document: Document, actions: SessionDe
       buttonClass + (dissolving ? ' dsh-multipane__button--primary' : ' ' + cls('button-danger')))
     confirm.type = 'button'
     confirm.disabled = !dissolving
-    header.append(title)
-    body.append(description, status, error)
+    const dismiss = element('button', '×', cls('dialog-dismiss'))
+    dismiss.type = 'button'
+    dismiss.setAttribute('aria-label', '关闭弹窗')
+    dismiss.addEventListener('click', () => { if (!working) close() })
+    header.append(title, dismiss)
+    summary.append(subject, description)
+    body.append(summary, status, error)
     footer.append(cancel, confirm)
     frame.append(header, body, footer)
     dialog.append(frame)
@@ -109,6 +118,7 @@ export function createSessionDeleteDialog(document: Document, actions: SessionDe
       confirm.disabled = true
       details.remove()
       details.replaceChildren()
+      subject.textContent = ''
       description.textContent = '重新核对后再确认删除。'
       showError(failure, fallback)
       if (!needsPreview) body.append(retry)
@@ -125,7 +135,7 @@ export function createSessionDeleteDialog(document: Document, actions: SessionDe
     confirm.addEventListener('click', async () => {
       if (working || (!impact && !dissolving)) return
       working = true
-      confirm.disabled = cancel.disabled = true
+      dismiss.disabled = confirm.disabled = cancel.disabled = true
       error.hidden = true
       status.textContent = dissolving ? '正在解散组合…' : '正在永久删除…'
       status.hidden = false
@@ -148,7 +158,7 @@ export function createSessionDeleteDialog(document: Document, actions: SessionDe
         if (!dialog.open) return
         status.hidden = true
         if (target && failure instanceof Error && 'code' in failure && (failure.code === 'stale' || failure.code === 'pending')) {
-          offerPreviewRetry(failure, '删除确认已过期。')
+          offerPreviewRetry(failure, '删除确认已过期，请重新核对。')
           retry.focus()
         } else {
           showError(failure, dissolving ? '无法解散组合，请重试。' : '删除失败，请重试。')
@@ -156,7 +166,7 @@ export function createSessionDeleteDialog(document: Document, actions: SessionDe
         }
       } finally {
         working = false
-        cancel.disabled = false
+        dismiss.disabled = cancel.disabled = false
       }
     })
 
@@ -184,9 +194,10 @@ export function createSessionDeleteDialog(document: Document, actions: SessionDe
         }
         const groupImpact = group && 'sessionCount' in value ? value as GroupRemovalImpact : undefined
         impact = value
+        subject.textContent = value.title
         if (value.pending) {
           title.textContent = '继续永久删除'
-          description.textContent = '此会话已确认删除。继续完成剩余步骤。'
+          description.textContent = '此会话已确认删除，继续完成剩余步骤。'
           confirm.textContent = '继续永久删除'
           confirm.disabled = false
           retry.remove()
@@ -195,15 +206,15 @@ export function createSessionDeleteDialog(document: Document, actions: SessionDe
           return
         }
         confirm.textContent = group ? '永久删除组合会话' : '永久删除'
-        title.textContent = group ? `永久删除组合会话「${value.title}」？` : `永久删除「${value.title}」？`
+        title.textContent = group ? '永久删除组合会话' : '永久删除会话'
         if (groupImpact) {
           const count = groupImpact.sessionCount > 0
             ? `，以及其中 ${groupImpact.sessionCount} 个会话的聊天消息、回复、工具记录和附件链接` : ''
-          description.textContent = `将永久删除这条组合记录${count}。此操作无法撤销。`
+          description.textContent = `将永久删除这条组合记录、组合内的广播草稿和网页回执${count}。此操作无法撤销。`
           const preserved = groupImpact.preservedSessionCount > 0 ? `（共 ${groupImpact.preservedSessionCount} 个）` : ''
           details.append(element('p', `共享会话和独立的来源会话${preserved}会保留，可继续单独打开。`))
         } else {
-          description.textContent = '将永久删除这条会话的消息、回复、工具记录、附件链接及关联的工作台记录。此操作无法撤销。'
+          description.textContent = '将永久删除这条会话的消息、回复、工具记录、附件链接和工作台记录，且无法撤销。'
         }
         details.append(element('strong', '保留的成果位置'))
         if (value.directories?.length) {
@@ -211,11 +222,11 @@ export function createSessionDeleteDialog(document: Document, actions: SessionDe
           for (const path of value.directories) locations.append(element('li', path))
           details.append(locations)
         } else {
-          details.append(element('p', '未找到关联目录。已另存的文件仍在原位置。', cls('muted')))
+          details.append(element('p', '未找到关联目录。已保存的文件仍在原位置。', cls('muted')))
         }
         details.append(element('p', group
           ? `原项目、工作树、分支和未提交的改动都会保留。插件管理的目录可从${worktreeCleanupLocation}的「清理工作树」继续处理。`
-          : '已落盘的文件和工作树内的未提交改动保留在原位置。', cls('muted')))
+          : '已保存的文件和工作树内的未提交改动保留在原位置。', cls('muted')))
         if (groupImpact?.managedBranches?.length) {
           details.append(element('p', `保留的本地分支：${groupImpact.managedBranches.join('、')}`))
         }

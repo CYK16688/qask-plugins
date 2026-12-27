@@ -1,5 +1,5 @@
 import { mkdir, realpath } from 'node:fs/promises'
-import { isAbsolute, join, relative, sep } from 'node:path'
+import { isAbsolute, relative, sep } from 'node:path'
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { ComparisonStore } from '../../workbench-core/src/comparison-store.js'
 import { ComparisonService } from '../../workbench-core/src/comparison.js'
@@ -7,11 +7,11 @@ import { isWorkbenchRouteSession } from '../../workbench-core/src/comparison-hel
 import type { ComparisonRun } from '../../workbench-core/src/comparison-types.js'
 import type { WorkbenchProject } from '../../workbench-core/src/host.js'
 import { createComparisonHandlers, createSessionManagementHandlers } from '../../workbench-core/src/api.js'
-import { createWorkbenchHttpHandler, WORKBENCH_API_PREFIX } from '../../workbench-core/src/api-transport.js'
+import { createWorkbenchHttpHandler, WORKBENCH_API_PREFIXES } from '../../workbench-core/src/api-transport.js'
 import { createSessionDeletion, createWorkbenchSessionDeletion } from '../../workbench-core/src/session-deletion.js'
 import { createComparisonTools, comparisonToolContext, type WorkbenchToolExecution } from '../../workbench-core/src/comparison-tools.js'
 import { createPiNative, type PiSystemContext, type PiToolExecution, type PiToolGuard } from './pi-native.js'
-import { createWorkbenchDataScope } from '../../workbench-core/src/data-home.js'
+import { workbenchProfileData } from '../../workbench-core/src/data-home.js'
 import { setPlatformName } from '../../workbench-core/src/platform.js'
 import { scanComparisonWorktree } from '../../workbench-core/src/comparison-snapshot.js'
 import {createPiTestHooks} from './pi-test-checkout.js'
@@ -19,7 +19,8 @@ import { createPiRuntime, type PiRuntimeAgent, type PiRuntimeOptions } from './p
 import { createPiProjectRegistry } from './pi-projects.js'
 import { createPiSessionDeletion } from './pi-session-deletion.js'
 import { createPiTeam } from './pi-team.js'
-import { piWorkbenchAdoption } from './workbench-adoption.js'
+import { piWorkbenchPolicy } from './workbench-adoption.js'
+import { localWorkbenchRuntime } from '../../workbench-core/src/local-workbench-runtime.js'
 import { createWorkspaceApprovalBroker, createWorkspaceWriteTools, probeWorkspaceSandbox } from './pi-sandbox.js'
 import { mapPiHostError } from './host-errors.js'
 
@@ -45,8 +46,8 @@ export async function createHost(options: Pick<PiRuntimeOptions, 'agentDir' | 'd
   registerRoute: (route: PiWorkbenchRoute) => () => unknown) {
   // Shared-core text and generated commit messages name the host; pi is not DSH.
   setPlatformName('Pi')
-  const storage = join(options.dataDir, 'plugin-data', 'dsh-multipane')
-  const paths = [join(storage, 'comparisons'), join(storage, 'comparison')]
+  const data = workbenchProfileData(options.dataDir)
+  const paths = [data.paths.stateDirectory, data.paths.snapshotVault]
   const [stateDirectory, snapshotVault] = await Promise.all(paths.map(async path => {
     await mkdir(path, { recursive: true, mode: 0o700 })
     return realpath(path)
@@ -57,11 +58,6 @@ export async function createHost(options: Pick<PiRuntimeOptions, 'agentDir' | 'd
   const workspaceSandbox = await probeWorkspaceSandbox()
   const approvals = createWorkspaceApprovalBroker()
   const disposers: Array<() => unknown> = []
-  const data = createWorkbenchDataScope({
-    stateDirectory, snapshotVault,
-    sessionDeletionDirectory: join(storage, 'session-deletions'),
-    legacyPanesDirectory: storage,
-  })
   const scope = data.run
   const store = new ComparisonStore(data, { coordinateProcesses: true })
   const runtime = createPiRuntime({ ...options, workspaceSandbox, scanWorktree: scanComparisonWorktree,
@@ -71,7 +67,7 @@ export async function createHost(options: Pick<PiRuntimeOptions, 'agentDir' | 'd
   const pendingNativePrompts = new Map<symbol, {sessionId: string; cwd: string}>()
   const workspaceRegistry = {
     async list(): Promise<WorkbenchProject[]> {
-      const [{ runs, projectWorktrees }, registered] = await Promise.all([store.read(), projectRegistry.list()])
+      const [{ runs, projectWorktrees }, registered] = await Promise.all([store.readMetadata(), projectRegistry.list()])
       const sessions = new Map(runtime.listSessions().map(session => [session.id, session]))
       const runsById = new Map(runs.map(run => [run.id, run]))
       const workbenchesBySession = new Map<string, ComparisonRun>()
@@ -177,7 +173,6 @@ export async function createHost(options: Pick<PiRuntimeOptions, 'agentDir' | 'd
   team.registerTools(toolHost.tools)
   const nativeDeletion = createPiSessionDeletion(runtime, id => approvals.list(id).length > 0)
   const native = createPiNative(runtime, team, workspaceSandbox, nativeDeletion, pendingNativePrompts)
-  const workbenchCleanupActions = true
   const comparisons = scope(() => new ComparisonService({
     subscribeSessionEvents: listener => runtime.on('session/event', (session, event) => scope(() => listener(session.id, event))),
     listProjects: () => workspaceRegistry.list(),
@@ -185,16 +180,11 @@ export async function createHost(options: Pick<PiRuntimeOptions, 'agentDir' | 'd
     sessionTitle: id => runtime.listSessions().find(row => row.id === id)?.title,
     workspaceChanges: runtime.workspaceChanges,
     requiresTrialSandbox: true,
-    enableSnapshotCleanup: true,
-    validateWorkbenchGitBeforeCreation: true,
-    manageProjectGitWorktrees: true,
-    workbenchCleanupActions,
-    adoption: piWorkbenchAdoption,
-  }, { store, native, keepOtherWindowsOnAdoption: true,
+  }, { store, native, policy: piWorkbenchPolicy, runtime: localWorkbenchRuntime,
     validateModel: async model => { await runtime.requireModel(model) }, models: () => runtime.models() }))
   const sessionDeletion = createSessionDeletion(nativeDeletion, comparisons, data.paths.sessionDeletionDirectory)
   const workbenchDeletion = createWorkbenchSessionDeletion(nativeDeletion, comparisons, data.paths.legacyPanesDirectory)
-  const handlers = createComparisonHandlers(comparisons, { workbenchCleanupActions, isolateNextRound: piWorkbenchAdoption.isolateNextRound })
+  const handlers = createComparisonHandlers(comparisons)
   for (const [method, handler] of createSessionManagementHandlers(comparisons, sessionDeletion, workbenchDeletion)) {
     handlers.set(method, handler)
   }
@@ -219,8 +209,8 @@ export async function createHost(options: Pick<PiRuntimeOptions, 'agentDir' | 'd
       }),
     })
     disposers.push(comparisons.activate())
-    disposers.push(registerRoute({ kind: 'prefix', path: WORKBENCH_API_PREFIX,
-      handler: createWorkbenchHttpHandler(handlers, {mapError: mapPiHostError}) }))
+    const handler = createWorkbenchHttpHandler(handlers, {mapError: mapPiHostError})
+    for (const path of WORKBENCH_API_PREFIXES) disposers.push(registerRoute({ kind: 'prefix', path, handler }))
   })
   return {
     runtime,

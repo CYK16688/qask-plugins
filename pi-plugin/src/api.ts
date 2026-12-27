@@ -1,5 +1,8 @@
+import { WORKBENCH_API_PREFIX, workbenchApiMethod } from '../../workbench-core/src/api-path.js'
+
 const token = document.querySelector<HTMLMetaElement>('meta[name="qask-token"]')!.content
 const headers = { 'x-qask-token': token }
+const workbenchPath = WORKBENCH_API_PREFIX.slice(1) + '/'
 export const READ_TIMEOUT_MS = 12_000
 
 // WebKit on earlier macOS 14 releases exposes timeout() without any().
@@ -78,11 +81,11 @@ export function pollWhileVisible<T>(intervalMs: number, read: (signal: AbortSign
 }
 
 export function request(method: string, body: object, signal?: AbortSignal) {
-  return call('multipane/api/' + method, body, signal)
+  return call(workbenchPath + workbenchApiMethod(method), body, signal)
 }
 
 export async function core<T = any>(method: string, body?: object): Promise<T> {
-  return value('multipane/api/' + method, body)
+  return value(workbenchPath + workbenchApiMethod(method), body)
 }
 
 async function upload(sessionId: string, file: Blob & { name: string }, name?: string, signal?: AbortSignal, mediaType?: string) {

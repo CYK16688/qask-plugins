@@ -40,6 +40,11 @@ test('the native Pi project window loads the selected React workbench with attac
     await Promise.all([host.close(), new Promise(resolve => other.close(resolve))])
     await rm(temp, {recursive:true, force:true})
   })
+  const git = (...args) => exec('git', ['-C', cwd, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args])
+  await git('init', '-b', 'main')
+  await writeFile(join(cwd, 'review.txt'), 'original\n')
+  await git('add', 'review.txt')
+  await git('commit', '--no-gpg-sign', '-m', 'fixture')
   const original = await host.request('comparison.standalone.open', {cwd, layout:'dual', nativeWorkbench:true, clientRequestId:'first'})
   let ready
   for (let attempt = 0; attempt < 100; attempt++) {
@@ -52,6 +57,7 @@ test('the native Pi project window loads the selected React workbench with attac
     sessionId:route.sessionId, selection:{provider:'project-fixture', model:'fixture'},
   })
   await host.request('comparison.standalone.open', {cwd, layout:'triple', nativeWorkbench:true, clientRequestId:'second'})
+  await writeFile(join(ready.routes[0].cwd, 'review.txt'), 'review-fixture-change\n')
   const entry = new URL(host.url)
   entry.searchParams.set('cwd', cwd)
   entry.searchParams.set('run', original.id)

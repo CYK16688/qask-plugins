@@ -127,18 +127,34 @@ function isDiagnostic(node) {
       if (ts.isCallExpression(parent) && ['text', 'requireString', 'choice', 'directorySetting'].includes(memberName(parent.expression))) return true
     }
     if (ts.isThrowStatement(parent)) return true
+    if (ts.isReturnStatement(parent)) {
+      let owner = parent.parent
+      while (owner && !ts.isFunctionLike(owner)) owner = owner.parent
+      return /Error$/.test(propertyName(owner?.name) ?? '')
+    }
     if (ts.isStatement(parent)) return false
   }
   return false
 }
 
-async function readModule(specifier, importer) {
+async function readSource(path, sources) {
+  if (!sources.has(path)) {
+    try { sources.set(path, sourceFile(path, await readFile(path, 'utf8'))) }
+    catch (error) {
+      if (error.code !== 'ENOENT') throw error
+      sources.set(path, undefined)
+    }
+  }
+  return sources.get(path)
+}
+
+async function readModule(specifier, importer, sources) {
   if (!specifier.startsWith('.')) return undefined
   const path = resolve(dirname(importer), specifier.replace(/\.js$/, ''))
   const paths = /\.tsx?$/.test(path) ? [path] : [path + '.ts', path + '.tsx']
   for (const candidate of paths) {
-    try { return sourceFile(candidate, await readFile(candidate, 'utf8')) }
-    catch (error) { if (error.code !== 'ENOENT') throw error }
+    const file = await readSource(candidate, sources)
+    if (file) return file
   }
 }
 
@@ -152,7 +168,7 @@ function runtimeImport(node) {
     clause.namedBindings.elements.some(element => !element.isTypeOnly)
 }
 
-async function moduleGraph(entry) {
+async function moduleGraph(entry, sources) {
   const modules = new Map()
   async function visit(file) {
     // TypeScript uses forward slashes in fileName, including on Windows.
@@ -160,24 +176,26 @@ async function moduleGraph(entry) {
     modules.set(file.fileName, file)
     for (const node of file.statements) {
       if (!runtimeImport(node)) continue
-      const dependency = await readModule(node.moduleSpecifier.text, file.fileName)
+      const dependency = await readModule(node.moduleSpecifier.text, file.fileName, sources)
       if (dependency) await visit(dependency)
     }
   }
-  await visit(sourceFile(entry, await readFile(entry, 'utf8')))
+  const file = await readSource(entry, sources)
+  if (!file) throw new Error(`Missing localization entry: ${entry}`)
+  await visit(file)
   return modules.values()
 }
 
-export async function extractCatalog() {
+export async function extractCatalog(sources = new Map()) {
   const messages = new Set()
   const errors = new Set()
-  for (const file of await moduleGraph(clientEntry)) {
+  for (const file of await moduleGraph(clientEntry, sources)) {
     if (basename(file.fileName) === 'web-chat-adapters.ts') {
       // These messages cross the guest boundary. Keep the guest script intact.
       for (const [, key] of file.text.matchAll(/message: '([^'\n]+)'/g)) if (han.test(key)) errors.add(key)
     } else displayExpressions(file, (_node, { key }) => messages.add(key))
   }
-  for (const file of await moduleGraph(hostEntry)) displayExpressions(file, (node, { key }) => {
+  for (const file of await moduleGraph(hostEntry, sources)) displayExpressions(file, (node, { key }) => {
     if (isDiagnostic(node)) errors.add(key)
   }, true)
   function entries(keys) { return Object.fromEntries([...keys].sort().map(key => [key, ''])) }
@@ -185,7 +203,8 @@ export async function extractCatalog() {
 }
 
 export async function verifyCatalog(catalog) {
-  const expected = await extractCatalog()
+  const sources = new Map()
+  const expected = await extractCatalog(sources)
   const placeholders = value => [...value.matchAll(/\{\d+\}/g)].map(match => match[0]).sort().join(',')
   const invalid = []
   for (const [kind, keys] of Object.entries(expected)) {
@@ -197,24 +216,27 @@ export async function verifyCatalog(catalog) {
     }
   }
   if (invalid.length) throw new Error(`Missing or invalid English translations in locale/en.json:\n${invalid.join('\n')}`)
+  return sources
 }
 
-export function localizeClient(messages) {
+export function localizeClient(messages, sources = new Map()) {
   const catalog = new Set(Object.keys(messages))
   return {
     name: 'qask-localize-client',
     setup(build) {
       build.onLoad({ filter: /\.tsx?$/ }, async args => {
         if (resolve(args.path) === localeModule || /[\\/]node_modules[\\/]/.test(args.path)) return
-        const source = await readFile(args.path, 'utf8')
-        const file = sourceFile(args.path, source)
+        const file = sources.get(args.path) ?? sourceFile(args.path, await readFile(args.path, 'utf8'))
+        const source = file.text
+        const loader = args.path.endsWith('.tsx') ? 'tsx' : 'ts'
+        const resolveDir = dirname(args.path)
         const expressions = new Map()
         displayExpressions(file, (node, expression) => {
           if (!catalog.has(expression.key) || explicitMessageKey(node)) return
           const property = moduleLabelProperty(node)
           expressions.set(property ?? node, { ...expression, property })
         })
-        if (!expressions.size) return
+        if (!expressions.size) return { contents: source, loader, resolveDir }
         function edits(node) {
           const expression = expressions.get(node)
           const start = node.getStart(file)
@@ -242,7 +264,8 @@ export function localizeClient(messages) {
         const module = importPath.startsWith('.') ? importPath : './' + importPath
         return {
           contents: `import { translateMessage as ${translator} } from ${JSON.stringify(module)};\n` + render(file, 0),
-          loader: args.path.endsWith('.tsx') ? 'tsx' : 'ts', resolveDir: dirname(args.path),
+          loader,
+          resolveDir,
         }
       })
     },

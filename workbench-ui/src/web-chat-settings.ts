@@ -5,8 +5,8 @@ import { getWebChatAdapter, webChatPresets } from './web-chat-adapters.js'
 
 const storageKey = 'dsh-multipane.web-chat'
 type Layout = typeof PRESETS[number]['id']
-export interface WebChatSite { id: string; name: string; url: string }
-export interface WebChatSettings { layout: Layout; sites: WebChatSite[] }
+export interface WebChatSite { id: string; name: string; url: string; draftOnly?: boolean }
+export interface WebChatSettings { layout: Layout; allSites?: boolean; windowOrder?: string[]; sites: WebChatSite[] }
 
 function siteName(url: string): string {
   return new (globalThis as any).URL(url).hostname
@@ -21,50 +21,70 @@ export function readWebChatSettings(): WebChatSettings {
     const saved = JSON.parse(browserStorage()?.getItem(storageKey) ?? 'null')
     const layout = MULTI_WINDOW_PRESETS.find(preset => preset.id === saved?.layout)?.id ?? 'dual'
     const sites: WebChatSite[] = []
+    const urls = new Set<string>()
     if (Array.isArray(saved?.sites)) {
-      const seen = new Set<string>()
+      const ids = new Set<string>()
       for (const site of saved.sites) {
         const url = browserLink(site?.url)
-        if (!url || typeof site.id !== 'string' || !site.id || seen.has(site.id)) continue
-        seen.add(site.id)
-        sites.push({ id: site.id, url, name: typeof site.name === 'string' && site.name.trim() || siteName(url) })
+        if (!url || typeof site.id !== 'string' || !site.id || ids.has(site.id) || urls.has(url)) continue
+        ids.add(site.id)
+        urls.add(url)
+        sites.push({ id: site.id, url, ...(site.draftOnly === true && {draftOnly: true}), name: typeof site.name === 'string' && site.name.trim() || siteName(url) })
       }
     } else if (Array.isArray(saved?.urls)) {
       for (const [index, value] of saved.urls.entries()) {
         const url = browserLink(value)
-        if (url) sites.push({ id: `legacy-${index}`, url, name: siteName(url) })
+        if (!url || urls.has(url)) continue
+        urls.add(url)
+        sites.push({ id: `legacy-${index}`, url, name: siteName(url) })
       }
     } else {
       return defaultWebChatSettings(layout)
     }
-    return { layout, sites }
+    const order = saved?.windowOrder
+    const ids = new Set(sites.map(site => site.id))
+    const validOrder = Array.isArray(order) && order.length === sites.length && new Set(order).size === ids.size &&
+      order.every(id => ids.has(id))
+    return { layout, sites, ...(validOrder && {windowOrder: order}), ...(saved?.allSites === true && {allSites: true}) }
   } catch { return defaultWebChatSettings() }
 }
 
 export function saveWebChatSettings(change: Partial<WebChatSettings>): WebChatSettings {
-  const settings = { ...readWebChatSettings(), ...change }
-  const target = browserStorage()
-  if (!target) throw new Error('无法保存网页设置')
-  target.setItem(storageKey, JSON.stringify(settings))
+  const previous = readWebChatSettings()
+  const settings = { ...previous, ...change }
+  if (change.sites) {
+    settings.sites = normalizeWebChatSites(change.sites)
+    // Explicitly changing the list in Settings establishes the new window order.
+    if (settings.sites.length !== previous.sites.length ||
+        settings.sites.some((site, index) => site.id !== previous.sites[index].id)) delete settings.windowOrder
+  }
+  try {
+    const target = browserStorage()
+    if (!target) throw new Error('无法保存网页设置')
+    target.setItem(storageKey, JSON.stringify(settings))
+  } catch { throw new Error('网页设置未能保存，请重试。') }
   return settings
 }
 
 export function normalizeWebChatSites(sites: readonly WebChatSite[]): WebChatSite[] {
+  const urls = new Set<string>()
   return sites.map((site, index) => {
     const url = browserLink(site.url)
     if (!url) throw new Error(`第 ${index + 1} 个网站需要有效的 HTTP 或 HTTPS 网址。`)
+    if (urls.has(url)) throw new Error(`第 ${index + 1} 个网站的网址重复，请移除重复项。`)
+    urls.add(url)
     return { ...site, url, name: site.name.trim() || siteName(url) }
   })
 }
 
 export function saveWebChatSites(sites: readonly WebChatSite[]): WebChatSettings {
-  const normalized = normalizeWebChatSites(sites)
-  try { return saveWebChatSettings({ sites: normalized }) }
-  catch { throw new Error('网页设置未能保存，请重试。') }
+  return saveWebChatSettings({ sites: [...sites] })
 }
 
 interface ReactHost {
   createElement(type: any, props: any, ...children: any[]): any
+  useRef<T>(initial: T): { current: T }
+  useEffect(effect: () => void, dependencies: unknown[]): void
   useState<T>(initial: T | (() => T)): [T, (value: T | ((previous: T) => T)) => void]
 }
 
@@ -81,6 +101,15 @@ export function createWebChatSitesEditor(React: ReactHost) {
   }): any {
     const [localSites, setLocalSites] = React.useState(() => readWebChatSettings().sites)
     const sites = value ?? localSites
+    const urls = sites.map(site => browserLink(site.url))
+    const available = webChatPresets.filter(site => !urls.includes(browserLink(site.url)))
+    const invalid = urls.map((url, index) => !url || urls.indexOf(url) !== index)
+    const [editing, setEditing] = React.useState<string | null>(() => sites[invalid.indexOf(true)]?.id ?? null)
+    const expanded = React.useRef<HTMLElement | null>(null)
+    const editingIndex = sites.findIndex(site => site.id === editing)
+    React.useEffect(() => {
+      expanded.current?.scrollIntoView?.({ block: 'nearest' })
+    }, [editing, editingIndex])
     function setSites(change: (previous: WebChatSite[]) => WebChatSite[]): void {
       if (onChange) onChange(change(sites))
       else setLocalSites(change)
@@ -91,8 +120,13 @@ export function createWebChatSitesEditor(React: ReactHost) {
       setError('')
     }
     function append(preset = { name: '', url: '' }): void {
+      if (preset.url && sites.some(site => browserLink(site.url) === browserLink(preset.url))) {
+        setError('这个网址已经添加。')
+        return
+      }
       const id = (globalThis as any).crypto?.randomUUID?.() ?? `web-${Date.now()}-${++nextId}`
-      setSites(previous => [...previous, { id, ...preset }])
+      setSites(previous => [...previous, { id, ...preset, ...(!preset.url && {draftOnly: true}) }])
+      setEditing(preset.url ? null : id)
       setError('')
     }
     function move(index: number, offset: number): void {
@@ -116,34 +150,56 @@ export function createWebChatSitesEditor(React: ReactHost) {
     return h(onSave ? 'form' : 'div', { className: 'dsh-web-chat__settings', 'aria-label': '常用网站',
       ...(onSave ? { onSubmit: save, noValidate: true } : {}) },
       h('div', { className: 'dsh-comparison__settings-fields' },
-        h('div', { className: 'dsh-web-chat__settings-toolbar' },
-          h('select', { className: field, 'aria-label': '选择常用网站', value: '',
-            onChange: (event: any) => {
-              const preset = webChatPresets.find(site => site.url === event.currentTarget.value)
-              if (preset) append(preset)
-            } },
-          h('option', { value: '', disabled: true }, '选择常用网站'),
-          ...webChatPresets.map(site => h('option', { key: site.url, value: site.url }, site.name))),
-          h('button', { type: 'button', className: button, onClick: () => append() }, '添加网站')),
+        h('div', { className: 'dsh-comparison__settings-section-heading' },
+          h('h3', { className: 'dsh-comparison__settings-section-title' }, '常用网站'),
+          h('div', { className: 'dsh-web-chat__settings-toolbar' },
+            available.length > 0 && h('select', { className: field, 'aria-label': '选择常用网站', value: '',
+              onChange: (event: any) => {
+                const preset = available.find(site => site.url === event.currentTarget.value)
+                if (preset) append(preset)
+              } },
+              h('option', { value: '', disabled: true }, '选择常用网站'),
+              ...available.map(site => h('option', { key: site.url, value: site.url }, site.name))),
+            h('button', { type: 'button', className: button, onClick: () => append() }, '添加网站'))),
+        h('p', { className: 'dsh-comparison__settings-note' }, '网站默认按列表顺序打开。「仅填入」需要在网页上手动发送。'),
+        !onSave && error && h('p', { className: 'dsh-multipane__alert', role: 'alert' }, error),
         sites.length > 0 && h('ol', { className: 'dsh-web-chat__sites' },
           ...sites.map((site, index) => {
-            const label = site.name.trim() || `网站 ${index + 1}`
-            const url = browserLink(site.url)
-            const mode = url && (getWebChatAdapter(url).autoSend ? '可直接发送' : '仅填入')
-            const control = (action: string, icon: string, onClick: () => void, disabled = false) =>
-              h('button', { type: 'button', className: button + ' dsh-multipane__button--icon',
-                'aria-label': action + ' ' + label, title: action, disabled, onClick }, icon)
-            return h('li', { key: site.id, className: 'dsh-web-chat__site' },
-              h('label', null, '名称', h('input', { className: field, 'aria-label': `网站 ${index + 1} 名称`,
-                value: site.name, placeholder: '网站名称', onChange: (event: any) => update(site.id, { name: event.currentTarget.value }) })),
-              h('label', null, '网址', h('input', { className: field, type: 'url', 'aria-label': `网站 ${index + 1} 网址`,
-                value: site.url, placeholder: 'https://…', autoComplete: 'off', spellCheck: false,
-                onChange: (event: any) => update(site.id, { url: event.currentTarget.value }) })),
-              h('div', { className: 'dsh-web-chat__site-controls' },
-                mode && h('small', null, mode),
-                control('上移', '↑', () => move(index, -1), index === 0),
-                control('下移', '↓', () => move(index, 1), index === sites.length - 1),
-                control('移除', '×', () => { setSites(previous => previous.filter(item => item.id !== site.id)); setError('') })))
+            const url = urls[index]
+            const host = url ? siteName(url) : ''
+            const label = site.name.trim() || host || `网站 ${index + 1}`
+            const open = editing === site.id
+            const action = (text: string, onClick: () => void, disabled = false) =>
+              h('button', { type: 'button', className: button, 'aria-label': text + ' ' + label, disabled, onClick }, text)
+            return h('li', { key: site.id, className: 'dsh-web-chat__site', ref: open ? expanded : undefined },
+              h('div', { className: 'dsh-web-chat__site-row' },
+                h('div', { className: 'dsh-web-chat__site-info' },
+                  h('span', { title: label }, label),
+                  invalid[index] ? h('small', { className: 'dsh-multipane__alert' }, url ? '网址重复' : '请填写有效网址')
+                    : host !== label && h('small', { title: url }, host)),
+                url && getWebChatAdapter(url).autoSend ? h('select', { className: field, 'aria-label': label + ' 投递方式',
+                  value: site.draftOnly ? 'draft' : 'send',
+                  onChange: (event: any) => update(site.id, { draftOnly: event.currentTarget.value === 'draft' }) },
+                  h('option', { value: 'draft' }, '仅填入'), h('option', { value: 'send' }, '尝试发送'))
+                  : h('small', null, '仅填入'),
+                h('button', { type: 'button', className: button, 'aria-expanded': open,
+                  'aria-label': open ? `收起 ${label}` : `编辑 ${label}`,
+                  onClick: () => setEditing(open ? null : site.id) }, open ? '收起' : '编辑')),
+              open && h('div', { className: 'dsh-web-chat__site-details' },
+                h('label', null, '名称', h('input', { className: field, 'aria-label': `网站 ${index + 1} 名称`,
+                  value: site.name, autoFocus: true, placeholder: '网站名称',
+                  onChange: (event: any) => update(site.id, { name: event.currentTarget.value }) })),
+                h('label', null, '网址', h('input', { className: field, type: 'url', 'aria-label': `网站 ${index + 1} 网址`,
+                  value: site.url, 'aria-invalid': invalid[index], placeholder: 'https://…', autoComplete: 'off', spellCheck: false,
+                  onChange: (event: any) => update(site.id, { url: event.currentTarget.value, draftOnly: true }) })),
+                h('div', { className: 'dsh-web-chat__site-controls' },
+                  action('上移', () => move(index, -1), index === 0),
+                  action('下移', () => move(index, 1), index === sites.length - 1),
+                  action('移除', () => {
+                    setEditing(null)
+                    setSites(previous => previous.filter(item => item.id !== site.id))
+                    setError('')
+                  }))))
           }))),
       onSave && h('div', { className: 'dsh-comparison__settings-actions' },
         error && h('span', { className: 'dsh-multipane__alert', role: 'alert' }, error),

@@ -11,6 +11,7 @@ import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { assertCommittedWorkbenchDirectory, comparisonStorageGit, readComparisonRepositoryIdentity } from './comparison-snapshot.js'
 import type { ComparisonRoute } from './comparison-types.js'
 import { liveCheckoutOptions, withoutCheckoutFilters } from './git-checkout.js'
+import { pathExists } from './path-utils.js'
 import { runGitText, runGitWithCode } from './safe-git.js'
 
 export interface WorktreeInfo {
@@ -20,13 +21,6 @@ export interface WorktreeInfo {
 
 type Allocation = NonNullable<ComparisonRoute['allocatedWorktree']>
 type LinkedAllocation = WorktreeInfo & {linked: NonNullable<Allocation['linked']>}
-
-async function pathExists(path: string): Promise<boolean> {
-  return lstat(path).then(() => true, (error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return false
-    throw error
-  })
-}
 
 async function assertWorktreeParent(path: string): Promise<void> {
   if (await realpath(dirname(path)) !== dirname(path)) throw new Error('工作树父目录已变化。')
@@ -86,7 +80,7 @@ export async function switchLocalBranch(cwd: string, branch: string): Promise<vo
   if (args.some(option => /\.(?:clean|smudge|process)=$/.test(option))) {
     throw new Error('此仓库配置了 Git 文件过滤器，请在原生 Git 客户端中切换分支。')
   }
-  if (await runGitText(cwd, ['status', '--porcelain=v1', '-z', '--untracked-files=normal'])) {
+  if (await runGitText(cwd, [...args, 'status', '--porcelain=v1', '-z', '--untracked-files=normal'])) {
     throw new Error('当前工作树有未提交改动，请先提交或用 Git stash 保存后再切换。')
   }
   await runGitText(cwd, [...args, 'switch', '--no-guess', '--no-overwrite-ignore', '--', branch], liveCheckoutOptions)
@@ -99,7 +93,8 @@ export async function createNamedWorktree(cwd: string, path: string, branch: str
   ])
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit)) throw new Error('无法解析工作树起点。')
   await assertUnusedWorktreePath(path)
-  await runGitText(cwd, ['worktree', 'add', '-b', branch, '--', path, commit])
+  const filters = await withoutCheckoutFilters(cwd)
+  await runGitText(cwd, [...filters, '-c', 'submodule.recurse=false', 'worktree', 'add', '-b', branch, '--', path, commit])
   return {path: await realpath(path), branch}
 }
 
@@ -141,6 +136,10 @@ export async function assertReservedNamedWorktree(allocation: Allocation, path =
   }
 }
 
+// Concurrent git worktree add commands can observe a half-written commondir
+// while checking branch ownership. Only queue the registration command.
+let registration = Promise.resolve()
+
 export async function ensureReservedNamedWorktree(allocation: LinkedAllocation): Promise<LinkedAllocation> {
   const {path, branch, linked} = allocation
   if (linked.ready) {
@@ -155,12 +154,17 @@ export async function ensureReservedNamedWorktree(allocation: LinkedAllocation):
     if (commit !== linked.commit || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit)) throw new Error('无法解析工作树起点。')
     await assertUnusedWorktreePath(path)
     // Git checks the branch name and reserves the new ref when adding the worktree.
-    await comparisonStorageGit(linked.repoRoot, ['worktree', 'add', '-b', branch, '--', path, commit], liveCheckoutOptions)
+    const filters = await withoutCheckoutFilters(linked.repoRoot)
+    const add = registration.then(() =>
+      comparisonStorageGit(linked.repoRoot, [...filters, '-c', 'submodule.recurse=false', 'worktree', 'add', '-b', branch, '--', path, commit], liveCheckoutOptions))
+    registration = add.then(() => undefined, () => undefined)
+    await add
   }
   const directoryIdentity = await registeredDirectoryIdentity(allocation, path)
+  const filters = await withoutCheckoutFilters(path)
   const [head, changes] = await Promise.all([
     comparisonStorageGit(path, ['rev-parse', '--verify', 'HEAD^{commit}']),
-    comparisonStorageGit(path, ['status', '--porcelain=v1', '--untracked-files=normal'], liveCheckoutOptions),
+    comparisonStorageGit(path, [...filters, 'status', '--porcelain=v1', '--untracked-files=normal'], liveCheckoutOptions),
   ])
   if (head !== linked.commit || changes) {
     throw new Error('工作树已偏离本次对比的共同起点。')
@@ -241,6 +245,15 @@ export async function listWorktrees(repoRoot: string): Promise<WorktreeInfo[]> {
  * cannot run code on our behalf when a pane points repoRoot at a repo that
  * sets core.hooksPath. 'worktree add' takes '--' (not --end-of-options).
  */
+export async function registeredWorktrees(root: string, {includeRoot = false} = {}) {
+  const trees = await listWorktrees(root)
+  const paths = await Promise.all(trees.map(async tree => {
+    const path = await realpath(tree.path).catch(() => undefined)
+    return path && (includeRoot || path !== root) && !path.split(sep).includes('.qask-recycle') ? {path, branch: tree.branch} : undefined
+  }))
+  return paths.filter((tree): tree is NonNullable<typeof tree> => tree !== undefined)
+}
+
 export async function createWorktree(
   repoRoot: string,
   paneId: string,
@@ -249,12 +262,7 @@ export async function createWorktree(
   const top = await runGitText(repoRoot, ['rev-parse', '--show-toplevel'])
   const branch = `multipane/${paneId}`
   const path = join(top, '.worktrees', paneId)
-  await runGitText(repoRoot, ['worktree', 'add', '-b', branch, '--', path, baseRef])
+  const filters = await withoutCheckoutFilters(top)
+  await runGitText(repoRoot, [...filters, '-c', 'submodule.recurse=false', 'worktree', 'add', '-b', branch, '--', path, baseRef])
   return { path, branch }
-}
-
-/** Roll back a checkout created by a failed request. Git refuses to remove changes. */
-export async function discardNewWorktree(repoRoot: string, worktree: WorktreeInfo): Promise<void> {
-  await runGitText(repoRoot, ['worktree', 'remove', '--', worktree.path])
-  await runGitText(repoRoot, ['branch', '-d', '--', worktree.branch])
 }

@@ -1,35 +1,35 @@
 import { readFile, writeFile, rename, rm } from 'node:fs/promises'
-import { join } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
-import { build } from 'esbuild'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { build, transform } from 'esbuild'
 import { localizeClient, verifyCatalog } from './localize-client.mjs'
 
 const root = new URL('../', import.meta.url)
-const outputDir = process.argv[2] ?? fileURLToPath(new URL('lib/', root))
+const outputDir = resolve(process.argv[2] ?? fileURLToPath(new URL('lib/', root)))
 const manifest = JSON.parse(await readFile(new URL('package.json', root), 'utf8'))
 const { messages = {}, errors = {} } = JSON.parse(await readFile(new URL('locale/en.json', root), 'utf8'))
-await verifyCatalog({ messages, errors })
-const { BRAND_ICON_SVG } = await import(pathToFileURL(join(outputDir, 'brand.js')))
-await writeFile(new URL('icon.svg', root), BRAND_ICON_SVG)
+const sources = await verifyCatalog({ messages, errors })
 const sharedStylesheet = (await Promise.all(['workbench.css', 'broadcast.css', 'pane-worktree.css', 'comparison.css', 'workbench-groups.css', 'web-chat.css'].map((file) =>
   readFile(new URL(`../workbench-ui/src/${file}`, root), 'utf8')))).join('\n')
 
-const stylesheet = sharedStylesheet + '\n' + await readFile(new URL('src/theme.css', root), 'utf8')
+const stylesheet = (await transform(sharedStylesheet + '\n' + await readFile(new URL('src/theme.css', root), 'utf8'), { loader: 'css', minify: true })).code
 
 // DSH evaluates client assets as scripts, then imports the registered factory.
 // The factory's require supplies the same React instance used by the host.
 const bundle = await build({
   absWorkingDir: fileURLToPath(root),
   entryPoints: ['src/client.tsx'],
-  outfile: manifest.exports['./client'],
+  outfile: join(outputDir, 'dsh-client.js'),
   bundle: true,
   write: false,
   platform: 'browser',
   format: 'cjs',
   target: 'es2022',
-  minifyWhitespace: true,
+  minify: true,
+  // Preserve component and polling callback names for diagnostics and integration fixtures.
+  keepNames: true,
   external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
-  plugins: [localizeClient(messages)],
+  plugins: [localizeClient(messages, sources)],
   define: {
     __MULTIPANE_CSS__: JSON.stringify(stylesheet),
     __QASK_EN_MESSAGES__: JSON.stringify(messages),

@@ -35,6 +35,9 @@ jobs:
         run: |
           bash .github/scripts/verify-linux-package.sh "$PLUGIN" "$RUNNER_TEMP/packages"
           echo "filename=$(basename "$RUNNER_TEMP"/packages/*.tgz)" >> "$GITHUB_OUTPUT"
+      - name: Run invariant regression and bounded checks
+        if: matrix.plugin == 'dsh-plugin'
+        run: node tools/invariants-2026-12-09/check.mjs
       - name: Exercise seven offline website fixtures
         if: matrix.plugin == 'dsh-plugin'
         run: node dsh-plugin/scripts/test-web-fixtures.mjs "$(command -v google-chrome)"
@@ -73,5 +76,26 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm run test:portability
+      - name: Load shared TypeScript at the minimum Node version
+        run: node --test --test-name-pattern=lfFromCrlf ../workbench-core/test/bug-history-properties.mjs
       - run: node scripts/test-isolated.mjs test/client-smoke.mjs test/comparison-client.mjs test/comparison-git-status.mjs test/english-locale.mjs
       - run: node --test --test-name-pattern="resolves the Windows bundled CLI" test/install-desktop.mjs
+
+  windows-pi:
+    name: Pi Windows read-only regression
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: pi-plugin
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22.19.0'
+          cache: npm
+          cache-dependency-path: pi-plugin/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: node scripts/test-isolated.mjs test/pi-sandbox.mjs
+      - run: node scripts/test-isolated.mjs --test-name-pattern='^packaged host opens a layout' test/host-flow.mjs

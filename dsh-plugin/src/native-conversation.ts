@@ -1,5 +1,5 @@
 /** Mount the Host's conversation factory inside a controller-owned Session scope. */
-import type { ComparisonModel } from './comparison-types.js'
+import type { SessionModelPicker } from './session-model-picker.js'
 import { browserLink } from '../../workbench-ui/src/adapters.js'
 
 export const NATIVE_SLOT_CHILDREN = {
@@ -24,7 +24,18 @@ interface SessionReference {
 }
 
 interface Sessions {
-  retain(id: string, options: { source: string }): SessionReference
+  refresh?(): Promise<void>
+  list?: {
+    getSnapshot(): {byId?: Record<string, unknown>}
+    subscribe(listener: () => void): () => void
+  }
+  retain(id: string, options: { source: string; facets: { conversation: true } }): SessionReference
+}
+
+// DSH may drop a disposed live session from the desktop catalog while
+// its persisted log is still available. Only ask DSH to discover it again.
+export function unknownSession(error: unknown, id: string): boolean {
+  return (error instanceof Error ? error.message : String(error)) === 'sessions.retain: unknown session ' + id
 }
 
 export interface NativeConversationKit {
@@ -37,6 +48,7 @@ interface NativeConversationProps extends NativeConversationKit {
   active?: boolean
   fallback?: any
   layoutManaged?: boolean
+  modelRestoreFailure?: 'unavailable' | 'temporary'
   taskModelManaged?: boolean
   historyOnly?: boolean
   onReady?(): void
@@ -49,30 +61,11 @@ interface NativeSidebar {
   afterSelection(sessionId: string, run: () => void): void
 }
 
-type ModelSnapshot = { current?: ComparisonModel | null; routable?: boolean | null; retainedEffort?: string }
-
-interface ModelDirectory {
-  store: {
-    getSnapshot(): ModelSnapshot
-    subscribe(listener: () => void): () => void
-    set(snapshot: ModelSnapshot): void
-    update(change: (draft: ModelSnapshot) => void): void
-  }
-  projected: { getSnapshot(): { next?: ComparisonModel | null } | undefined }
-  sessions: { selectModel(request: ComparisonModel & { sessionId: string }): Promise<unknown> }
-}
-
-interface LayoutModelPicker {
-  directoryFor(sessionId: string): ModelDirectory | undefined
-  selectModel(sessionId: string, selection: ComparisonModel): Promise<unknown>
-  readTaskModel?(sessionId: string, signal: AbortSignal): Promise<TaskModel>
-  selectTaskModel?(sessionId: string, selection: ComparisonModel): Promise<unknown>
-}
-
-type TaskModel = { managed: boolean; model?: ComparisonModel }
+type TaskModel = Awaited<ReturnType<SessionModelPicker['readTaskModel']>>
 
 type Retention =
   | { phase: 'opening' }
+  | { phase: 'refreshing' }
   | { phase: 'open'; reference: SessionReference; model: 'history' | 'loading' | 'unavailable' | 'ready'; retryModel?: () => void }
   | { phase: 'failed'; message: string }
 
@@ -92,16 +85,18 @@ function nativeLink(event: MouseEvent | KeyboardEvent): { element: HTMLElement; 
   if (element.matches('a[href][target="_blank"]:not([download])') && browserLink(element.getAttribute('href'))) {
     return { element, web: true }
   }
-  if (element.matches('button:not([data-ref-chip])') &&
-      Array.from(element.classList).some(name => name.startsWith('_fileLink_') || name.startsWith('_fileMention_'))) {
+  // DSH marks keyboard-accessible Markdown targets with explicit tab stops.
+  // Exclude toolbar, code block and inline reference controls.
+  if (element.closest('[data-text-interaction-source]') &&
+      element.matches('button[type="button"][tabindex="0"]:not([data-ref-chip]):not([aria-expanded]):not([aria-pressed])') &&
+      !element.closest('pre, [role="toolbar"], [role="menu"]')) {
     return { element, web: false }
   }
 }
 
-export function createNativeConversation(React: ReactHost, sessions: Sessions | undefined, layoutModels?: LayoutModelPicker,
-  sidebar?: NativeSidebar, preserveDraft?: (sessionId: string) => boolean) {
+export function createNativeConversation(React: ReactHost, sessions: Sessions | undefined, layoutModels?: SessionModelPicker,
+  sidebar?: NativeSidebar, preserveDraft?: (sessionId: string) => boolean, onTranscriptOpen?: (id: string) => void) {
   const h = React.createElement
-  const modelLeases = new WeakMap<ModelDirectory, { sessionId: string; task: boolean; count: number; release(): void }>()
   const replaying = new WeakSet<HTMLElement>()
 
   function routeLink(event: MouseEvent, sessionId: string): void {
@@ -129,101 +124,6 @@ export function createNativeConversation(React: ReactHost, sessions: Sessions | 
     if (nativeLink(event)) sidebar?.select(sessionId)
   }
 
-  function retainLayoutModels(sessionId: string, taskSelection?: { model?: ComparisonModel }): () => void {
-    const picker = layoutModels
-    const directory = picker?.directoryFor(sessionId)
-    if (!picker || !directory ||
-      typeof (taskSelection ? picker.selectTaskModel : picker.selectModel) !== 'function') {
-      throw new Error(MODEL_UNAVAILABLE)
-    }
-    let lease = modelLeases.get(directory)
-    if (lease && (lease.sessionId !== sessionId || lease.task !== Boolean(taskSelection))) throw new Error(MODEL_UNAVAILABLE)
-    if (!lease) {
-      const { store, sessions, projected } = directory
-      const original = {
-        store: Reflect.getOwnPropertyDescriptor(directory, 'store'),
-        sessions: Reflect.getOwnPropertyDescriptor(directory, 'sessions'),
-      }
-      if (!original.store?.writable || !original.sessions?.writable ||
-          typeof store?.getSnapshot !== 'function' || typeof store.subscribe !== 'function' ||
-          typeof store.set !== 'function' || typeof store.update !== 'function' ||
-          typeof projected?.getSnapshot !== 'function' || typeof sessions?.selectModel !== 'function') {
-        throw new Error(MODEL_UNAVAILABLE)
-      }
-      const initial = store.getSnapshot()
-      if (!initial || typeof initial !== 'object') throw new Error(MODEL_UNAVAILABLE)
-      let cached: ModelSnapshot | undefined
-      let blank: typeof cached
-      let ownModel = taskSelection?.model
-      const listeners = new Set<() => void>()
-      // Preserve the original directory's catalog, subscriptions and selector.
-      // The embedded window uses only a model recorded on this Session.
-      const scopedStore: ModelDirectory['store'] = {
-        subscribe: (listener) => {
-          listeners.add(listener)
-          const unsubscribe = store.subscribe(listener)
-          return () => { listeners.delete(listener); unsubscribe() }
-        },
-        set: (value) => store.set(value),
-        update: (change) => store.update(change),
-        getSnapshot() {
-          const snapshot = store.getSnapshot()
-          if (!taskSelection && projected.getSnapshot()?.next) return snapshot
-          if (cached !== snapshot || !blank) {
-            cached = snapshot
-            const { retainedEffort: _defaultEffort, ...fields } = snapshot
-            blank = { ...fields, current: ownModel ?? null, routable: ownModel ? snapshot.routable : null }
-          }
-          return blank
-        },
-      }
-      const scopedSessions = { selectModel: async (request: ComparisonModel & { sessionId: string }) => {
-        const { sessionId: _boundSession, ...selection } = request
-        // ModelDirectory.select consumes the native Reply and clears its pending
-        // state itself. A rejection or an unwrapped value strands its spinner.
-        try {
-          if (!taskSelection) return { ok: true, value: await picker.selectModel(sessionId, selection) }
-          if (typeof picker.selectTaskModel !== 'function') throw new Error('当前 DSH 无法保存此窗口的模型。')
-          const result = await picker.selectTaskModel(sessionId, selection)
-          const confirmed = (result as { selected?: ComparisonModel } | undefined)?.selected
-          ownModel = confirmed ?? selection
-          blank = undefined
-          for (const listener of listeners) listener()
-          return { ok: true, value: result }
-        } catch (failure) {
-          const error = failure as { code?: string; message?: string }
-          return { ok: false, error: { code: error?.code ?? 'selection-failed', message: error?.message ?? String(failure) } }
-        }
-      } }
-      const restore = () => {
-        for (const [field, scoped] of [['store', scopedStore], ['sessions', scopedSessions]] as const) {
-          try {
-            if (Reflect.getOwnPropertyDescriptor(directory, field)?.value === scoped) {
-              Reflect.defineProperty(directory, field, original[field]!)
-            }
-          } catch { /* The host may have replaced the field while the pane was open. */ }
-        }
-      }
-      try {
-        if (!Reflect.defineProperty(directory, 'store', { ...original.store, value: scopedStore }) ||
-            !Reflect.defineProperty(directory, 'sessions', { ...original.sessions, value: scopedSessions })) {
-          throw new Error(MODEL_UNAVAILABLE)
-        }
-      } catch (error) {
-        restore()
-        throw error
-      }
-      lease = { sessionId, task: Boolean(taskSelection), count: 0, release() {
-        restore()
-        modelLeases.delete(directory)
-      } }
-      modelLeases.set(directory, lease)
-    }
-    const held = lease
-    held.count += 1
-    return () => { if (--held.count === 0) held.release() }
-  }
-
   function NativeConversation(props: NativeConversationProps): any {
     if (props.active === false) return null
     if (!props.sessionId || typeof sessions?.retain !== 'function'
@@ -237,7 +137,7 @@ export function createNativeConversation(React: ReactHost, sessions: Sessions | 
   }
 
   function RetainedConversation({
-    sessions, sessionId, SessionProvider, renderFactorySlot, fallback, layoutManaged, taskModelManaged, historyOnly = false, onReady,
+    sessions, sessionId, SessionProvider, renderFactorySlot, fallback, layoutManaged, modelRestoreFailure, taskModelManaged, historyOnly = false, onReady,
     nativeLinkSidebar,
   }: NativeConversationProps & Required<NativeConversationKit> & { sessions: Sessions }): any {
     const [retention, setRetention] = React.useState<Retention>({ phase: 'opening' })
@@ -268,11 +168,12 @@ export function createNativeConversation(React: ReactHost, sessions: Sessions | 
         setRetention({ phase: 'failed', message: error instanceof Error ? error.message : String(error) })
       }
       setRetention({ phase: 'opening' })
-      try {
-        const retained = sessions.retain(sessionId, { source: 'multipane' })
+      openTimeout = setTimeout(() => fail(new Error('打开会话超时。')), OPEN_TIMEOUT_MS)
+      function acquire() {
+        // Retain the transcript for this view, without claiming DSH mainView focus.
+        const retained = sessions.retain(sessionId, { source: 'multipane', facets: { conversation: true } })
         reference = retained
         if (retained.sessionId !== sessionId) throw new Error('宿主返回了不匹配的会话。')
-        openTimeout = setTimeout(() => fail(new Error('打开会话超时。')), OPEN_TIMEOUT_MS)
         const open = () => {
           if (!live || !conversationReady) return
           if (historyOnly) {
@@ -287,8 +188,10 @@ export function createNativeConversation(React: ReactHost, sessions: Sessions | 
           let model: 'ready' | 'unavailable' = 'ready'
           try {
             if (taskModelManaged && typeof taskModel?.managed !== 'boolean') throw new Error(MODEL_UNAVAILABLE)
-            if (taskModel?.managed) releaseModels = retainLayoutModels(sessionId, taskModel)
-            else if (layoutManaged && !taskModelManaged) releaseModels = retainLayoutModels(sessionId)
+            if (taskModel?.managed || (layoutManaged && !taskModelManaged)) {
+              if (!layoutModels) throw new Error(MODEL_UNAVAILABLE)
+              releaseModels = layoutModels.retain(sessionId, taskModel || undefined, modelRestoreFailure)
+            }
           } catch {
             model = 'unavailable'
           }
@@ -313,7 +216,7 @@ export function createNativeConversation(React: ReactHost, sessions: Sessions | 
           }, MODEL_TIMEOUT_MS)
           void Promise.resolve().then(() => {
             request.signal.throwIfAborted()
-            return layoutModels?.readTaskModel?.(sessionId, request.signal)
+            return layoutModels?.readTaskModel(sessionId, request.signal)
           }).then(complete, () => complete())
         }
         if (taskModelManaged && !historyOnly) loadTaskModel()
@@ -322,8 +225,20 @@ export function createNativeConversation(React: ReactHost, sessions: Sessions | 
           conversationReady = true
           open()
         }, fail)
+      }
+      try {
+        acquire()
       } catch (error) {
-        fail(error)
+        if (!reference && unknownSession(error, sessionId) && typeof sessions.refresh === 'function') {
+          setRetention({phase:'refreshing'})
+          // The host shares an in-flight refresh across panes. Do not retry a
+          // different ID, create a session, or open a scope after unmount.
+          void Promise.resolve().then(async () => {
+            if (!live) return
+            await sessions.refresh!()
+            if (live) acquire()
+          }).catch(fail)
+        } else fail(error)
       }
       return () => {
         live = false
@@ -333,18 +248,40 @@ export function createNativeConversation(React: ReactHost, sessions: Sessions | 
           release()
         }
       }
-    }, [sessions, sessionId, attempt, layoutManaged, taskModelManaged, historyOnly])
+    }, [sessions, sessionId, attempt, layoutManaged, modelRestoreFailure, taskModelManaged, historyOnly])
+    React.useEffect(() => {
+      if (!historyOnly && retention.phase === 'open' && retention.model === 'ready') onTranscriptOpen?.(sessionId)
+    }, [retention, historyOnly, sessionId])
     React.useEffect(() => {
       if (!historyOnly && retention.phase === 'open' && retention.model === 'ready') onReady?.()
     }, [retention, historyOnly, onReady])
 
-    if (retention.phase === 'opening') return h('p', { role: 'status' }, '正在打开会话…')
+    const missing = retention.phase === 'failed' && unknownSession(retention.message, sessionId)
+    React.useEffect(() => {
+      const list = sessions.list
+      if (!missing || !list?.subscribe || !list.getSnapshot) return
+      // A late session/created publication can arrive after the baseline read.
+      let seen = Boolean(list.getSnapshot().byId?.[sessionId])
+      return list.subscribe(() => {
+        if (!seen && list.getSnapshot().byId?.[sessionId]) {
+          seen = true
+          setAttempt(previous => previous + 1)
+        }
+      })
+    }, [missing, sessions, sessionId])
+    if (retention.phase === 'opening' || retention.phase === 'refreshing') {
+      return h('p', {role:'status',className:'dsh-qask-session-loading'},
+        retention.phase === 'refreshing' ? '正在重新连接原会话…' : '正在打开会话…')
+    }
     if (retention.phase === 'failed') {
-      return h('div', { role: 'status' },
-        h('p', null, '无法打开会话。' + retention.message),
-        h('button', { type: 'button', onClick: () => setAttempt((previous) => previous + 1) }, '重试'),
+      return h('div', {className:'dsh-qask-session-recovery'},
+        h('div', {className:'dsh-qask-session-message', role:'status'},
+          h('strong', null, missing ? '原会话暂未连接' : '暂时无法打开会话'),
+          h('span', null, '重试会重新连接原会话，不会新建对话。')),
+        h('button', {type:'button', className:'dsh-multipane__button dsh-multipane__button--primary',
+          onClick: () => setAttempt(previous => previous + 1)}, '重试'),
         fallback,
-      )
+        h('details', null, h('summary', null, '技术详情'), h('code', null, retention.message)))
     }
     const captureMenu = nativeLinkSidebar ? (event: MouseEvent | KeyboardEvent) => routeLinkMenu(event, sessionId) : undefined
     return h('div', { style: conversationFrame, 'data-multipane-native-conversation': sessionId,

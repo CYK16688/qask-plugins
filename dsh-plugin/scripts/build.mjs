@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -12,9 +12,14 @@ const previous = join(staging, 'previous')
 const lib = join(root, 'lib')
 try {
   mkdirSync(output)
-  for (const script of ['build-host.mjs', 'build-client.mjs']) {
-    execFileSync(process.execPath, [join(root, 'scripts', script), output], { stdio: 'inherit' })
-  }
+  // Wait for both writers before publishing or removing staging, even on failure.
+  const failures = await Promise.all(['build-host.mjs', 'build-client.mjs'].map(script => new Promise(resolve => {
+    const child = execFile(process.execPath, [join(root, 'scripts', script), output], error => resolve(error))
+    child.stdout.pipe(process.stdout)
+    child.stderr.pipe(process.stderr)
+  })))
+  const errors = failures.filter(Boolean)
+  if (errors.length) throw new AggregateError(errors, 'Plugin build failed')
   try {
     renameSync(lib, previous)
   } catch (error) {
@@ -27,5 +32,5 @@ try {
     throw error
   }
 } finally {
-  if (existsSync(lib) || !existsSync(previous)) rmSync(staging, { recursive: true, force: true })
+  if (existsSync(lib) || !existsSync(previous)) rmSync(staging, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 })
 }

@@ -10,15 +10,16 @@ import { promisify } from 'node:util'
 const sourceRoot = fileURLToPath(new URL('../', import.meta.url))
 const pluginName = 'dsh-qask'
 const legacyPluginName = 'dsh-multipane'
+const nativeExecutables = new Set(['lib/native/qask-darwin', 'lib/native/qask-web-darwin'])
 const publishedPaths = ['package.json', 'cordis.patch.yml', 'icon.svg', 'lib', 'locale']
-const bundledCli = '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
 const windowsDesktop = 'DeepSeek Harness.exe'
 const execFileAsync = promisify(execFile)
 
 function publishedChild(parent, name) {
   if (parent === 'locale') return name.endsWith('.json')
-  // build-client.mjs can leave this temporary file visible during a concurrent build.
-  return !['.git', 'node_modules'].includes(name) && !/^\.dsh-client-\d+\.js$/.test(name)
+  if (parent === 'lib') return ['index.js', 'dsh-client.js', 'native'].includes(name)
+  if (parent === 'lib/native') return nativeExecutables.has(parent + '/' + name) || name === 'web-adapters.js'
+  return false
 }
 
 async function readTree(root, paths, includeChild = () => true) {
@@ -67,8 +68,8 @@ async function verifyExistingSnapshot(snapshot, digest) {
   try {
     const entries = await readTree(snapshot)
     if (contentDigest(entries) === digest) {
-      if (process.platform === 'darwin' && entries.has('lib/native/qask-darwin')) {
-        await access(join(snapshot, 'lib/native/qask-darwin'), constants.X_OK)
+      if (process.platform === 'darwin') {
+        for (const file of nativeExecutables) if (entries.has(file)) await access(join(snapshot, file), constants.X_OK)
       }
       return true
     }
@@ -103,7 +104,7 @@ export async function prepareSnapshot({ packageRoot = sourceRoot, dshHome = proc
     for (const [path, contents] of entries) {
       const destination = join(staging, path)
       if (contents === null) await mkdir(destination)
-      else await writeFile(destination, contents, { flag: 'wx', mode: path === 'lib/native/qask-darwin' ? 0o755 : 0o644 })
+      else await writeFile(destination, contents, { flag: 'wx', mode: nativeExecutables.has(path) ? 0o755 : 0o644 })
     }
     if (await verifyExistingSnapshot(snapshot, digest)) return snapshot
     try {
@@ -134,7 +135,9 @@ export function dailyDesktopRunning(processes, platform = process.platform) {
   }
   return processes.split('\n').some((line) => {
     const command = line.trim()
-    const isDesktop = /^(?:\/.*\/Contents\/MacOS\/)?DeepSeek Harness(?=\s|$)/.test(command)
+    const isDesktop = platform === 'linux'
+      ? /^(?:\/.*\/)?(?:deepseek-harness(?:-desktop)?|DeepSeek Harness)(?=\s|$)/.test(command)
+      : /^(?:\/.*\/Contents\/MacOS\/)?DeepSeek Harness(?=\s|$)/.test(command)
     return isDesktop && !/\s--(?:user-data-dir|type|expose-internals|max-old-space-size)(?:=|\s|$)/.test(command)
   })
 }
@@ -160,8 +163,25 @@ export function windowsDesktopInvocation(launcher) {
   }
 }
 
+// Resolve native launchers without deriving guest capabilities from the OS.
+// A user-provided DSH_CLI always takes precedence, including portable installs.
+export function desktopLaunchers(platform, home, env) {
+  if (platform === 'darwin') {
+    return ['/Applications', join(home, 'Applications')].map(root =>
+      join(root, 'DeepSeek Harness.app', 'Contents', 'Resources', 'runtime', 'cli', 'bin', 'dsh'))
+  }
+  if (platform === 'win32') {
+    const roots = [env.LOCALAPPDATA && win32.join(env.LOCALAPPDATA, 'Programs'), env.ProgramFiles]
+    return roots.filter(root => root && win32.isAbsolute(root)).map(root =>
+      win32.join(root, 'DeepSeek Harness', 'resources', 'runtime', 'cli', 'bin', 'dsh.cmd'))
+  }
+  // Linux packages can install the launcher anywhere on PATH.
+  return []
+}
+
 async function findDshCli() {
   const configured = process.env.DSH_CLI
+  const bundled = desktopLaunchers(process.platform, homedir(), process.env)
   if (process.platform === 'win32') {
     if (configured && !/\.(cmd|bat)$/i.test(configured)) return { file: configured, args: [] }
     const launchers = configured && isAbsolute(configured) ? [configured] :
@@ -170,7 +190,7 @@ async function findDshCli() {
           if (error.code === 1) return []
           throw error
         })
-    for (const launcher of launchers) {
+    for (const launcher of configured ? launchers : [...bundled, ...launchers]) {
       const invocation = windowsDesktopInvocation(launcher)
       if (!invocation) continue
       try {
@@ -183,7 +203,7 @@ async function findDshCli() {
     throw new Error('DSH Desktop CLI not found. Install the dsh command from Desktop or set DSH_CLI to its bundled dsh.cmd.')
   }
   if (configured) return { file: configured, args: [] }
-  if (process.platform === 'darwin') {
+  for (const bundledCli of bundled) {
     try {
       await access(bundledCli, constants.X_OK)
       return { file: bundledCli, args: [] }

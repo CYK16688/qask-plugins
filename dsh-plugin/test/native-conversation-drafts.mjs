@@ -1,3 +1,4 @@
+import {createNativeWorkspaceClient} from '../lib/native-workbench-client.js'
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {createNativeConversationDrafts} from '../lib/native-conversation-drafts.js'
@@ -183,4 +184,101 @@ test('a released session reference cannot dispose a newer attachment lease for t
   input.change()
   await new Promise(setImmediate)
   assert.deepEqual(leases.map(ref => ref.released), [1, 1])
+})
+
+test('corrupt round data is discarded before a fresh capture; unreadable native data is retained', t => {
+  const {key, storage, shell, adapter, run, prepared} = fixture(t)
+  const drafts = adapter()
+  const roundKey = 'dsh-qask.round-drafts.run'
+  storage.setItem(roundKey, '{broken')
+  storage.setItem(key('unmounted'), '{broken')
+  assert.equal(drafts.readNativeDraft('unmounted'), 'unknown')
+  assert.equal(storage.getItem(key('unmounted')), '{broken')
+  drafts.restoreRoundDrafts(prepared())
+  assert.equal(storage.getItem(roundKey), null)
+
+  shell('original-a', 'original')
+  drafts.captureRoundDrafts(run, 'selected', ['a'])
+  assert.equal(JSON.parse(storage.getItem(roundKey)).routes.a.draft, 'original')
+})
+
+test('quota and storage getter failures keep pending round transfers available in memory', t => {
+  const {key, storage, shell, adapter, run, prepared} = fixture(t)
+  const drafts = adapter()
+  const write = storage.setItem
+  storage.setItem = () => { throw new DOMException('full', 'QuotaExceededError') }
+  shell('original-a', 'a')
+  shell('original-b', 'b')
+  drafts.captureRoundDrafts(run, 'selected')
+  drafts.restoreRoundDrafts(prepared(['a']))
+  assert.equal(storage.getItem(key('next-a')), null, 'an unmounted target can retry once storage is writable')
+  storage.setItem = write
+  drafts.restoreRoundDrafts(prepared(['a']))
+  assert.equal(JSON.parse(storage.getItem(key('next-a'))).draft, 'a')
+
+  Object.defineProperty(globalThis, 'localStorage', {configurable: true, get() { throw new Error('disabled') }})
+  assert.equal(drafts.readNativeDraft('unknown'), 'unknown')
+  assert.equal(drafts.discardNativeDraft('unknown'), false)
+  drafts.captureRoundDrafts(run, 'selected', ['b'])
+  const target = shell('next-b')
+  drafts.restoreRoundDrafts(prepared(['b']))
+  assert.equal(target.draftSnapshot, 'b')
+  drafts.clearRoundDrafts(run.id)
+})
+
+test('retest creates a target session, retains it through draft initialization and never sends', async () => {
+  const calls = []
+  const binding = {sessionId:'target'}
+  const sessions = {
+    create: async ({cwd}) => {calls.push(['create',cwd]); return 'target'},
+    retain: id => ({ready:Promise.resolve(),release:()=>calls.push(['release',id])}),
+    binding: id => id === 'target' ? binding : undefined,
+  }
+  const services = {
+    uiWorkspace:{openSession:id=>calls.push(['open',id])},
+    conversation:{input:{requestDraftInitialization:(target,opts)=>{calls.push([target,opts]); return 'applied'}}},
+  }
+  const {openRetestDraft} = createNativeWorkspaceClient({sessions,get:key=>services[key]})
+  await openRetestDraft('/project/release', undefined, 'verify release', () => true)
+  assert.deepEqual(calls,[['create','/project/release'],[binding,{prompt:'verify release',whenDraftExists:'append'}],
+    ['open','target'],['release','target']])
+  calls.length = 0
+  await openRetestDraft('/project/release','target','obsolete',()=>false)
+  assert.deepEqual(calls,[['release','target']])
+})
+
+test('desktopFiles availability requires a live positive probe and ignores late results', async () => {
+  const handlers = new Map()
+  const client = createNativeWorkspaceClient({inject(names, callback) { handlers.set(names[1], callback) }})
+  let dispose
+  const opened = []
+  const mount = canOpen => handlers.get('remote.desktopFiles')({
+    remote: {desktopFiles:{canOpen, async open({path}) {
+      opened.push(path)
+      return {ok:true, value:{opened:true}}
+    }}},
+    effect(setup) { dispose = setup() },
+  })
+  const tick = () => new Promise(resolve => setImmediate(resolve))
+  assert.equal(handlers.has('remote.session'), false)
+  mount(undefined)
+  assert.equal(client.canOpenWorkspaceDirectory(), false)
+  mount(async () => ({ok:true, value:false}))
+  await tick()
+  assert.equal(client.canOpenWorkspaceDirectory(), false)
+  dispose()
+  let finish
+  mount(() => new Promise(resolve => { finish = resolve }))
+  await tick()
+  dispose()
+  mount(async () => ({ok:true, value:true}))
+  await tick()
+  finish({ok:true, value:false})
+  await tick()
+  assert.equal(client.canOpenWorkspaceDirectory(), true)
+  assert.equal(await client.openWorkspaceDirectory('/project'), true)
+  assert.deepEqual(opened, ['/project'])
+  dispose()
+  assert.equal(client.canOpenWorkspaceDirectory(), false)
+  assert.equal(await client.openWorkspaceDirectory('/project'), false)
 })

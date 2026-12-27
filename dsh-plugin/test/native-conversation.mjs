@@ -1,4 +1,4 @@
-import { nativeModelDirectory } from './fixtures/dsh-model-directory-select.mjs'
+import { createSessionModelPicker, createSessionModelSeat } from '../lib/session-model-picker.js'
 import assert from 'node:assert/strict'
 import { createNativeConversation, NATIVE_SLOT_CHILDREN } from '../lib/native-conversation.js'
 
@@ -30,7 +30,7 @@ const React = {
 const leases = []
 const sessions = {
   retain(sessionId, options) {
-    assert.deepEqual(options, { source: 'multipane' })
+    assert.deepEqual(options, { source: 'multipane', facets: { conversation: true } })
     let resolve, reject
     const ready = new Promise((accept, fail) => { resolve = accept; reject = fail })
     const lease = { sessionId, ready, resolve, reject, released: 0, release() { this.released++ } }
@@ -105,7 +105,8 @@ const retry = mount('retry')
 leases[2].reject(new Error('failed to open'))
 await Promise.resolve()
 const failed = retry.render()
-assert.match(failed.children[0].children[0], /failed to open/)
+assert.equal(failed.children[3].type,'details')
+assert.match(failed.children[3].children[1].children[0], /failed to open/)
 assert.equal(failed.children[2], fallback)
 assert.equal(leases[2].released, 1)
 failed.children[1].props.onClick()
@@ -116,64 +117,114 @@ retry.unmount()
 assert.equal(leases[3].released, 1)
 
 const nativeDefault = { provider: 'provider', model: 'default' }
-let selected
-const baseState = { current: nativeDefault, routable: true, retainedEffort: 'High' }
-const storeMethods = { subscribe: () => () => {}, update() {}, set() {} }
-const directory = {
-  store: { ...storeMethods, getSnapshot: () => baseState },
-  projected: { getSnapshot: () => ({ next: selected }) },
-  sessions: { selectModel: () => assert.fail('scoped selection must use the comparison endpoint') },
-}
-const originalStore = directory.store
-const originalSessions = directory.sessions
+const baseState = Object.freeze({current: nativeDefault, routable: true, retainedEffort: 'High'})
+const catalog = Object.freeze({getSnapshot: () => baseState, subscribe: () => () => {}})
+const projected = Object.freeze({getSnapshot: () => ({next: nativeDefault}), subscribe: () => () => {}})
 const selects = []
 let ready = 0
-const LayoutConversation = createNativeConversation(React, sessions, {
-  directoryFor: (sessionId) => { assert.equal(sessionId, 'layout'); return directory },
-  selectModel: async (sessionId, selection) => { selects.push({ sessionId, selection }); return { ok: true } },
+let failInstall = false
+let rejectSelection = false
+let ownTaskModel
+let taskLookupStarted = false
+const taskRequests = []
+const hostSelect = () => assert.fail('managed panes must not alter the host default')
+const nativeSlot = Object.freeze({
+  component: () => null, options: {}, children: {'conversation.input.model.label': {kind: 'single', scope: 'session'}},
+  inject: () => ({directory: catalog, select: hostSelect}),
 })
-const layoutPane = mount('layout', LayoutConversation, { layoutManaged: true, onReady: () => { ready += 1 } })
-const duplicatePane = mount('layout', LayoutConversation, { layoutManaged: true })
-leases[4].resolve()
-leases[5].resolve()
+const registrations = new Map()
+const modelKey = 'conversation.input.model'
+const blocked = new Map()
+const listeners = new Map()
+const blocks = {
+  set(id, value) {
+    if (value) blocked.set(id, value)
+    else blocked.delete(id)
+    for (const listener of listeners.get(id) ?? []) listener()
+  },
+  storeFor: id => ({getSnapshot: () => blocked.get(id), subscribe(listener) {
+    if (!listeners.has(id)) listeners.set(id, new Set())
+    listeners.get(id).add(listener)
+    return () => listeners.get(id).delete(listener)
+  }}),
+}
+const host = {
+  conversation: {blocks},
+  slots: {
+    entriesOfSlot(key) { return registrations.has(key) ? [registrations.get(key)] : key === modelKey ? [nativeSlot] : [] },
+    subscribe: () => () => {},
+    register({name, inject, ...options}, component) {
+      if (failInstall) throw new Error('slot unavailable')
+      assert.equal(registrations.has(name), false)
+      registrations.set(name, {component, inject, options})
+      return () => registrations.delete(name)
+    },
+  },
+  sessions: {binding: id => ({session: {projections: {faceOf: key => {
+    assert.equal(key, 'modelSelection')
+    return id.startsWith('layout') ? {...projected, getSnapshot: () => ({next: null})} : projected
+  }}}})},
+}
+const picker = createSessionModelPicker({...React, useSyncExternalStore: (_, read) => read()}, host, {
+  selectModel: async (sessionId, selection) => { selects.push({sessionId, selection}) },
+  readTaskModel: async () => { taskLookupStarted = true; return { managed: true, model: ownTaskModel } },
+  selectTaskModel: async (sessionId, selection) => {
+    if (rejectSelection) throw new Error('selection rejected')
+    taskRequests.push({sessionId, selection})
+    ownTaskModel = selection
+  },
+})
+function control(sessionId) {
+  const slot = registrations.get(modelKey)
+  return slot.component({sessionId, ...slot.inject(sessionId)}).props
+}
+const LayoutConversation = createNativeConversation(React, sessions, picker)
+const layoutPane = mount('layout', LayoutConversation, {layoutManaged: true, onReady: () => {ready++}})
+const duplicatePane = mount('layout', LayoutConversation, {layoutManaged: true})
+const otherPane = mount('layout-other', LayoutConversation, {layoutManaged: true, modelRestoreFailure: 'unavailable'})
+for (const lease of leases.slice(-3)) lease.resolve()
 await Promise.resolve()
 assert.equal(layoutPane.render().props['data-multipane-native-conversation'], 'layout')
 assert.equal(ready, 1)
-assert.deepEqual(directory.store.getSnapshot(), { current: null, routable: null })
-assert.equal(directory.store.getSnapshot(), directory.store.getSnapshot(), 'React receives a stable snapshot')
-await directory.sessions.selectModel({ sessionId: 'other', ...nativeDefault, reasoningEffort: 'low' })
-assert.deepEqual(selects, [{ sessionId: 'layout', selection: { ...nativeDefault, reasoningEffort: 'low' } }])
-selected = nativeDefault
-assert.equal(directory.store.getSnapshot(), baseState)
+assert.equal(control('ordinary').select, hostSelect)
+assert.equal(control('ordinary').directory, catalog)
+const layout = control('layout')
+assert.deepEqual(layout.directory.getSnapshot(), {current: null, routable: null})
+assert.equal(layout.directory.getSnapshot(), layout.directory.getSnapshot())
+const choice = {...nativeDefault, reasoningEffort: 'low'}
+assert.match(blocked.get('layout').reason, /选择模型/)
+assert.equal(blocked.has('ordinary'), false)
+const applying = layout.select(choice)
+assert.match(blocked.get('layout').reason, /切换模型/)
+await applying
+assert.equal(blocked.has('layout'), false)
+assert.equal(blocked.get('layout-other').reason, '上次的模型配置不可用，请重新选择')
+assert.deepEqual(selects, [{sessionId: 'layout', selection: choice}])
+assert.deepEqual(layout.directory.getSnapshot().current, choice)
+assert.equal(control('layout-other').directory.getSnapshot().current, null)
+assert.equal(catalog.getSnapshot(), baseState)
 layoutPane.unmount()
-assert.notEqual(directory.store, originalStore)
+assert.equal(control('layout').directory, layout.directory)
 duplicatePane.unmount()
-assert.equal(directory.store, originalStore)
-assert.equal(directory.sessions, originalSessions)
-assert.deepEqual(baseState, { current: nativeDefault, routable: true, retainedEffort: 'High' })
+assert.equal(control('layout').directory, catalog)
+const foreign = {reason: 'Other plugin'}
+blocks.set('layout-other', foreign)
+otherPane.unmount()
+assert.equal(blocked.get('layout-other'), foreign)
+blocks.set('layout-other', undefined)
+assert.equal(registrations.size, 0)
 
-let rejectsSessionPatch = true
-const patchedTarget = {store: originalStore, sessions: originalSessions, projected: directory.projected}
-const incompatible = new Proxy(patchedTarget, {
-  defineProperty(target, key, descriptor) {
-    return !(key === 'sessions' && rejectsSessionPatch) && Reflect.defineProperty(target, key, descriptor)
-  },
-})
+failInstall = true
 let recoveredReady = 0
-const RecoverableConversation = createNativeConversation(React, sessions, {
-  directoryFor: () => incompatible,
-  selectModel: async () => {},
-})
-const degraded = mount('layout-degraded', RecoverableConversation, {layoutManaged: true, onReady: () => { recoveredReady++ }})
+const degraded = mount('layout-degraded', LayoutConversation, {layoutManaged: true, onReady: () => { recoveredReady++ }})
 leases.at(-1).resolve()
 await Promise.resolve()
 const degradedTree = degraded.render()
 assert.equal(degradedTree.props['data-multipane-history-only'], true)
-assert.equal(degradedTree.children[0].type, SessionProvider, 'the native transcript stays mounted')
-assert.equal(recoveredReady, 0, 'an unavailable model does not trigger pending composer actions')
-assert.equal(patchedTarget.store, originalStore, 'a failed second property patch rolls back the first')
-assert.equal(patchedTarget.sessions, originalSessions)
-rejectsSessionPatch = false
+assert.equal(degradedTree.children[0].type, SessionProvider)
+assert.equal(recoveredReady, 0)
+assert.equal(registrations.size, 0)
+failInstall = false
 degradedTree.children[1].children[1].props.onClick()
 degraded.render()
 leases.at(-1).resolve()
@@ -181,36 +232,8 @@ await Promise.resolve()
 assert.equal(degraded.render().props['data-multipane-history-only'], undefined)
 assert.equal(recoveredReady, 1)
 degraded.unmount()
-assert.equal(patchedTarget.store, originalStore)
 
-console.log('native conversation scopes, retain/release and fallback OK')
-
-// Forked task history contains a model, but only the child's suffix selects its model.
-let ownTaskModel
-let rejectSelection = false
-const sourceSnapshot = { current: nativeDefault, routable: true, retainedEffort: 'High' }
-const taskDirectory = {
-  store: { ...storeMethods, getSnapshot: () => sourceSnapshot },
-  projected: { getSnapshot: () => ({ next: nativeDefault }) },
-  sessions: { selectModel: () => assert.fail('managed tasks select through their scoped endpoint') },
-}
-const taskStore = taskDirectory.store
-const taskSessions = taskDirectory.sessions
-const taskRequests = []
-let taskLookupStarted = false
-const TaskConversation = createNativeConversation(React, sessions, {
-  directoryFor: () => taskDirectory,
-  selectModel: () => assert.fail('task does not write layout preferences'),
-  readTaskModel: async () => {
-    taskLookupStarted = true
-    return { managed: true, model: ownTaskModel }
-  },
-  selectTaskModel: async (sessionId, selection) => {
-    if (rejectSelection) throw new Error('selection rejected')
-    taskRequests.push({ sessionId, selection })
-    ownTaskModel = selection
-  },
-})
+const TaskConversation = createNativeConversation(React, sessions, picker)
 const archivedTask = mount('archived-task', TaskConversation, {
   taskModelManaged: true, historyOnly: true, onReady: () => assert.fail('read-only history has no ready composer'),
 })
@@ -220,7 +243,7 @@ const archivedTaskView = archivedTask.render()
 assert.equal(taskLookupStarted, false, 'read-only history skips the task model lookup')
 assert.equal(archivedTaskView.props['data-multipane-native-conversation'], 'archived-task')
 assert.equal(archivedTaskView.props['data-multipane-history-only'], true)
-assert.equal(taskDirectory.store, taskStore)
+assert.equal(catalog.getSnapshot(), baseState)
 archivedTask.unmount()
 const taskPane = mount('task-child', TaskConversation, { taskModelManaged: true })
 await Promise.resolve()
@@ -229,31 +252,31 @@ assert.equal(taskPane.render().type, 'p', 'the composer waits for the verified c
 leases.at(-1).resolve()
 await new Promise(setImmediate)
 assert.equal(taskPane.render().props['data-multipane-native-conversation'], 'task-child')
-assert.deepEqual(taskDirectory.store.getSnapshot(), { current: null, routable: null })
+assert.deepEqual(control('task-child').directory.getSnapshot(), { current: null, routable: null })
 let updates = 0
-const unsubscribe = taskDirectory.store.subscribe(() => updates++)
+const unsubscribe = control('task-child').directory.subscribe(() => updates++)
 const ownSelection = { provider: 'other', model: 'child-model' }
-await taskDirectory.sessions.selectModel({ sessionId: 'ignored', ...ownSelection })
+await control('task-child').select(ownSelection)
 assert.deepEqual(taskRequests, [{ sessionId: 'task-child', selection: ownSelection }])
-assert.deepEqual(taskDirectory.store.getSnapshot().current, ownSelection)
-assert.equal(updates, 1)
+assert.deepEqual(control('task-child').directory.getSnapshot().current, ownSelection)
+assert.equal(updates, 2, 'pending and committed')
 rejectSelection = true
-assert.deepEqual(await taskDirectory.sessions.selectModel({ sessionId: 'task-child', ...nativeDefault }),
+assert.deepEqual(await control('task-child').select(nativeDefault),
   { ok: false, error: { code: 'selection-failed', message: 'selection rejected' } })
-assert.deepEqual(taskDirectory.store.getSnapshot().current, ownSelection)
+assert.deepEqual(control('task-child').directory.getSnapshot().current, ownSelection)
 unsubscribe()
 taskPane.unmount()
-assert.equal(taskDirectory.store, taskStore)
-assert.equal(taskDirectory.sessions, taskSessions)
-assert.equal(taskDirectory.store.getSnapshot(), sourceSnapshot)
+assert.equal(catalog.getSnapshot(), baseState)
+assert.equal(registrations.size, 0)
+assert.equal(catalog.getSnapshot(), baseState)
 const restoredTask = mount('task-child', TaskConversation, { taskModelManaged: true })
 leases.at(-1).resolve()
 await new Promise(setImmediate)
 restoredTask.render()
-assert.deepEqual(taskDirectory.store.getSnapshot().current, ownSelection, 'own selection survives reopen without using the inherited model')
+assert.deepEqual(control('task-child').directory.getSnapshot().current, ownSelection, 'own selection survives reopen without using the inherited model')
 restoredTask.unmount()
 const LegacyTask = createNativeConversation(React, sessions, {
-  directoryFor: () => taskDirectory,
+  ...picker,
   selectModel: () => assert.fail('legacy uses native selector'),
   readTaskModel: async () => ({ managed: false }),
 })
@@ -261,8 +284,8 @@ const oldTask = mount('legacy-task', LegacyTask, { taskModelManaged: true })
 leases.at(-1).resolve()
 await new Promise(setImmediate)
 oldTask.render()
-assert.equal(taskDirectory.store, taskStore)
-assert.equal(taskDirectory.sessions, taskSessions)
+assert.equal(catalog.getSnapshot(), baseState)
+assert.equal(registrations.size, 0)
 oldTask.unmount()
 
 // A slow or stale model response cannot evict history or enable the wrong picker.
@@ -279,7 +302,7 @@ try {
   const lookups = []
   let slowReady = 0
   const SlowConversation = createNativeConversation(React, sessions, {
-    directoryFor: () => taskDirectory,
+    ...picker,
     selectModel: () => assert.fail('not layout'),
     readTaskModel(_id, signal) {
       return new Promise(resolve => lookups.push({resolve, signal}))
@@ -303,13 +326,13 @@ try {
   lookups[0].resolve({ managed: true, model: nativeDefault })
   await new Promise(setImmediate)
   assert.equal(slow.render().props['data-multipane-history-only'], true)
-  assert.equal(taskDirectory.store, taskStore)
+  assert.equal(catalog.getSnapshot(), baseState)
   lookups[1].resolve({ managed: true, model: ownSelection })
   await new Promise(setImmediate)
   assert.equal(slow.render().props['data-multipane-history-only'], undefined)
   assert.equal(slowReady, 1)
   assert.equal(leases.at(-1), reference)
-  assert.deepEqual(taskDirectory.store.getSnapshot().current, ownSelection)
+  assert.deepEqual(control('slow-task').directory.getSnapshot().current, ownSelection)
   slow.unmount()
   assert.equal(reference.released, 1)
 } finally {
@@ -317,52 +340,24 @@ try {
   globalThis.clearTimeout = originalClearTimeout
 }
 
-// Execute the installed host's actual select() implementation against the adapter.
-// It must settle both pending state and the menu's result.ok close contract.
-let fixtureState = { current: nativeDefault, routable: true, status: 'ready', pending: null, error: null }
-let fixtureReject = false
-const fixtureDirectory = {
-  sessionId: 'native-contract', generation: 0, disposed: false,
-  assertAvailable() {}, syncInputs() {}, isBlank: () => false,
-  catalog: { reasoningFor: () => undefined },
-  store: {
-    getSnapshot: () => fixtureState,
-    update(change) { const next = { ...fixtureState }; change(next); fixtureState = next },
-    set(snapshot) { fixtureState = snapshot },
-    subscribe: () => () => {},
-  },
-  projected: { getSnapshot: () => ({ next: nativeDefault }) },
-  sessions: { selectModel: () => assert.fail('must use task adapter') },
-}
-const ContractConversation = createNativeConversation(React, sessions, {
-  directoryFor: () => fixtureDirectory,
-  selectModel: () => assert.fail('not layout'),
-  readTaskModel: async () => ({ managed: true }),
-  selectTaskModel: async () => {
-    if (fixtureReject) throw Object.assign(new Error('Host rejected model'), { code: 'invalid-model' })
-    return { selected: ownSelection }
-  },
-})
-const contractPane = mount('native-contract', ContractConversation, { taskModelManaged: true })
-leases.at(-1).resolve()
-await new Promise(setImmediate)
-contractPane.render()
-const nativeSelect = nativeModelDirectory.select.call(fixtureDirectory, ownSelection)
-assert.equal(fixtureDirectory.store.getSnapshot().status, 'selecting')
-assert.notEqual(fixtureDirectory.store.getSnapshot().pending, null)
-const selectionReply = await nativeSelect
-assert.deepEqual(selectionReply, { ok: true, value: undefined }, 'native menu closes on result.ok')
-assert.equal(fixtureDirectory.store.getSnapshot().pending, null, 'aria-busy clears after success')
-assert.equal(fixtureDirectory.store.getSnapshot().status, 'ready')
-assert.deepEqual(fixtureDirectory.store.getSnapshot().current, ownSelection)
-fixtureReject = true
-const failedReply = await nativeModelDirectory.select.call(fixtureDirectory, nativeDefault)
-assert.deepEqual(failedReply, { ok: false, error: { code: 'invalid-model', message: 'Host rejected model' } })
-assert.equal(fixtureDirectory.store.getSnapshot().pending, null, 'aria-busy clears after failure too')
-assert.equal(fixtureDirectory.store.getSnapshot().status, 'error')
-assert.equal(fixtureDirectory.store.getSnapshot().error, 'invalid-model: Host rejected model')
-assert.deepEqual(fixtureDirectory.store.getSnapshot().current, ownSelection)
-contractPane.unmount()
+// The public model seat reports a native Reply without mutating host state.
+let reject = false
+const seat = createSessionModelSeat('owned', catalog, projected, async () => {
+  if (reject) throw Object.assign(new Error('Host rejected model'), {code: 'invalid-model'})
+}, {managed: true})
+const picked = seat.select(ownSelection)
+assert.equal(seat.directory.getSnapshot().status, 'selecting')
+assert.equal(seat.directory.getSnapshot().pending, ownSelection)
+assert.equal((await seat.select(nativeDefault)).ok, false, 'do not race an in-flight write')
+assert.deepEqual(await picked, {ok: true, value: undefined})
+assert.ok(!seat.directory.getSnapshot().pending)
+assert.deepEqual(seat.directory.getSnapshot().current, ownSelection)
+reject = true
+assert.deepEqual(await seat.select(nativeDefault), {ok: false, error: {code: 'invalid-model', message: 'Host rejected model'}})
+assert.equal(seat.directory.getSnapshot().status, 'error')
+assert.equal(seat.directory.getSnapshot().error, 'invalid-model: Host rejected model')
+assert.deepEqual(seat.directory.getSnapshot().current, ownSelection)
+assert.equal(catalog.getSnapshot(), baseState)
 
 const selectedSessions = []
 const openedLinks = []
@@ -376,16 +371,19 @@ const linkPane = mount('links', NativeLinkConversation, { nativeLinkSidebar: tru
 leases.at(-1).resolve()
 await Promise.resolve()
 const { onClickCapture, onContextMenuCapture, onKeyDownCapture } = linkPane.render().props
-const markdownLink = ({ tag, href, title, target = '_blank', classList = [], attributes = [], inChat = true }) => {
+const markdownLink = ({ tag, href, title, target = '_blank', file = false, attributes = [], inChat = true }) => {
   const values = { href, title }
   const element = {
-    classList,
     isConnected: true,
     click() {
       assert.equal(clickLink(element), false, 'native replay is allowed through capture')
       openedLinks.push({ href, title })
     },
-    closest(selector) { return (selector === '[data-chat-flow]' ? inChat : true) ? this : null },
+    closest(selector) {
+      if (selector.startsWith('pre,')) return null
+      if (selector === '[data-text-interaction-source]') return file ? this : null
+      return (selector === '[data-chat-flow]' ? inChat : true) ? this : null
+    },
     getAttribute(name) { return values[name] ?? null },
     matches(selector) {
       return selector.startsWith('a[')
@@ -408,8 +406,8 @@ function clickLink(element, options = {}, capture = onClickCapture) {
 }
 
 const github = markdownLink({ tag: 'a', href: 'https://github.com/CYK16688/dsh-qask#readme' })
-const local = markdownLink({ tag: 'button', title: './notes/复核 #1.md', classList: ['_fileMention_13jw0_92', '_fileLink_13jw0_59'] })
-const mention = markdownLink({ tag: 'button', title: '/project/different/README.md', classList: ['_fileMention_13jw0_92'] })
+const local = markdownLink({ tag: 'button', title: './notes/复核 #1.md', file: true })
+const mention = markdownLink({ tag: 'button', title: '/project/different/README.md', file: true })
 assert.equal(clickLink(github), true, 'pointer activation enters the workbench preview')
 assert.equal(clickLink(local, { detail: 0 }), true, 'keyboard activation uses the same capture path')
 assert.equal(clickLink(mention), true)
@@ -421,9 +419,9 @@ assert.equal(clickLink(markdownLink({ tag: 'a', href: 'mailto:hello@example.com'
 assert.equal(clickLink(markdownLink({ tag: 'a', href: 'https://example.com', attributes: ['download'] })), false)
 assert.equal(clickLink(markdownLink({ tag: 'a', href: 'https://example.com', target: '_self' })), false)
 assert.equal(clickLink(markdownLink({ tag: 'a', href: 'https://example.com', inChat: false })), false)
-assert.equal(clickLink(markdownLink({ tag: 'button', classList: ['_fileLink_13jw0_59'] })), true, 'native file actions also support links without titles')
-assert.equal(clickLink(markdownLink({ tag: 'button', title: 'menu', classList: ['_fileMention_13jw0_92'], attributes: ['data-ref-chip'] })), false)
-assert.equal(clickLink(markdownLink({ tag: 'button', title: 'menu', classList: ['ordinary-button'] })), false)
+assert.equal(clickLink(markdownLink({ tag: 'button', file: true })), true, 'native file actions also support links without titles')
+assert.equal(clickLink(markdownLink({ tag: 'button', title: 'menu', file: true, attributes: ['data-ref-chip'] })), false)
+assert.equal(clickLink(markdownLink({ tag: 'button', title: 'menu', file: false })), false)
 opensWebInSidebar = false
 assert.equal(clickLink(github), false, 'the host browser preference handles the original click')
 assert.equal(clickLink(github, { type: 'contextmenu', button: 2 }, onContextMenuCapture), false)
@@ -438,3 +436,61 @@ assert.deepEqual(openedLinks, [
 ])
 assert.deepEqual(selectedSessions, Array(7).fill('links'))
 linkPane.unmount()
+
+const release = picker.retain('layout-dispose')
+assert.ok(blocked.has('layout-dispose'))
+picker.dispose()
+release()
+assert.equal(blocked.has('layout-dispose'), false)
+assert.equal(registrations.size, 0)
+
+// A catalog miss is synchronous. A stale refresh must never acquire after unmount.
+{
+  const reads = []
+  let pending = Promise.withResolvers()
+  let refreshes = 0
+  let published = false
+  const listeners = new Set()
+  const conversation = createNativeConversation(React, {
+    list: {getSnapshot:() => ({byId:published ? {original:{}} : {}}),
+      subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) }},
+    refresh() { refreshes++; return pending.promise },
+    retain(id, options) {
+      reads.push(id)
+      if (!published) throw new Error('sessions.retain: unknown session ' + id)
+      return sessions.retain(id, options)
+    },
+  })
+  const stale = mount('closed', conversation)
+  await Promise.resolve()
+  stale.unmount()
+  pending.resolve()
+  await new Promise(setImmediate)
+  assert.deepEqual(reads, ['closed'])
+  const restored = mount('original', conversation)
+  await new Promise(setImmediate)
+  const unavailable = restored.render()
+  assert.equal(unavailable.props.className,'dsh-qask-session-recovery')
+  assert.equal(unavailable.children[2],fallback)
+  assert.deepEqual(reads, ['closed','original','original'])
+  published = true
+  listeners.forEach(fn => fn())
+  restored.render()
+  leases.at(-1).resolve()
+  await new Promise(setImmediate)
+  assert.equal(restored.render().props['data-multipane-native-conversation'],'original')
+  restored.unmount()
+  assert.equal(listeners.size,0)
+  pending = Promise.withResolvers()
+  published = false
+  const ready = mount('original', conversation)
+  await Promise.resolve()
+  published = true
+  pending.resolve()
+  await new Promise(setImmediate)
+  leases.at(-1).resolve()
+  await new Promise(setImmediate)
+  assert.equal(ready.render().props['data-multipane-native-conversation'],'original')
+  ready.unmount()
+  assert.equal(refreshes,3)
+}

@@ -2,10 +2,11 @@ import { createHash } from 'node:crypto'
 import { lstat, readFile, readdir, realpath } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { withTargetWorktreeLock } from './comparison-apply.js'
-import { assertManagedRouteUnused, readCleanupEntries } from './comparison-cleanup.js'
+import { WorktreeProcessBusy, assertManagedRouteUnused, readCleanupEntries } from './comparison-cleanup.js'
 import { ComparisonError } from './comparison-helpers.js'
 import { liveCheckoutOptions, withoutCheckoutFilters } from './git-checkout.js'
 import { runGit, runGitText } from './safe-git.js'
+import { containsPath as contains, statIfPresent } from './path-utils.js'
 import { gitWorktreeRoot, type WorktreeInfo } from './worktree.js'
 import { durableWorktreeDirectoryIdentity } from './worktree-identity.js'
 
@@ -27,18 +28,6 @@ const activeMarkers = [
   'MERGE_HEAD', 'MERGE_AUTOSTASH', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'REBASE_HEAD', 'AUTO_MERGE',
   'rebase-apply', 'rebase-merge', 'sequencer', 'BISECT_START', 'index.lock', 'locked', 'config.worktree', 'info',
 ]
-
-function contains(root: string, path: string): boolean {
-  const offset = relative(root, path)
-  return !isAbsolute(offset) && offset !== '..' && !offset.startsWith('..' + sep)
-}
-
-async function statIfPresent(path: string) {
-  try { return await lstat(path, {bigint: true}) }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-  }
-}
 
 async function hasLocalRefs(path: string): Promise<boolean> {
   const stat = await statIfPresent(path)
@@ -126,8 +115,13 @@ export function createGitWorktreeRemovalLookup(projectDirectory: string) {
           inspect: () => inspectRemovalCandidate(projectDirectory, tree.path, observed)} : undefined))
     return targets.filter((target): target is NonNullable<typeof target> => target !== undefined)
   }
-  return {find, registrations: async () => (await group()).registered,
-    inspect: async (path: string) => inspectRemovalCandidate(projectDirectory, path, await group())}
+  // Adoption may release an idle host runtime only after confirmation. Keep
+  // all Git/file checks in the preview and require a fresh process scan at removal.
+  const inspectForAdoption = async (path: string, discardLocalChanges = false): Promise<GitWorktreeRemovalProof> =>
+    inspectRemovalCandidate(projectDirectory, path, await group(), discardLocalChanges, true)
+  return {find, inspectForAdoption, registrations: async () => (await group()).registered,
+    inspect: async (path: string, discardLocalChanges = false) =>
+      inspectRemovalCandidate(projectDirectory, path, await group(), discardLocalChanges)}
 }
 
 async function directory(path: string, allowSticky = false) {
@@ -212,7 +206,10 @@ async function inspectCheckoutGitState(projectDirectory: string, path: string, o
     Promise.all(activeMarkers.map(marker => statIfPresent(join(gitDir, marker)))),
     hasLocalRefs(join(gitDir, 'refs')),
     runGitText(path, ['ls-files', '-v', '--stage', '-z']), withoutCheckoutFilters(path),
-    readFile(join(gitDir, 'index')), runGitText(path, ['reflog', '--format=%H', 'HEAD']), readLocalGitHeads(gitDir),
+    readFile(join(gitDir, 'index')).catch(error => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return Buffer.alloc(0)
+      throw error
+    }), runGitText(path, ['reflog', '--format=%H', 'HEAD']), readLocalGitHeads(gitDir),
   ])
   if (!commonStat.isDirectory() || await realpath(resolve(gitDir, backlink.replace(/\n$/, ''))) !== join(path, '.git')) {
     throw new Error('Git 工作树登记已变化，请重新核对。')
@@ -250,27 +247,33 @@ function localCheckoutFiles(path: string) {
   return runGit(path, ['ls-files', '--others', '--directory', '-z'])
 }
 
-async function inspectCheckout(projectDirectory: string, path: string, observed?: CheckoutGroup) {
+async function inspectCheckout(projectDirectory: string, path: string, observed?: CheckoutGroup, discardLocalChanges = false) {
   const checkout = await inspectCheckoutGitState(projectDirectory, path, observed)
   const [localFiles, status] = await Promise.all([
     localCheckoutFiles(path),
     runGit(path, [...checkout.gitOptions, 'status', '--porcelain=v1', '-z', '--untracked-files=no', '--ignore-submodules=none'], liveCheckoutOptions),
   ])
-  if (localFiles.length || status.length) {
-    throw new ComparisonError('worktree-dirty', '工作树有未提交改动或未跟踪、被忽略的文件。')
+  const dirty = Boolean(localFiles.length || status.length)
+  if (dirty && !discardLocalChanges) {
+    throw new ComparisonError('worktree-dirty', '工作树有未提交改动（含未跟踪或被忽略的文件），已保留。')
   }
   const {bytes, files, inventoryHash} = await inventory(path, checkout.device)
-  const fingerprint = createHash('sha256').update(checkout.gitFingerprint).update(inventoryHash).digest('hex')
-  return {...checkout, bytes, files, fingerprint}
+  const digest = createHash('sha256').update(checkout.gitFingerprint).update(inventoryHash)
+  if (dirty) digest.update('\0discard-local-changes')
+  return {...checkout, bytes, files, fingerprint: digest.digest('hex'), ...(dirty && {dirty: true as const})}
 }
 
 type GitWorktreeRemovalProof = Pick<Awaited<ReturnType<typeof inspectCheckout>>,
-  'path' | 'repository' | 'branch' | 'commit' | 'directoryIdentity' | 'durableDirectoryIdentity' | 'bytes' | 'files' | 'fingerprint'>
+  'path' | 'repository' | 'branch' | 'commit' | 'directoryIdentity' | 'durableDirectoryIdentity' | 'bytes' | 'files' | 'fingerprint' | 'dirty'>
 
-async function inspectRemovalCandidate(projectDirectory: string, path: string, observed?: CheckoutGroup): Promise<GitWorktreeRemovalProof> {
-  const {repository, branch, commit, directoryIdentity, durableDirectoryIdentity, bytes, files, fingerprint} = await inspectCheckout(projectDirectory, path, observed)
-  await assertManagedRouteUnused(path)
-  return {repository, path, branch, commit, directoryIdentity, durableDirectoryIdentity, bytes, files, fingerprint}
+async function inspectRemovalCandidate(projectDirectory: string, path: string, observed?: CheckoutGroup,
+  discardLocalChanges = false, deferProcessBusy = false): Promise<GitWorktreeRemovalProof> {
+  const {repository, branch, commit, directoryIdentity, durableDirectoryIdentity, bytes, files, fingerprint, dirty} =
+    await inspectCheckout(projectDirectory, path, observed, discardLocalChanges)
+  try { await assertManagedRouteUnused(path) } catch (error) {
+    if (!deferProcessBusy || !(error instanceof WorktreeProcessBusy)) throw error
+  }
+  return {repository, path, branch, commit, directoryIdentity, durableDirectoryIdentity, bytes, files, fingerprint, ...(dirty && {dirty})}
 }
 
 export function inspectGitWorktreeRemoval(projectDirectory: string, path: string): Promise<GitWorktreeRemovalProof> {
@@ -278,19 +281,34 @@ export function inspectGitWorktreeRemoval(projectDirectory: string, path: string
 }
 
 export async function removeGitWorktree(projectDirectory: string, path: string,
-  beforeRemoval: (proof: GitWorktreeRemovalProof) => Promise<void>): Promise<void> {
+  beforeRemoval: (proof: GitWorktreeRemovalProof) => Promise<void>, discardLocalChanges = false,
+  releaseIdle?: () => Promise<void>): Promise<void> {
   await withTargetWorktreeLock(path, async root => {
     if (root !== path) throw new ComparisonError('stale-preview', '工作树目录已变化，请重新核对。')
-    const confirmed = await inspectCheckout(projectDirectory, path)
+    const confirmed = await inspectCheckout(projectDirectory, path, undefined, discardLocalChanges)
+    if (discardLocalChanges && !confirmed.dirty) throw new ComparisonError('stale-preview', '工作树已变化，请重新预览。')
     await beforeRemoval(confirmed)
-    await assertManagedRouteUnused(path)
-    const [current, localFiles] = await Promise.all([inspectCheckoutGitState(projectDirectory, path), localCheckoutFiles(path)])
-    if (localFiles.length) throw new ComparisonError('worktree-dirty', '工作树出现新的本地文件，目录会保留。')
-    if (current.gitFingerprint !== confirmed.gitFingerprint) {
-      throw new ComparisonError('stale-preview', '工作树的 Git 状态已变化，目录会保留。')
+    try {
+      await assertManagedRouteUnused(path)
+    } catch (error) {
+      if (!(error instanceof WorktreeProcessBusy) || !releaseIdle) throw error
+      await releaseIdle()
+      await assertManagedRouteUnused(path)
     }
-    await runGit(current.project, [...current.gitOptions, 'worktree', 'remove', '--', path], liveCheckoutOptions)
-    const [remaining, registered] = await Promise.all([statIfPresent(path), registeredCheckouts(current.project)])
+    if (discardLocalChanges) {
+      const current = await inspectCheckout(projectDirectory, path, undefined, true)
+      if (current.fingerprint !== confirmed.fingerprint) {
+        throw new ComparisonError('stale-preview', '工作树或本地文件已变化，目录会保留。')
+      }
+    } else {
+      const [current, localFiles] = await Promise.all([inspectCheckoutGitState(projectDirectory, path), localCheckoutFiles(path)])
+      if (localFiles.length) throw new ComparisonError('worktree-dirty', '工作树出现新的本地文件，目录会保留。')
+      if (current.gitFingerprint !== confirmed.gitFingerprint) {
+        throw new ComparisonError('stale-preview', '工作树的 Git 状态已变化，目录会保留。')
+      }
+    }
+    await runGit(confirmed.project, [...confirmed.gitOptions, 'worktree', 'remove', ...(discardLocalChanges ? ['--force'] : []), '--', path], liveCheckoutOptions)
+    const [remaining, registered] = await Promise.all([statIfPresent(path), registeredCheckouts(confirmed.project)])
     if (remaining || registered.some(tree => tree.path === path)) {
       throw new Error('Git 未确认已移除工作树。')
     }

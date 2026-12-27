@@ -20,7 +20,7 @@ export function workbenchDeletionScope(db: ComparisonDatabase, run: ComparisonRu
   const unsettledCleanup = run.routes.some(route => !route.purgedAt &&
     (!route.quarantinePath && Boolean(route.cleanedAt || route.cleanupArchivedSessionIds) || Boolean(route.purgeIntent))) ||
     run.retainedWorktrees?.some(worktree => !worktree.purgedAt &&
-      (worktree.recyclePending || worktree.purgeIntent || !worktree.quarantinePath && worktree.cleanupArchivedSessionIds?.length))
+      (worktree.recyclePending || worktree.purgeIntent || worktree.directDeleteIntent || !worktree.quarantinePath && worktree.cleanupArchivedSessionIds?.length))
   if (unsettledCleanup) {
     throw new ComparisonError('busy', '组合的工作树操作尚未完成。请打开「清理工作树」核对后，再删除组合。', 409)
   }
@@ -161,8 +161,9 @@ export function removeSessionFromComparisons(db: ComparisonDatabase, sessionId: 
         // Removing an earlier route invalidates its undo target, not the current
         // mainline (or selected winner) that has already received the result.
         if (selection.priorSessionId === sessionId) {
+          const fallbackSource = run.sourceSessionId === sessionId ? `standalone-${run.id}` : run.sourceSessionId
           selection.priorSessionId = selection.sessionId ??
-            run.routes.find(route => route.id === selection.routeId)?.sessionId ?? run.sourceSessionId
+            run.routes.find(route => route.id === selection.routeId)?.sessionId ?? fallbackSource
           selection.priorDecision = undefined
         }
         return false
@@ -191,10 +192,15 @@ export function removeSessionFromComparisons(db: ComparisonDatabase, sessionId: 
       route.priorAttempts = route.priorAttempts?.filter(attempt => attempt.sessionId !== sessionId)
       route.implementationPreparationHistory = route.implementationPreparationHistory?.filter(preparation =>
         `session-comparison-${route.id}-${preparation.attempt}` !== sessionId && preparation.fromSessionId !== sessionId)
-      if (route.implementationPreparation && `session-comparison-${route.id}-${route.implementationPreparation.attempt}` === sessionId) {
+      if (route.implementationPreparation &&
+          (`session-comparison-${route.id}-${route.implementationPreparation.attempt}` === sessionId ||
+            route.implementationPreparation.fromSessionId === sessionId)) {
         route.implementationPreparation = undefined
       }
       route.cleanupArchivedSessionIds = route.cleanupArchivedSessionIds?.filter(id => id !== sessionId)
+    }
+    for (const worktree of run.retainedWorktrees ?? []) {
+      worktree.cleanupArchivedSessionIds = worktree.cleanupArchivedSessionIds?.filter(id => id !== sessionId)
     }
     run.routes = run.routes.filter(route => route.sessionId !== sessionId && !(removeMainline && route.id === 'mainline'))
     if (run.workbenchStandaloneSessionIds?.includes(sessionId)) {

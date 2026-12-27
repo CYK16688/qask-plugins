@@ -2,13 +2,14 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
   min-width: 0;
-  padding: 5px 8px;
+  padding: 8px 12px;
   border: 1px solid var(--qask-stroke);
-  border-radius: var(--qask-radius-large);
+  border-radius: var(--qask-radius-panel);
   background: var(--qask-input);
   box-shadow: var(--qask-shadow-soft);
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
 }
 
 .dsh-broadcast[data-dragging='true'] {
@@ -24,12 +25,12 @@
   overflow-y: auto;
   resize: none;
   border: 0;
-  padding: 3px 4px;
+  padding: 4px 2px;
   background: transparent;
   color: var(--qask-text);
   font: inherit;
-  font-size: 14px;
-  line-height: 22px;
+  font-size: var(--qask-content-font-size);
+  line-height: var(--qask-composer-line-height);
 }
 
 .dsh-broadcast__editor::placeholder {
@@ -85,13 +86,14 @@
   gap: 6px;
   max-inline-size: min(148px, 100%);
   min-width: 0;
-  min-height: 28px;
+  min-height: 30px;
   box-sizing: border-box;
-  padding-inline: 7px;
+  padding-inline: 8px;
   border-radius: var(--qask-radius);
   color: var(--qask-muted);
   font: var(--qask-font-small);
   cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
 }
 
 .dsh-broadcast__recipient-option:hover:not(:has(:disabled)) {
@@ -122,14 +124,15 @@
   display: inline-grid;
   place-items: center;
   flex: none;
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
   padding: 0;
   border: 0;
   border-radius: 50%;
   background: var(--qask-hover);
   color: var(--qask-text);
   cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, opacity 120ms ease;
 }
 
 .dsh-broadcast__add:hover:enabled,
@@ -138,14 +141,21 @@
   background: color-mix(in srgb, var(--qask-text) 15%, transparent);
 }
 
-/* The one high-value action stays visible with a label; icon-only tools reuse the round slot. */
+.dsh-broadcast__task-actions { display: inline-flex; align-items: center; }
+.dsh-broadcast__task-actions > .dsh-broadcast__compare { border-radius: 999px 0 0 999px; }
+.dsh-broadcast__assignment {
+  padding-inline: 7px;
+  border-color: var(--qask-line);
+  font: var(--qask-font-small);
+}
+
 .dsh-broadcast__compare {
   display: inline-flex;
   align-items: center;
   flex: none;
   gap: 5px;
-  min-height: 28px;
-  padding: 0 9px;
+  min-height: 30px;
+  padding: 0 10px;
   border: 1px solid color-mix(in srgb, var(--qask-accent) 45%, var(--qask-line));
   border-radius: 999px;
   background: color-mix(in srgb, var(--qask-accent) 12%, transparent);
@@ -154,6 +164,7 @@
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 
 .dsh-broadcast__compare:hover:enabled {
@@ -168,6 +179,17 @@
 .dsh-broadcast__send {
   background: var(--qask-accent);
   color: var(--qask-on-accent);
+}
+
+.dsh-broadcast__send[data-labeled] {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: auto;
+  padding-inline: 10px;
+  border-radius: 999px;
+  font: var(--qask-font-small);
+  white-space: nowrap;
 }
 
 .dsh-broadcast__send:hover:enabled {
@@ -240,7 +262,7 @@
 
 .dsh-broadcast__suggestions {
   position: absolute;
-  inset-block-end: calc(100% + 4px);
+  inset-block-end: calc(100% + 6px);
   inset-inline-start: 0;
   z-index: 10;
   box-sizing: border-box;
@@ -249,19 +271,21 @@
   max-block-size: min(34vh, 18rem);
   overflow: auto;
   overscroll-behavior: contain;
+  scrollbar-width: thin;
   padding: 4px;
-  border: 1px solid var(--qask-stroke);
-  border-radius: var(--qask-radius);
-  background: var(--qask-surface);
-  box-shadow: var(--qask-shadow-soft);
+  border: 1px solid var(--qask-line);
+  border-radius: var(--qask-radius-menu);
+  background: var(--qask-surface-raised);
+  box-shadow: var(--qask-shadow-prominent);
 }
 .dsh-broadcast__suggestion,
 .dsh-broadcast__suggestion-status {
-  padding: 5px 8px;
-  border-radius: var(--qask-radius-small);
+  padding: 6px 10px;
+  border-radius: var(--qask-radius);
   color: var(--qask-text);
   font: var(--qask-font-small);
   overflow-wrap: anywhere;
+  transition: background-color 100ms ease;
 }
 .dsh-broadcast__suggestion { cursor: pointer; }
 .dsh-broadcast__suggestion small { display: block; color: var(--qask-muted); }

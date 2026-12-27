@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { execFileSync, spawn } from 'node:child_process'
+import childProcess, { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import fs from 'node:fs'
 import { link, lstat, mkdir, readFile, readlink, rename, rm, symlink, writeFile } from 'node:fs/promises'
@@ -8,7 +8,7 @@ import { basename, dirname, join } from 'node:path'
 import { fixtureRoot, testWithWorkbenchData as test } from './fixtures/workbench-data.mjs'
 import { setTimeout as delay } from 'node:timers/promises'
 import {
-  cleanupManagedRoute, findQuarantinedRoute, inspectManagedRoute, inspectQuarantinedRoute, purgeManagedRoute, restoreManagedRoute,
+  assertManagedRouteUnused, cleanupManagedRoute, findQuarantinedRoute, inspectManagedRoute, inspectQuarantinedRoute, purgeManagedRoute, restoreManagedRoute,
 } from '../lib/comparison-cleanup.js'
 import {
   captureComparisonSnapshot, captureResultSnapshot, materializeComparisonSnapshot, readComparisonSnapshot,
@@ -251,7 +251,7 @@ test('an interrupted permanent deletion resumes from its approved inventory and 
   await assert.rejects(restoreManagedRoute(confirmation), /只能继续删除/)
   await assert.rejects(purgeManagedRoute({ ...confirmation, expectedFingerprint: 'different' }), /changed since cleanup preview/)
 
-  const journalPath = join(root, 'dsh-home', 'plugin-data', 'dsh-multipane', 'comparison', 'purges',
+  const journalPath = join(root, 'dsh-home', 'plugin-data', 'qask', 'snapshot-vault', 'purges',
     target.snapshotId, target.routeKey, moved.quarantinePath.split('/').at(-1), 'inventory.json')
   const approvedInventory = await readFile(journalPath, 'utf8')
   const modified = JSON.parse(approvedInventory)
@@ -330,3 +330,34 @@ test('keeps custom worktrees in their own local quarantine and protects the user
   assert.equal(await readFile(join(sibling.cwd, 'tracked.txt'), 'utf8'), 'original\n')
   assert.deepEqual(await readComparisonSnapshot(snapshot.id), snapshot)
 })
+
+test('macOS retries only an inconclusive worktree check and still blocks occupied or unknown directories',
+  {skip: process.platform !== 'darwin'}, async t => {
+    const real = childProcess.execFile
+    const path = fixtureRoot(t)
+    const unknown = Object.assign(new Error('incomplete scan'), {code: 1})
+    const scans = []
+    try {
+      childProcess.execFile = (file, args, options, done) => {
+        if (args[0] !== 'busy' || args[1] !== path) return real(file, args, options, done)
+        const response = scans.shift()
+        assert.ok(response, 'unexpected additional scan')
+        done(...response)
+      }
+      syncBuiltinESMExports()
+      scans.push([unknown, '', ''], [null, '', ''])
+      await assertManagedRouteUnused(path)
+      scans.push([unknown, '', ''], [null, '42', ''])
+      await assert.rejects(assertManagedRouteUnused(path), /进程 42/)
+      scans.push([unknown, '', ''], [unknown, '', ''])
+      await assert.rejects(assertManagedRouteUnused(path), /无法确认/)
+      scans.push([null, '42', ''])
+      await assert.rejects(assertManagedRouteUnused(path), /进程 42/)
+      scans.push([null, 'unexpected', ''])
+      await assert.rejects(assertManagedRouteUnused(path), /无法确认/)
+      assert.deepEqual(scans, [])
+    } finally {
+      childProcess.execFile = real
+      syncBuiltinESMExports()
+    }
+  })

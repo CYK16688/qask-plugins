@@ -1,6 +1,5 @@
 /** Public branding; keep the package and persistence IDs stable across renames. */
 export const BRAND_NAME = '请外援'
-export const BRAND_DESCRIPTION = '保留主线，邀请多个智能体并行给出方案，对比后选一路继续。'
 
 /** Canonical vector artwork. The build also emits it as the package's icon.svg. */
 export const BRAND_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">

@@ -1,3 +1,4 @@
+import { isEnoent, pathExists } from './path-utils.js'
 import { createHash } from 'node:crypto'
 import { lstat, mkdir, readFile, readdir, realpath, rmdir } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -122,8 +123,12 @@ export async function deleteMergedWorktreeBranch(repo: string, proof: LinkedBran
   if (current.commit !== proof.commit || current.retainedCommit !== proof.retainedCommit) {
     throw new Error('分支提交已变化，会保留此分支。')
   }
-  // Let Git check all worktrees again at deletion, including branches in use by rebase or bisect.
-  await comparisonStorageGit(repo, ['branch', '--delete', '--', branch], {includeUserConfig: true})
+  // Verify no active rebase/bisect/sequencer in any worktree, then atomically delete only if both refs still match.
+  await createDismissBranchCheckoutCheck(() => registeredCheckouts(repo))(ref)
+  await comparisonStorageGit(repo, ['update-ref', '--stdin'], {input: [
+    'start', 'option no-deref', 'verify ' + proof.retainedRef + ' ' + proof.retainedCommit,
+    'option no-deref', 'delete ' + proof.ref + ' ' + proof.commit, 'prepare', 'commit', '',
+  ].join('\n')})
 }
 
 interface DismissBranchProof extends LinkedWorktreeBranchProof {
@@ -145,7 +150,7 @@ export function createDismissBranchCheckoutCheck(read: () => ReturnType<typeof r
       if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
       const gitDir = join(directory, entry.name)
       const backlink = await readFile(join(gitDir, 'gitdir'), 'utf8').catch(error => {
-        if (!isAbsent(error)) throw error
+        if (!isEnoent(error)) throw error
       })
       if (!backlink) continue
       const checkout = dirname(resolve(gitDir, backlink.replace(/\n$/, '')))
@@ -162,7 +167,7 @@ export function createDismissBranchCheckoutCheck(read: () => ReturnType<typeof r
     if (!gitDir) throw new Error('无法核对 Git 工作树登记，会保留分支。')
     // Rebase, bisect and sequencer operations may reserve a ref with a detached HEAD.
     if ((await Promise.all(['rebase-apply', 'rebase-merge', 'BISECT_START', 'sequencer']
-      .map(name => exists(join(gitDir, name))))).some(Boolean)) {
+      .map(name => pathExists(join(gitDir, name))))).some(Boolean)) {
       throw new Error('其他工作树正在进行 Git 操作，无法核对分支占用。')
     }
   }
@@ -232,17 +237,6 @@ export async function deleteDismissBranch(repo: string, proof: DismissBranchProo
     'start', 'option no-deref', 'verify ' + proof.retainedRef + ' ' + proof.retainedCommit,
     'option no-deref', 'delete ' + proof.ref + ' ' + proof.commit, 'prepare', 'commit', '',
   ].join('\n')})
-}
-
-function isAbsent(error: unknown): boolean {
-  return (error as NodeJS.ErrnoException)?.code === 'ENOENT'
-}
-
-async function exists(path: string): Promise<boolean> {
-  return lstat(path).then(() => true, error => {
-    if (isAbsent(error)) return false
-    throw error
-  })
 }
 
 function pathsFor({allocation, snapshotId, routeKey, cwd}: LinkedRouteTarget) {
@@ -318,8 +312,11 @@ async function worktreeMetadata(worktree: string) {
   const commits = [...new Set(headLog.split('\n').filter(Boolean))]
   if (commits.some(commit => !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit))) throw new Error('无法核对工作树的 Git 历史。')
   const [index, activeOperation, unreferenced] = await Promise.all([
-    readFile(join(directory, 'index')),
-    Promise.all(markers.map(marker => exists(join(directory, marker)))).then(results => results.some(Boolean)),
+    readFile(join(directory, 'index')).catch(error => {
+      if (isEnoent(error)) return Buffer.alloc(0)
+      throw error
+    }),
+    Promise.all(markers.map(marker => pathExists(join(directory, marker)))).then(results => results.some(Boolean)),
     commits.length > 0 && comparisonStorageGit(worktree, ['rev-list', '--max-count=1', '--stdin'],
       {input: [...commits, '--not', '--branches', '--tags', '--remotes'].join('\n') + '\n'}),
   ])
@@ -379,11 +376,11 @@ export async function inspectLinkedRoute(target: LinkedRouteTarget, quarantinePa
 
 export async function findQuarantinedLinkedRoute(target: LinkedRouteTarget): Promise<QuarantinedLinkedRoute | undefined> {
   const paths = pathsFor(target)
-  if (!await exists(paths.quarantine)) return undefined
+  if (!await pathExists(paths.quarantine)) return undefined
   const parent = await privateDirectory(paths.parent)
   for (const directory of paths.directories) await privateDirectory(directory, parent.dev)
-  if (!await exists(join(paths.quarantine, basename(paths.original)))) return undefined
-  if (await exists(paths.original)) throw new Error('原工作树和回收区同时存在，请先核对目录。')
+  if (!await pathExists(join(paths.quarantine, basename(paths.original)))) return undefined
+  if (await pathExists(paths.original)) throw new Error('原工作树和回收区同时存在，请先核对目录。')
   return inspectLinkedRoute(target, paths.quarantine)
 }
 
@@ -407,7 +404,7 @@ export async function cleanupLinkedRoute(target: LinkedRouteTarget, guard: Write
   }
   if ((await readdir(paths.quarantine)).length) throw new Error('回收区路径已存在内容，请先核对。')
   const destination = join(paths.quarantine, basename(paths.original))
-  if (await exists(destination)) throw new Error('回收区工作树位置已被占用。')
+  if (await pathExists(destination)) throw new Error('回收区工作树位置已被占用。')
   await assertReservedNamedWorktree(target.allocation, paths.original, target.protectSavedChanges)
   await comparisonStorageGit(paths.repo, ['worktree', 'move', '--', paths.original, destination])
   return inspectLinkedRoute(target, paths.quarantine)
@@ -416,7 +413,7 @@ export async function cleanupLinkedRoute(target: LinkedRouteTarget, guard: Write
 export async function restoreLinkedRoute(target: LinkedRouteTarget, quarantinePath: string, guard: WriteGuard): Promise<LinkedRoutePreview> {
   const paths = pathsFor(target)
   const preview = await authorize(() => inspectLinkedRoute(target, quarantinePath), guard)
-  if (await exists(paths.original)) throw new Error('原工作树位置已被占用，无法恢复。')
+  if (await pathExists(paths.original)) throw new Error('原工作树位置已被占用，无法恢复。')
   await comparisonStorageGit(paths.repo, ['worktree', 'move', '--', preview.worktreePath, paths.parent])
   await rmdir(quarantinePath).catch(() => undefined)
   return inspectLinkedRoute(target)
@@ -435,7 +432,7 @@ async function removeWorktree(target: LinkedRouteTarget, guard: WriteGuard, quar
   await comparisonStorageGit(paths.repo, ['worktree', 'remove', ...args, '--', preview.worktreePath])
   const [registered, remaining] = await Promise.all([
     comparisonStorageGit(paths.repo, ['worktree', 'list', '--porcelain', '-z'], {includeUserConfig: true}),
-    exists(preview.worktreePath),
+    pathExists(preview.worktreePath),
   ])
   if (remaining || registered.split('\0').includes('worktree ' + preview.worktreePath)) {
     throw new Error('Git 未确认已移除工作树。')

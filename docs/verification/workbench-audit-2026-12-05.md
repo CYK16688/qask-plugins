@@ -4,7 +4,7 @@
 
 ### 网页广播重载与清理
 
-- DSH 和 Pi 的网页广播均保存草稿、收件人和最近一次投递结果。发送途中重开，未收到结果的站点显示待核对，仅明确未投递的站点会预选重试。恢复本身不会发出消息。 [DSH 网页广播](../../workbench-ui/src/web-chat.ts) · [Pi 网页广播](../../pi-plugin/src/native/web-workbench.m)
+- DSH 和 Pi 的网页广播均保存草稿、收件人和最近一次投递结果。发送途中重开，未收到结果的站点显示待核对，仅明确未投递的站点会预选重试。恢复本身不会发出消息。 [DSH 网页广播](../../workbench-ui/src/web-chat.ts) · [Pi 网页广播](../../workbench-core/src/native/web-workbench.m)
 - DSH 在全部投递成功后仍提供「清空草稿和状态」。从网页对话或工作台设置删除站点或替换网址时，该站点的旧勾选记录和投递结果会清除。其他站点的选择保留。 [回归测试](../../dsh-plugin/test/web-chat.mjs)
 
 ### 工作台入口与采纳设置

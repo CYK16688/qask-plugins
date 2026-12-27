@@ -1,12 +1,31 @@
 # 请外援 · Qask Workbench
 
-在 DSH 或 Pi 里让多个模型一起做项目。可以把同一个问题发给几个模型，对比回复和代码改动后选一路继续；也可以给各窗口分配不同模块，在独立 Git 工作树里并行开发，再把需要的改动合回目标分支。DSH Desktop 可在宿主内并排打开 AI 网站。Pi 在 macOS 14 及以上可从终端打开插件自带的网页窗口。[三种使用流程与验收记录](docs/journey-workbench-intents.md)
+在 DeepSeek Harness Desktop 或 Pi 里并排使用多个模型。把同一个问题广播给几个窗口，比较各自的答案。也可以让不同窗口分别实现功能、补测试，再把选中的提交合回目标分支。
+
+[DSH 插件](dsh-plugin/README.md) · [Pi 扩展](pi-plugin/README.md) · [npm](https://www.npmjs.com/package/dsh-qask) · [版本下载](https://github.com/CYK16688/qask-plugins/releases)
+
+![DSH 双窗对比笔记搜索的两种实现](dsh-plugin/media/hero.png)
+
+上图为 DSH Desktop 0.4.0-rc.1 实际界面，示例内容由本地模拟模型提供。
+
+## 在 DSH 里怎么用
+
+| 想做什么 | 从哪里开始 |
+| --- | --- |
+| 先讨论方案 | 项目菜单选 **只读多窗对话**。广播问题，等两窗回答后点 **综合分析**。 |
+| 从已有对话请外援 | 在输入区动作列表选 **请外援**，第一窗沿用原会话。可预览结果并 **带回原对话**。 |
+| 并行开发 | 分窗布置任务，每个新增可写窗口使用独立 Git 工作树。选文件提交，再预检并 **合入代码**。 |
+| 交叉评审 | 工作树菜单选 **代码评审**，默认新开两个只读窗口，可把意见带回原工作台。 |
+| 选定方案继续 | 点 **采纳**，检查合入和清理范围。下一轮可从选定提交继续，各窗保留对话。 |
+| 并排用 AI 网站 | 打开 **网页对话**，勾选网站后广播。自定义网站默认只填草稿。 |
+
+模型调用会分别产生用量。发送前请检查代码、附件与接收方。[DSH 图文说明](dsh-plugin/README.md) · [使用指南](dsh-plugin/docs/user-guide.md)
 
 ## 安装
 
 ### DeepSeek Harness Desktop
 
-先启动一次 DSH Desktop，让应用创建桌面配置，然后完全退出。使用 DSH Desktop 随附的 `dsh` 命令从 npm 安装插件。
+dsh-qask 0.2.7 仅支持 DSH 0.4 系列（从 0.4.0-rc.1 起）。先启动一次 DSH Desktop，让应用创建桌面配置，然后完全退出。使用 DSH Desktop 随附的 `dsh` 命令从 npm 安装插件。
 
 ```sh
 dsh plugin --profile desktop add dsh-qask
@@ -22,7 +41,7 @@ dsh plugin --profile desktop add dsh-qask
 
 ### Pi
 
-安装 Pi 和 Node.js 22.19 或更高版本后，从源码构建并安装扩展。
+安装 Pi 和 Node.js 22.19 或更高版本后，从源码构建并安装 `pi-qask` 扩展。
 
 ```sh
 git clone https://github.com/CYK16688/qask-plugins.git
@@ -50,4 +69,4 @@ npm ci --prefix pi-plugin
 npm run verify --prefix pi-plugin
 ```
 
-发布从本仓源码构建，每个插件包都附带对应源码与许可证。[发布流程](dsh-plugin/docs/release.md) · [工作台架构](docs/workbench-architecture.md) · [许可证](LICENSE)
+发布从本仓源码构建，每个插件包都附带对应源码与许可证。[发布流程](dsh-plugin/docs/release.md) · [工作台架构](docs/workbench-architecture.md) · [AGPL-3.0-or-later](LICENSE) · [商业授权](COMMERCIAL-LICENSE.md)

@@ -30,7 +30,7 @@ async function uploadAttachment(service: FileUploadService, sessionId: string, f
   const controller = new AbortController()
   const cancel = () => controller.abort(new Error('附件上传已取消'))
   signal?.addEventListener('abort', cancel, { once: true })
-  const deadline = setTimeout(() => controller.abort(new Error('上传附件超时，可补发本次广播。')), UPLOAD_TIMEOUT_MS)
+  const deadline = setTimeout(() => controller.abort(new Error('附件上传超时，可补发本次广播。')), UPLOAD_TIMEOUT_MS)
   try {
     const cancelled = new Promise<never>((_, reject) => {
       controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true })
@@ -151,15 +151,19 @@ export interface BroadcastComposerProps {
   text: string
   files: readonly BroadcastFile[]
   busy: boolean
+  readOnly?: boolean
+  sendLabel?: string
   sendBlocked?: string
-  recipients: readonly { id: string; title: string; sessionId?: string }[]
+  recipients: readonly { id: string; title: string; delivery?: string; sessionId?: string; disabled?: boolean }[]
   selectedPaneIds: readonly string[]
   audienceLabel?: string
   textOnly?: boolean
+  allowAttachments?: boolean
   nativeInput?: boolean
   attachmentProgress?: { completed: number; total: number }
   onCollapse?(): void
-  compare?: { scope: 'round' | 'latest'; onClick(): void }
+  compare?: { scope: 'round' | 'latest' | 'analysis'; onClick(): void }
+  assignmentControl?: any
   onOpenBroadcastHistory?(): void
   onVoiceActiveChange?(active: boolean): void
   onSelectRecipient(id: string, checked: boolean): void
@@ -211,7 +215,11 @@ export function createBroadcastComposer(React: ReactHost, suggestions?: Broadcas
   return function BroadcastComposer(props: BroadcastComposerProps): any {
     const { text, files, busy, sendBlocked, recipients, selectedPaneIds, attachmentProgress, audienceLabel, textOnly, nativeInput, onCollapse,
       compare, onOpenBroadcastHistory, onSelectRecipient, onTextChange, onFilesChange, onSend } = props
-    const compareLabel = compare?.scope === 'latest' ? '对比最新结果' : '对比本轮'
+    const compareLabel = compare?.scope === 'analysis' ? '综合分析' : compare?.scope === 'latest' ? '对比最新结果' : '对比本轮'
+    const compareButton = compare && h('button', { type: 'button', className: cls('compare'),
+      disabled: compare.scope === 'analysis' && busy,
+      title: compare.scope === 'analysis' ? '使用默认窗口的当前模型综合分析' : compare.scope === 'latest' ? '对比各窗口的最新结果' : '对比最近一轮各窗口的结果',
+      'aria-label': compareLabel, onClick: compare.onClick }, icon('compare'), compareLabel)
     const chooser = React.useRef<any>(null)
     const editor = React.useRef<any>(null)
     const [limitNotice, setLimitNotice] = React.useState(false)
@@ -224,18 +232,36 @@ export function createBroadcastComposer(React: ReactHost, suggestions?: Broadcas
     }, [voiceActive, props.onVoiceActiveChange])
     const draftTarget = React.useRef({busy, onTextChange})
     draftTarget.current = {busy, onTextChange}
+    const attachmentsEnabled = !props.readOnly && (!textOnly || props.allowAttachments)
     const voiceSession = !textOnly && !nativeInput && recipients[0]?.sessionId
-    const sendLabel = textOnly ? '广播到选中网页' :
-      (selectedPaneIds.length === recipients.length ? '发送给全部' : '发送给选中') + (audienceLabel ?? '会话')
+    const sendLabel = props.sendLabel ?? (textOnly ? '广播到选中网页' :
+      (selectedPaneIds.length === recipients.length ? '发送给全部' : '发送给选中') + (audienceLabel ?? '会话'))
 
+    const [caret, setCaret] = React.useState<number | null>(null)
+    // Keep preedit text local. Saving it as a draft can expose partial dictation
+    // to other windows, persistence and send actions before the IME commits.
+    const [preedit, setPreedit] = React.useState<string | null>(null)
+    const composing = preedit !== null
+    const composition = React.useRef<'idle' | 'active' | 'implicit' | 'ending'>('idle')
+    function previewInput(input: HTMLTextAreaElement, implicit = false) {
+      if (busy || props.readOnly) return
+      composition.current = implicit ? 'implicit' : 'active'
+      setPreedit(input.value)
+    }
+    function finishInput(input: HTMLTextAreaElement) {
+      composition.current = 'ending'
+      setPreedit(null)
+      if (!busy && !props.readOnly && input.value !== text) onTextChange(input.value)
+      queueMicrotask(() => {
+        if (composition.current === 'ending') composition.current = 'idle'
+      })
+    }
     React.useEffect(() => {
       if (!editor.current) return
       editor.current.style.height = 'auto'
       editor.current.style.height = `${Math.min(editor.current.scrollHeight, 144)}px`
-    }, [text])
+    }, [text, preedit])
 
-    const [caret, setCaret] = React.useState<number | null>(null)
-    const [composing, setComposing] = React.useState(false)
     const [dismissed, setDismissed] = React.useState('')
     const [active, setActive] = React.useState(0)
     const [matches, setMatches] = React.useState<{key: string; items: readonly BroadcastSuggestion[]; failed?: boolean} | null>(null)
@@ -246,7 +272,7 @@ export function createBroadcastComposer(React: ReactHost, suggestions?: Broadcas
     const sessions = token ? selectedPaneIds.map(id => recipients.find(item => item.id === id)?.sessionId) : []
     const key = token && sessions.length && sessions.every(Boolean) ? JSON.stringify([token, sessions]) : ''
     const open = Boolean(key && key !== dismissed)
-    const enabled = !open && !busy && !sendBlocked && !voiceActive && selectedPaneIds.length > 0 && (text.trim() !== '' || files.length > 0)
+    const enabled = !composing && !open && !busy && !sendBlocked && !voiceActive && selectedPaneIds.length > 0 && (text.trim() !== '' || files.length > 0)
     const current = open && matches?.key === key ? matches : undefined
     const items = current?.items ?? []
     const rowId = (index: number) => menuId.current + '-' + index
@@ -282,7 +308,7 @@ export function createBroadcastComposer(React: ReactHost, suggestions?: Broadcas
       },
       insertText(transcript, span) {
         const input = editor.current as HTMLTextAreaElement | null
-        if (!input || !transcript || draftTarget.current.busy || input.value !== span.draft) return false
+        if (!input || composition.current !== 'idle' || !transcript || draftTarget.current.busy || input.value !== span.draft) return false
         input.setRangeText(transcript, span.start, span.end, 'end')
         draftTarget.current.onTextChange(input.value)
         input.focus()
@@ -339,7 +365,7 @@ export function createBroadcastComposer(React: ReactHost, suggestions?: Broadcas
 
     function submit(event: { preventDefault(): void; repeat?: boolean }, mode: BroadcastMode): void {
       event.preventDefault()
-      if (enabled && !event.repeat) onSend(mode)
+      if (composition.current === 'idle' && enabled && !event.repeat) onSend(mode)
     }
 
     return h('form', {
@@ -352,8 +378,8 @@ export function createBroadcastComposer(React: ReactHost, suggestions?: Broadcas
       onDragOver: (event: any) => {
         if (!Array.from(event.dataTransfer?.types ?? []).includes('Files')) return
         event.preventDefault()
-        event.dataTransfer.dropEffect = busy || textOnly ? 'none' : 'copy'
-        setDragging(!busy && !textOnly)
+        event.dataTransfer.dropEffect = busy || !attachmentsEnabled ? 'none' : 'copy'
+        setDragging(!busy && Boolean(attachmentsEnabled))
       },
       onDragLeave: (event: any) => {
         if (!event.relatedTarget?.nodeType || !event.currentTarget.contains(event.relatedTarget)) setDragging(false)
@@ -363,11 +389,11 @@ export function createBroadcastComposer(React: ReactHost, suggestions?: Broadcas
         if (!picked?.length) return
         event.preventDefault()
         setDragging(false)
-        if (!textOnly) add(picked)
+        if (attachmentsEnabled) add(picked)
       },
     },
     files.length > 0 && h('ul', { className: cls('attachments'), 'aria-label': '广播附件' },
-      ...files.map((attachment) => h(Attachment, { key: attachment.id, attachment, busy, remove: () => {
+      ...files.map((attachment) => h(Attachment, { key: attachment.id, attachment, busy: busy || !attachmentsEnabled, remove: () => {
         setLimitNotice(false)
         onFilesChange(files.filter((item) => item.id !== attachment.id))
       } }))),
@@ -384,27 +410,43 @@ export function createBroadcastComposer(React: ReactHost, suggestions?: Broadcas
     h('textarea', {
       className: cls('editor'), 'data-composer-input': nativeInput ? '' : undefined,
       'aria-label': nativeInput ? '会话消息' : textOnly ? '网页广播消息' : '广播消息',
-      'aria-keyshortcuts': 'Meta+Enter Control+Enter',
-      'aria-description': textOnly ? '已适配的网站会尝试发送，自定义网站只填入。' :
+      'aria-keyshortcuts': props.readOnly ? undefined : 'Meta+Enter Control+Enter',
+      'aria-description': textOnly ? '已适配的网站会尝试发送，其他网站只填入草稿。' :
         audienceLabel ? '发送给选中的' + audienceLabel : undefined,
       placeholder: nativeInput ? '发送消息…' : textOnly ? '广播到选中的网页…' : audienceLabel ? '追问' + audienceLabel + '…' : '广播消息…',
       rows: 1, ref: editor,
       'aria-autocomplete': suggestions && !textOnly && !nativeInput ? 'list' : undefined,
       'aria-controls': open ? menuId.current : undefined,
       'aria-activedescendant': items[active] ? rowId(active) : undefined,
-      value: text, readOnly: busy,
-      onChange: (event: any) => { readCaret(event.currentTarget); setDismissed(''); onTextChange(event.currentTarget.value) },
+      value: preedit ?? text, readOnly: busy || props.readOnly,
+      onChange: (event: any) => {
+        const input = event.currentTarget
+        if (busy || props.readOnly) return
+        setDismissed('')
+        if (composition.current === 'active') return previewInput(input)
+        if (event.nativeEvent?.isComposing) return previewInput(input, true)
+        if (composition.current === 'implicit') return finishInput(input)
+        readCaret(input)
+        if (input.value !== text) onTextChange(input.value)
+      },
       onSelect: (event: any) => readCaret(event.currentTarget),
       onFocus: (event: any) => { readCaret(event.currentTarget); setDismissed('') },
-      onBlur: () => { setCaret(null); setComposing(false) },
-      onCompositionStart: () => setComposing(true),
-      onCompositionEnd: (event: any) => { setComposing(false); readCaret(event.currentTarget) },
+      onBlur: (event: any) => {
+        if (composition.current === 'active' || composition.current === 'implicit') finishInput(event.currentTarget)
+        setCaret(null)
+      },
+      onCompositionStart: (event: any) => previewInput(event.currentTarget),
+      onCompositionEnd: (event: any) => {
+        finishInput(event.currentTarget)
+        readCaret(event.currentTarget)
+      },
       onKeyDown: (event: any) => {
-        if (composing || event.nativeEvent?.isComposing || event.keyCode === 229 || suggestionKey(event)) return
+        if (props.readOnly || composition.current !== 'idle' || composing || event.nativeEvent?.isComposing ||
+            event.keyCode === 229 || event.key === 'Process' || suggestionKey(event)) return
         if (event.key !== 'Enter' || event.shiftKey || event.altKey || (event.ctrlKey && event.metaKey)) return
         submit(event, event.metaKey || event.ctrlKey ? 'steer' : 'queue')
       },
-      onPaste: textOnly ? undefined : (event: any) => {
+      onPaste: !attachmentsEnabled ? undefined : (event: any) => {
         const picked = event.clipboardData?.files
         if (!picked?.length || busy) return
         event.preventDefault()
@@ -418,16 +460,16 @@ export function createBroadcastComposer(React: ReactHost, suggestions?: Broadcas
     }),
     limitNotice && h('div', { className: cls('status'), role: 'status' }, `最多添加 ${MAX_BROADCAST_FILES} 个附件。`),
     h('div', { className: cls('actions') },
-      !textOnly && h('input', { type: 'file', hidden: true, multiple: true, ref: chooser, 'aria-label': '广播附件文件',
+      attachmentsEnabled && h('input', { type: 'file', hidden: true, multiple: true, ref: chooser, 'aria-label': '广播附件文件',
         onChange: (event: any) => {
           add(event.currentTarget.files ?? [])
           event.currentTarget.value = ''
         } }),
-      !textOnly && h('button', { type: 'button', className: cls('add'), title: '添加文件或图片', 'aria-label': '添加文件或图片',
+      attachmentsEnabled && h('button', { type: 'button', className: cls('add'), title: '添加文件或图片', 'aria-label': '添加文件或图片',
         disabled: busy || files.length >= MAX_BROADCAST_FILES, onClick: () => chooser.current?.click() }, icon('add')),
-      compare && h('button', { type: 'button', className: cls('compare'),
-        title: compare.scope === 'latest' ? '对比各窗口的最新结果' : '对比最近一轮各窗口的结果',
-        'aria-label': compareLabel, onClick: compare.onClick }, icon('compare'), compareLabel),
+      compareButton && props.assignmentControl
+        ? h('div', {className: cls('task-actions')}, compareButton, props.assignmentControl)
+        : compareButton || props.assignmentControl,
       onOpenBroadcastHistory && h('button', { type: 'button', className: cls('tool'),
         'aria-label': '广播记录', title: '广播记录', onClick: onOpenBroadcastHistory }, icon('history')),
       onCollapse && h('button', { type: 'button', className: cls('tool'), 'aria-expanded': true,
@@ -436,15 +478,15 @@ export function createBroadcastComposer(React: ReactHost, suggestions?: Broadcas
         `上传附件 ${attachmentProgress.completed}/${attachmentProgress.total}`),
       h('div', { className: cls('target') },
         h('div', { className: cls('recipient-list'), role: 'group', 'aria-label': '广播对象' },
-          ...recipients.map((pane) => h('label', { key: pane.id, className: cls('recipient-option'), title: pane.title },
+          ...recipients.map((pane) => h('label', { key: pane.id, className: cls('recipient-option'), title: pane.delivery ? pane.title + ' · ' + pane.delivery : pane.title },
             h('input', { type: 'checkbox', className: 'dsh-multipane__checkbox', 'aria-label': '广播给 ' + pane.title,
-              checked: selectedPaneIds.includes(pane.id), disabled: busy,
+              checked: selectedPaneIds.includes(pane.id), disabled: busy || pane.disabled,
               onChange: (event: any) => onSelectRecipient(pane.id, event.currentTarget.checked) }),
-            h('span', null, pane.title)))),
+            h('span', null, pane.title), pane.delivery && h('small', null, pane.delivery)))),
         VoiceInput && voiceSession && h('div', {className: cls('voice'), 'data-broadcast-voice': '', 'data-active': voiceActive || undefined},
           h(VoiceInput, {sessionId: voiceSession, locked: busy, onActiveChange: setVoiceActive, inputActions})),
         h('button', { type: 'submit', className: cls('send'), title: sendBlocked ?? (textOnly ? sendLabel : `${sendLabel}（排队）`), 'aria-label': sendLabel,
-          disabled: !enabled }, icon('send'))),
+          'data-labeled': props.sendLabel ? true : undefined, disabled: !enabled }, icon('send'), props.sendLabel)),
     ))
   }
 }

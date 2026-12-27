@@ -198,7 +198,7 @@ test('a confirmed Pi deletion resumes after its owned SDK log was already remove
   const raw = JSON.parse(await readFile(sessionFile('recover')))
   await writeFile(sessionFile('recover'), JSON.stringify({ ...raw, nativeFile: ownLog.path }))
   const { revision } = await createPiSessionDeletion(runtime).preview('recover')
-  const journal = join(options.dataDir, 'plugin-data', 'dsh-multipane', 'session-deletions')
+  const journal = join(options.dataDir, 'plugin-data', 'qask', 'session-deletions')
   await mkdir(journal, { recursive: true })
   await writeFile(join(journal, 'recover.json'), JSON.stringify({ sessionId: 'recover', revision }))
   await rm(ownLog.path)
@@ -209,4 +209,83 @@ test('a confirmed Pi deletion resumes after its owned SDK log was already remove
   await assert.rejects(readFile(sessionFile('recover')), { code: 'ENOENT' })
   await assert.rejects(readFile(join(journal, 'recover.json')), { code: 'ENOENT' })
   assert.equal((await api('api/sessions')).length, 0)
+})
+
+test('deleting Pi sessions garbage-collects unreferenced attachments and aligns the 20 MiB limit', async t => {
+  const { cwd, options, cleanup } = await fixture(t)
+  const runtime = createPiRuntime(options)
+  cleanup(() => runtime.dispose())
+  const owner = await runtime.create({ sessionId: 'owner', meta: { cwd }, agentOptions: {} })
+  const shared = await runtime.storeAttachment('owner', {
+    name: 'shared.txt', mimeType: 'text/plain', bytes: new Uint8Array(Buffer.from('shared-payload')),
+  })
+  const privateFile = await runtime.storeAttachment('owner', {
+    name: 'private.txt', mimeType: 'text/plain', bytes: new Uint8Array(Buffer.from('private-payload')),
+  })
+  await assert.rejects(
+    runtime.storeAttachment('owner', {
+      name: 'too-big.bin', mimeType: 'application/octet-stream', bytes: new Uint8Array(20 * 1024 * 1024 + 1),
+    }),
+    /20 MiB/,
+  )
+  await runtime.create({
+    sessionId: 'child',
+    meta: { cwd },
+    seed: [{
+      type: 'user/message', seq: 0, time: Date.now(),
+      data: { message: { role: 'user', content: [{ type: 'file', attachment: { attachmentId: shared.id, name: shared.name } }] } },
+    }],
+    agentOptions: {},
+  })
+  const ownerCopy = await runtime.storeAttachment('child', {
+    name: 'child-only.txt', mimeType: 'text/plain', bytes: new Uint8Array(Buffer.from('child-only')),
+  })
+
+  const native = createPiSessionDeletion(runtime)
+  await native.remove('owner', { expectedRevision: (await native.preview('owner')).revision })
+
+  const attachmentsDir = join(options.dataDir, 'attachments')
+  await assert.rejects(readFile(join(attachmentsDir, privateFile.id + '.json')), { code: 'ENOENT' })
+  await assert.rejects(readFile(privateFile.path), { code: 'ENOENT' })
+  assert.equal(await readFile(shared.path, 'utf8'), 'shared-payload')
+  assert.equal(await readFile(ownerCopy.path, 'utf8'), 'child-only')
+
+  await native.remove('child', { expectedRevision: (await native.preview('child')).revision })
+  await assert.rejects(readFile(join(attachmentsDir, shared.id + '.json')), { code: 'ENOENT' })
+  await assert.rejects(readFile(shared.path), { code: 'ENOENT' })
+  await assert.rejects(readFile(join(attachmentsDir, ownerCopy.id + '.json')), { code: 'ENOENT' })
+  await assert.rejects(readFile(ownerCopy.path), { code: 'ENOENT' })
+  await owner.dispose()
+})
+
+test('Pi HTTP server rejects malformed attachment IDs, invalid JSON, and hides missing filesystem paths', async t => {
+  const { tmp, options, cleanup } = await fixture(t)
+  const host = await startWorkbench(options)
+  cleanup(() => host.close())
+  const index = await (await fetch(host.url)).text()
+  const token = index.match(/name="qask-token" content="([^"]+)"/)?.[1]
+  assert.ok(token)
+
+  const badId = await fetch(new URL('api/attachment?sessionId=../evil&name=a.txt', host.url), {
+    method: 'POST', headers: { 'x-qask-token': token }, body: 'abc',
+  })
+  assert.equal(badId.status, 400)
+  assert.equal((await badId.json()).error.code, 'workbench-error')
+
+  const badJson = await fetch(new URL('api/sessions', host.url), {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-qask-token': token }, body: '{not-json',
+  })
+  assert.equal(badJson.status, 400)
+  assert.equal((await badJson.json()).error.code, 'workbench-error')
+
+  const missingDir = join(tmp, 'secret-missing-folder')
+  const createMissing = await fetch(new URL('api/session/create', host.url), {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-qask-token': token },
+    body: JSON.stringify({ cwd: missingDir }),
+  })
+  assert.equal(createMissing.status, 400)
+  const body = await createMissing.json()
+  assert.equal(body.ok, false)
+  assert.equal(body.error.message, '请选择有效的目录')
+  assert.ok(!body.error.message.includes(missingDir))
 })

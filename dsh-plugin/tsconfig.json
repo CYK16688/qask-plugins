@@ -8,6 +8,7 @@
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "strict": true,
+    "resolveJsonModule": true,
     "noUnusedLocals": true,
     "jsx": "react-jsx",
     "outDir": "lib",

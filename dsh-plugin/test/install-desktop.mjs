@@ -4,7 +4,7 @@ import { copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import test from 'node:test'
-import { dailyDesktopRunning, prepareSnapshot, windowsDesktopInvocation } from '../scripts/install-desktop.mjs'
+import { dailyDesktopRunning, desktopLaunchers, prepareSnapshot, windowsDesktopInvocation } from '../scripts/install-desktop.mjs'
 
 async function fixture(t) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'dsh install desktop-')))
@@ -18,6 +18,10 @@ async function fixture(t) {
     'lib/index.js': 'export const name = "dsh-qask"',
     'lib/dsh-client.js': 'bundle one',
     'lib/nested/module.js': 'export {}',
+    'lib/native/unpublished-helper': 'local helper',
+    'lib/native/qask-darwin': 'helper fixture',
+    'lib/native/qask-web-darwin': 'web window fixture',
+    'lib/native/web-adapters.js': 'web adapter fixture',
     'lib/.dsh-client-123.js': 'partial build',
     'locale/en.json': '{}',
     'locale/scratch.txt': 'local data',
@@ -38,10 +42,10 @@ test('desktop installation preserves the native helper executable in an isolated
   if (process.platform === 'win32') return t.skip('POSIX execute permissions')
   const options = await fixture(t)
   const relative = 'lib/native/qask-darwin'
-  await mkdir(dirname(join(options.packageRoot, relative)), {recursive: true})
-  await writeFile(join(options.packageRoot, relative), 'helper fixture')
   const snapshot = await prepareSnapshot(options)
   assert.ok((await stat(join(snapshot, relative))).mode & 0o100)
+  assert.ok((await stat(join(snapshot, 'lib/native/qask-web-darwin'))).mode & 0o100)
+  assert.equal((await stat(join(snapshot, 'lib/native/web-adapters.js'))).mode & 0o100, 0)
   assert.equal(await prepareSnapshot(options), snapshot)
 })
 
@@ -53,7 +57,8 @@ test('prepares only published files and reuses a snapshot for identical bytes', 
   assert.match(basename(original), /^[a-f0-9]{64}$/)
   assert.equal(dirname(original), join(options.dshHome, 'local-plugins', 'dsh-qask'))
   assert.deepEqual((await readdir(original)).sort(), ['cordis.patch.yml', 'icon.svg', 'lib', 'locale', 'package.json'])
-  assert.deepEqual((await readdir(join(original, 'lib'))).sort(), ['dsh-client.js', 'index.js', 'nested'])
+  assert.deepEqual((await readdir(join(original, 'lib'))).sort(), ['dsh-client.js', 'index.js', 'native'])
+  assert.deepEqual((await readdir(join(original, 'lib/native'))).sort(), ['qask-darwin', 'qask-web-darwin', 'web-adapters.js'])
   assert.deepEqual(await readdir(join(original, 'locale')), ['en.json'])
 
   const originalBundle = join(original, 'lib', 'dsh-client.js')
@@ -71,8 +76,8 @@ test('prepares only published files and reuses a snapshot for identical bytes', 
 
   await rename(join(options.packageRoot, 'lib', 'nested', 'module.js'), join(options.packageRoot, 'lib', 'nested', 'renamed.js'))
   const renamed = await prepareSnapshot(options)
-  assert.notEqual(renamed, updated)
-  assert.deepEqual((await readdir(dirname(original))).sort(), [original, updated, renamed].map((path) => basename(path)).sort())
+  assert.equal(renamed, updated)
+  assert.deepEqual((await readdir(dirname(original))).sort(), [original, updated].map((path) => basename(path)).sort())
 })
 
 test('refuses to overwrite a damaged or empty snapshot', async (t) => {
@@ -91,7 +96,7 @@ test('refuses to overwrite a damaged or empty snapshot', async (t) => {
 
 test('refuses to follow a symbolic link in the publish tree', async (t) => {
   const options = await fixture(t)
-  await symlink(join(options.packageRoot, 'test', 'fixture.json'), join(options.packageRoot, 'lib', 'fixture.json'))
+  await symlink(join(options.packageRoot, 'test', 'fixture.json'), join(options.packageRoot, 'locale', 'fixture.json'))
   await assert.rejects(prepareSnapshot(options), /Expected a regular file/)
   await assert.rejects(stat(options.dshHome), { code: 'ENOENT' })
 })
@@ -287,4 +292,17 @@ test('resolves the Windows bundled CLI and checks native tasklist output', () =>
   assert.equal(windowsDesktopInvocation(String.raw`C:\Users\name\bin\dsh.cmd`), undefined)
   assert.equal(dailyDesktopRunning('"DeepSeek Harness.exe","2418","Console","1","267,000 K"\r\n', 'win32'), true)
   assert.equal(dailyDesktopRunning('"not DeepSeek Harness.exe","24","Console","1","16 K"\r\n', 'win32'), false)
+})
+
+test('desktop discovery separates native launchers and Linux process detection', () => {
+  const paths = desktopLaunchers('darwin', '/Users/Dev', {})
+  assert.equal(paths.length, 2)
+  assert.equal(paths[1], join('/Users/Dev/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'))
+  const windows = desktopLaunchers('win32', '', {LOCALAPPDATA: 'C:\\Users\\Test User', ProgramFiles: 'D:\\Programs'})
+  assert.equal(windows.length, 2)
+  assert.ok(windows.every(launcher => windowsDesktopInvocation(launcher)))
+  assert.deepEqual(desktopLaunchers('linux', '/home/dev', {}), [])
+  assert.equal(dailyDesktopRunning('/opt/DeepSeek Harness/deepseek-harness --no-sandbox', 'linux'), true)
+  assert.equal(dailyDesktopRunning('/opt/dsh/deepseek-harness --user-data-dir=/tmp/test', 'linux'), false)
+  assert.equal(dailyDesktopRunning('node /tmp/deepseek-harness', 'linux'), false)
 })

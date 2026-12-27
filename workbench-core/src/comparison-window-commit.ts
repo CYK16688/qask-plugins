@@ -2,8 +2,9 @@ import { createHash } from 'node:crypto'
 import { copyFile, lstat, mkdtemp, open, readFile, rename, rm, unlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { sha256Json as hash } from './path-utils.js'
 import { ComparisonError } from './comparison-helpers.js'
-import { comparisonSnapshotLimits, readWorkbenchFile } from './comparison-snapshot.js'
+import { comparisonSnapshotLimits, readWorkbenchFile, writeLooseGitBlob } from './comparison-snapshot.js'
 import { liveCheckoutOptions, withoutCheckoutFilters } from './git-checkout.js'
 import { runGitText } from './safe-git.js'
 
@@ -11,16 +12,26 @@ export interface WindowCommitBinding {
   runId: string; routeId: string; sessionId: string; sessionCwd: string; cwd: string; branch: string; head: string
   repositoryIdentity: string; directoryIdentity: string
 }
-interface FileEntry {path: string; mode: string; oid: string; staged: boolean}
+interface FileEntry {path: string; mode: string; oid: string; staged: boolean; untracked: boolean}
 export interface WindowCommitPreview {
   branch: string; head: string; fingerprint: string; files: {path: string; staged: boolean; deleted: boolean}[]
 }
+/** A source checkout committed right before a worktree launch; it has no window or run of its own. */
+export interface LaunchCommitBinding {
+  cwd: string; branch: string; head: string; repositoryIdentity: string; directoryIdentity: string
+}
+export interface LaunchCommitPreview {
+  branch: string; head: string; fingerprint: string
+  files: {path: string; staged: boolean; deleted: boolean; added: boolean}[]
+}
 
-const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const stale = () => new ComparisonError('stale-preview', '窗口文件、暂存区或分支已变化，请重新预览。', 409)
-const invalid = () => new ComparisonError('bad-request', '请选择本次预览中的文件，并填写提交说明。')
+const invalid = () => new ComparisonError('bad-request', '请选择本次预览中的文件，并填写提交信息。')
 const busy = () => new ComparisonError('busy', '窗口工作树正在进行 Git 操作，请完成后重新预览。', 409)
 const modePattern = /^(100644|100755|120000)$/
+const fileReadConcurrency = 4
+const blobWriteConcurrency = 2
+
 function records(value: string): string[] {
   if (!value) return []
   if (!value.endsWith('\0') || value.includes('\uFFFD')) throw new ComparisonError('unsupported-file', 'Git 文件清单无法完整读取。')
@@ -35,7 +46,7 @@ type Git = ReturnType<typeof gitAt>
 
 async function inventory(binding: WindowCommitBinding, git: Git, save = new Set<string>()) {
   const {cwd, head} = binding
-  const [status, index, mode, metadata] = await Promise.all([
+  const [status, index, mode, metadata, commonDir] = await Promise.all([
     git(['status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all', '--ignore-submodules=none']),
     git(['ls-files', '-v', '--stage', '-z']),
     git(['config', '--type=bool', '--get', 'core.filemode']).catch((error) => {
@@ -43,6 +54,7 @@ async function inventory(binding: WindowCommitBinding, git: Git, save = new Set<
       return 'true'
     }),
     git(['rev-parse', '--absolute-git-dir']),
+    save.size ? git(['rev-parse', '--path-format=absolute', '--git-common-dir']) : Promise.resolve(''),
   ])
   for (const marker of ['MERGE_HEAD', 'REVERT_HEAD', 'CHERRY_PICK_HEAD', 'rebase-apply', 'rebase-merge', 'sequencer', 'BISECT_START']) {
     const exists = await lstat(join(metadata, marker)).catch(error => {
@@ -82,42 +94,110 @@ async function inventory(binding: WindowCommitBinding, git: Git, save = new Set<
     gitConversion.add(attrs[n])
     if (attrs[n + 1] === 'filter' && !['unset', 'unspecified'].includes(attrs[n + 2])) filtered.add(attrs[n])
   }
-  const files: FileEntry[] = []
+  const dirCache = new Map<string, Promise<boolean>>()
+  const files: FileEntry[] = new Array(paths.length)
+  const selectedBlobs: {path: string; oid: string; raw: boolean}[] = []
   let bytes = 0
-  for (const row of paths) {
-    const path = row.slice(3)
-    const tracked = entries.get(path)
-    const staged = row[0] !== ' ' && row[0] !== '?'
-    let entry: {mode: string; oid: string}
-    if ((staged ? row[0] : row[1]) === 'D' && (!tracked || modePattern.test(tracked.mode))) {
-      entry = {mode: '0', oid: '0'.repeat(head.length)}
-    } else if (staged && tracked && modePattern.test(tracked.mode)) {
-      entry = tracked
-    } else {
+  const hashAlgo = head.length === 40 ? 'sha1' : 'sha256'
+  const hashBlob = (data: Buffer) => createHash(hashAlgo).update(`blob ${data.length}\0`).update(data).digest('hex')
+  const readContent = async (path: string, cache: typeof dirCache) => {
+    const file = await readWorkbenchFile(cwd, path, cache).catch(() => {
+      throw new ComparisonError('unsupported-file', '文件已变化、体积过大或无法安全读取，请检查后重新预览。', 409)
+    })
+    if (!file) throw stale()
+    return file
+  }
+  for (let offset = 0; offset < paths.length; offset += fileReadConcurrency) {
+    const slice = paths.slice(offset, offset + fileReadConcurrency)
+    const batch = await Promise.allSettled(slice.map(async (row) => {
+      const path = row.slice(3)
+      const tracked = entries.get(path)
+      const staged = row[0] !== ' ' && row[0] !== '?'
+      if ((staged ? row[0] : row[1]) === 'D' && (!tracked || modePattern.test(tracked.mode))) {
+        return {file: {path, staged, untracked: row.startsWith('??'), mode: '0', oid: '0'.repeat(head.length)}, size: 0}
+      }
+      if (staged && tracked && modePattern.test(tracked.mode)) {
+        return {file: {path, staged, untracked: row.startsWith('??'), ...tracked}, size: 0}
+      }
       if (staged || (tracked && !modePattern.test(tracked.mode)) || path.endsWith('/') || filtered.has(path)) {
         throw new ComparisonError('unsupported-file', '工作树含子模块、嵌套仓库或外部 Git 过滤器，无法核实此提交。')
       }
-      const file = await readWorkbenchFile(cwd, path).catch(() => {
-        throw new ComparisonError('unsupported-file', '文件已变化、体积过大或无法安全读取，请检查后重新预览。', 409)
-      })
-      if (!file) throw stale()
-      bytes += file.data.length
-      if (bytes > comparisonSnapshotLimits.totalBytes) throw new ComparisonError('too-large', '文件内容过大，无法预览窗口提交。')
+      const file = await readContent(path, dirCache)
       const raw = file.mode === '120000' || (!convertAll && !gitConversion.has(path))
-      // Most files have no checkout conversions. Compute their standard Git blob
-      // ID directly during read-only passes instead of spawning Git per file.
-      const oid = raw && !save.has(path)
-        ? createHash(head.length === 40 ? 'sha1' : 'sha256').update('blob ' + file.data.length + '\0').update(file.data).digest('hex')
-        : await git(['hash-object', ...(save.has(path) ? ['-w'] : []),
-          raw ? '--no-filters' : '--path=' + path, '--stdin'], file.data)
+      const oid = raw ? hashBlob(file.data) : await git(['hash-object', '--path=' + path, '--stdin'], file.data)
+      if (save.has(path)) selectedBlobs.push({path, oid, raw})
       const fileMode = file.mode !== '120000' && mode === 'false'
         ? tracked?.mode === '100755' ? '100755' : '100644' : file.mode
-      entry = {mode: fileMode, oid}
+      return {file: {path, staged, untracked: row.startsWith('??'), mode: fileMode, oid}, size: file.data.length}
+    }))
+    for (const [index, result] of batch.entries()) {
+      if (result.status === 'rejected') throw result.reason
+      bytes += result.value.size
+      if (bytes > comparisonSnapshotLimits.totalBytes) throw new ComparisonError('too-large', '文件内容过大，无法预览窗口提交。')
+      files[offset + index] = result.value.file
     }
-    files.push({path, staged, ...entry})
   }
   const fingerprint = hash([binding, files])
-  return {files, fingerprint}
+  const writeBlobs = async () => {
+    const objectDirs = new Set<string>()
+    const currentDirs: typeof dirCache = new Map()
+    for (let offset = 0; offset < selectedBlobs.length; offset += blobWriteConcurrency) {
+      const batch = await Promise.allSettled(selectedBlobs.slice(offset, offset + blobWriteConcurrency).map(async ({path, oid, raw}) => {
+        const {data} = await readContent(path, currentDirs)
+        if (raw) {
+          if (hashBlob(data) !== oid) throw stale()
+          await writeLooseGitBlob(commonDir || metadata, oid, data, objectDirs)
+        } else if (await git(['hash-object', '-w', '--path=' + path, '--stdin'], data) !== oid) {
+          throw stale()
+        }
+      }))
+      for (const result of batch) {
+        if (result.status === 'rejected') throw result.reason
+      }
+    }
+  }
+  return {files, fingerprint, writeBlobs}
+}
+
+const launchStale = () => new ComparisonError('stale-preview', '原目录的改动、暂存区或分支已变化，请重新核对。', 409)
+const launchInvalid = () => new ComparisonError('bad-request', '请重新核对要提交的改动，并填写提交信息。')
+
+function launchWindowBinding(binding: LaunchCommitBinding): WindowCommitBinding {
+  return {runId: 'launch', routeId: 'source', sessionId: '', sessionCwd: binding.cwd, cwd: binding.cwd,
+    branch: binding.branch, head: binding.head, repositoryIdentity: binding.repositoryIdentity,
+    directoryIdentity: binding.directoryIdentity}
+}
+
+/** Every changed file Git reports is part of the work, so ignored files stay out and new files join. */
+async function launchInventory(binding: LaunchCommitBinding) {
+  return inventory(launchWindowBinding(binding), gitAt(binding.cwd, await withoutCheckoutFilters(binding.cwd)))
+}
+
+export async function previewLaunchCommit(binding: LaunchCommitBinding): Promise<LaunchCommitPreview> {
+  const {files, fingerprint} = await launchInventory(binding)
+  return {branch: binding.branch, head: binding.head, fingerprint,
+    files: files.map(({path, mode, staged, untracked}) => ({path, staged, deleted: mode === '0', added: untracked}))}
+}
+
+/** Commit every change the preview listed, including new files that Git is not ignoring. */
+export async function applyLaunchCommit(readBinding: () => Promise<LaunchCommitBinding>,
+  fingerprint: string, message: string) {
+  if (!/^[a-f0-9]{64}$/.test(fingerprint)) throw launchInvalid()
+  const binding = await readBinding()
+  const {files, fingerprint: verified} = await launchInventory(binding)
+  if (verified !== fingerprint) throw launchStale()
+  if (!files.length) throw new ComparisonError('launch-commit-empty', '原目录没有可提交的改动。')
+  return applyWindowCommit(async () => launchWindowBinding(await readBinding()), fingerprint,
+    files.map(file => file.path), message)
+}
+
+/** Agent launches have no reviewed preview, so they commit exactly the state Git reports right now. */
+export async function commitLaunchChanges(readBinding: () => Promise<LaunchCommitBinding>, message: string) {
+  const binding = await readBinding()
+  const {files, fingerprint} = await launchInventory(binding)
+  if (!files.length) throw new ComparisonError('launch-commit-empty', '原目录没有可提交的改动。')
+  return applyWindowCommit(async () => launchWindowBinding(await readBinding()), fingerprint,
+    files.map(file => file.path), message)
 }
 
 export async function previewWindowCommit(binding: WindowCommitBinding): Promise<WindowCommitPreview> {
@@ -163,13 +243,12 @@ export async function applyWindowCommit(readBinding: () => Promise<WindowCommitB
     let installed = false
     let published: string | undefined
     try {
-      const verified = await inventory(binding, git)
+      const verified = await inventory(binding, git, selected)
       if (verified.fingerprint !== fingerprint) throw stale()
       const included = verified.files.filter(item => selected.has(item.path))
       if (included.length !== selected.size) throw invalid()
       // Persist only the reviewed and selected working files as blobs.
-      const materialized = await inventory(binding, git, selected)
-      if (materialized.fingerprint !== fingerprint) throw stale()
+      await verified.writeBlobs()
       const indexData = included.map(file => file.mode + ' ' + file.oid + '\t' + file.path + '\0').join('')
       const commitIndex = join(scratch, 'commit-index')
       await git(['read-tree', binding.head], undefined, commitIndex)
@@ -182,8 +261,12 @@ export async function applyWindowCommit(readBinding: () => Promise<WindowCommitB
       })
       const head = await git(['commit-tree', '--no-gpg-sign', tree, '-p', binding.head, '-F', '-'], message)
       // Preserve unselected staged changes and the unstaged half of partially staged files.
+      // A checkout whose first commit has no tracked file can have no index at all; Git
+      // reads that as an empty one, so the merged index may start from nothing.
       const next = join(scratch, 'next-index')
-      await copyFile(index, next)
+      await copyFile(index, next).catch(error => {
+        if (error.code !== 'ENOENT') throw error
+      })
       await git(['update-index', '-z', '--index-info'], indexData, next)
       await lock.writeFile(await readFile(next))
       await lock.sync()

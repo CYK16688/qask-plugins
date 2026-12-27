@@ -1,10 +1,10 @@
-import type { ProjectWindowLocation } from './native-web-window.js'
+import type { ProjectWindowLocation } from './native-project-window.js'
 import type { ExtensionUIContext } from '@earendil-works/pi-coding-agent'
 import { nativeConflictResolution } from './conflict-resolution.js'
 import { randomUUID } from 'node:crypto'
 import { isAbsolute } from 'node:path'
 import {
-  adoptionRoundCandidates, comparisonAdoptionEligibility, hasPreparedRoundBinding, isNativeMainline,
+  adoptionRoundCandidates, adoptionRoundMergeReceipt, comparisonAdoptionEligibility, hasPreparedRoundBinding, isNativeMainline,
   type ComparisonDismissCleanupItem, type ComparisonDismissCleanupResult, type ComparisonMergeIntegration, type ComparisonModel,
   type ComparisonProject, type ComparisonPrepare, type ComparisonResult, type ComparisonRoute, type ComparisonRun,
   type ComparisonWorkspaceChoice, type WorkbenchGroup,
@@ -24,7 +24,8 @@ import { nativeLifecycle, nativeSessionTitle, type NativeSessionRow } from './na
 import { nativeSettings } from './native-settings.js'
 import { comparisonPreferences } from '../../workbench-core/src/comparison-settings.js'
 import { prepareBroadcastAttachments, type BroadcastFile } from '../../workbench-ui/src/broadcast-composer.js'
-import { broadcastCacheId, busyRoutes, matchComparisonAttachments, resendableBroadcast } from '../../workbench-ui/src/comparison-client-helpers.js'
+import { broadcastBatches, broadcastCacheId, busyRoutes, formatComparisonForLlm, frozenVersions, hasComparableResult,
+  matchComparisonAttachments, resendableBroadcast } from '../../workbench-ui/src/comparison-client-helpers.js'
 import { readNativeBroadcastFiles, sendNativeAttachmentBroadcast, type NativeBroadcastFiles } from './native-broadcast.js'
 
 type NativeRequest = <T>(method: string, payload?: object, signal?: AbortSignal) => Promise<T>
@@ -288,18 +289,37 @@ export async function runPiWorkbench(ui: ExtensionUIContext, request: NativeRequ
     }
   }
 
-  async function compare(run: ComparisonRun) {
-    const batches = [...run.broadcasts ?? []].reverse()
-    const recent = {id: '', question:'每个窗口最近的回复'}
-    const batch = batches.length ? await choose('选择要比较的回复', [...batches, recent], b => b.question) : recent
-    if (!batch) return
-    const participating = run.routes.filter(r => !r.detachedAt && (!batch.id || ('routeIds' in batch && (batch.routeIds as string[]).includes(r.id))))
-    await read(batch.question, participating.map(route => {
-      const dispatch = batch.id ? route.dispatches.find(d => d.broadcastId === batch.id) : undefined
-      const result = batch.id ? dispatch?.result : route.result ?? route.restoredResult
-      return {title: route.title + ' · ' + phaseLabel(dispatch?.phase ?? route.phase),
-        text: result ? resultBody(result) : dispatch?.error ?? route.error ?? '尚无本轮回复'}
-    }))
+  async function compare(run: ComparisonRun, draft = false) {
+    const batches = broadcastBatches(run)
+    const title = (batch: typeof batches[number] | null) => batch ? batch.question || '附件广播' : '每个窗口最近的回复'
+    const batch = batches.length ? await choose('选择要比较的回复', [...batches, null], title) : null
+    if (batch === undefined) return
+    const rows = run.routes.flatMap(route => {
+      const dispatch = batch?.dispatches.get(route.id)
+      const reference = batch?.mainlineResultId && isNativeMainline(run, route) && !dispatch
+        ? [...run.mainline?.results ?? [], run.mainline?.result].find(result => result?.id === batch.mainlineResultId) : undefined
+      if (batch ? !dispatch && !reference && !batch.routeIds?.includes(route.id) : route.detachedAt) return []
+      const version = batch ? undefined : frozenVersions(route)[0]
+      const result = batch ? dispatch?.result ?? reference : route.result ?? version?.result
+      const title = reference ? '主线参考' : route.title
+      const status = phaseLabel(result?.status ?? dispatch?.phase ?? (batch ? 'not-sent' : route.phase))
+      const question = dispatch?.question ?? (version?.result === result ? version?.question : undefined)
+      return [{title, status, result, question, error: dispatch?.error ?? (batch ? undefined : route.error)}]
+    })
+    if (!draft) {
+      await read(title(batch), rows.map(row => ({title: row.title + ' · ' + row.status,
+        text: row.result ? resultBody(row.result) : row.error ?? '尚无本轮回复'})))
+      return
+    }
+    const entries = rows.flatMap(row => row.result && hasComparableResult(row.result)
+      ? [{...row, result: row.result, model: row.result.model}] : [])
+    if (entries.length < 2) { notify('请先选择至少有两个已核对结果的轮次。'); return }
+    const material = formatComparisonForLlm({question: batch?.question, testCommand: run.testCommand, entries})
+      .split('\n').map(oneLine).join('\n')
+    if (!await read('填入当前 Pi 输入框', [{title:'仅插入草稿，不发送', text:material}], true)) return
+    signal.throwIfAborted()
+    ui.pasteToEditor((ui.getEditorText() ? '\n\n' : '') + material)
+    return true
   }
 
   async function adopt(run: ComparisonRun) {
@@ -312,7 +332,7 @@ export async function runPiWorkbench(ui: ExtensionUIContext, request: NativeRequ
     if (!await confirm('采纳这个窗口，继续对话', label(route))) return
     await call('comparison.select', {runId: run.id, routeId: route.id, resultId: result?.id,
       continueCurrent:true, expectedDecisionId: revision(run) ?? null})
-    notify('已采纳 ' + route.title + '。可在此分支上继续多窗口对话，或预览合入主线。')
+    notify('已采纳 ' + route.title + (run.chatOnly ? '。可以继续多窗口对话。' : '。可准备下一轮，或预览合入提交。'))
   }
 
   async function nextRound(run: ComparisonRun, routeIds?: string[]) {
@@ -323,7 +343,10 @@ export async function runPiWorkbench(ui: ExtensionUIContext, request: NativeRequ
     if (round?.decisionId === decisionId && candidates.length > 0 &&
         candidates.every(route => hasPreparedRoundBinding(round, route))) return run
     const scope = {runId:run.id, decisionId}
-    ui.setStatus('qask-round', run.chatOnly ? '正在准备下一轮对话…' : '正在从已采纳的版本准备独立工作树…')
+    const receipt = run.selection && adoptionRoundMergeReceipt(run, run.selection)
+    const commit = (round?.decisionId === decisionId ? round.baseCommit : undefined) ?? receipt?.target.head
+    const origin = commit ? ' · 起点 ' + [receipt?.target.branch, commit.slice(0, 10)].filter(Boolean).join(' @ ') : ''
+    ui.setStatus('qask-round', run.chatOnly ? '正在准备下一轮对话…' : '正在从已采纳的版本准备独立工作树' + origin + '…')
     let pending = false, finished = false
     const poll = setInterval(async () => {
       if (pending || finished || signal.aborted) return
@@ -331,7 +354,7 @@ export async function runPiWorkbench(ui: ExtensionUIContext, request: NativeRequ
       try {
         const progress = await call<{readyCount:number; total:number; activeRoute?:{title:string}}>('comparison.round.progress', scope)
         if (!finished && !signal.aborted && progress) ui.setStatus('qask-round', oneLine('正在准备工作树 ' +
-          progress.readyCount + '/' + progress.total + (progress.activeRoute ? ' · ' + progress.activeRoute.title : '')))
+          progress.readyCount + '/' + progress.total + origin + (progress.activeRoute ? ' · ' + progress.activeRoute.title : '')))
       } catch { /* The preparation response reports its own error. */ }
       finally { pending = false }
     }, 650)
@@ -340,6 +363,9 @@ export async function runPiWorkbench(ui: ExtensionUIContext, request: NativeRequ
       if (!routeIds) {
         const waiting = prepared.routes.filter(route => prepared.adoptionRound?.bindings[route.id]?.waiting).map(route => route.title)
         if (waiting.length) notify('等待「' + waiting.join('、') + '」完成当前任务或工作树操作，再继续准备本轮窗口。')
+        else if (prepared.adoptionRound?.baseCommit) {
+          notify('本轮工作树已就绪。起点 ' + prepared.adoptionRound.baseCommit.slice(0, 10) + '。')
+        }
       }
       return prepared
     }
@@ -438,25 +464,26 @@ export async function runPiWorkbench(ui: ExtensionUIContext, request: NativeRequ
   async function integrate(run: ComparisonRun) {
     const routes = activeRoutes(run).filter(r => !isNativeMainline(run,r) && r.cwd && r.cwd !== run.mergeTarget?.cwd)
     if (!routes.length) { notify('没有可合入的窗口工作树。'); return }
-    const sources = await many('按合入顺序选择来源窗口', routes, label)
-    if (!sources?.length) return
-    const scope = {runId:run.id, routeIds:sources.map(r => r.id)}
-    let merge: ComparisonMergeIntegration | undefined
-    const mergeScope = () => merge ? {...scope, merge} : scope
-    const readPreview = () => call<IntegrationPreview>('comparison.git.integration.preview', mergeScope())
-    let preview = await readPreview()
-    const defaultTarget = preview.target
-    const targets = preview.targets ?? []
+    const destinations = await call<IntegrationPreview>('comparison.git.integration.preview', {runId:run.id, routeIds:[]})
+    const targets = destinations.targets ?? []
+    const defaultTarget = destinations.target
     const isDefault = (target: (typeof targets)[number]) => target.cwd === defaultTarget.cwd && target.branch === defaultTarget.branch
-    if (targets.length > 1 || (targets.length === 1 && !isDefault(targets[0]))) {
-      const target = await choose('选择合入目标分支（须已在工作树检出）', targets, item =>
-        item.branch + ' · ' + item.cwd + (isDefault(item) ? ' · 默认目标' : ''))
-      if (!target) return
-      if (!isDefault(target)) {
-        merge = {targetBranch:target.branch, targetCwd:target.cwd}
-        preview = await readPreview()
-      }
+    if (!targets.length && !defaultTarget.head) {
+      notify(destinations.reason ?? '没有已检出的合入目标分支。')
+      return
     }
+    const target = targets.length > 1 || (targets.length === 1 && !isDefault(targets[0]))
+      ? await choose('选择合入目标分支（须已在工作树检出）', targets, item =>
+        item.branch + ' · ' + item.cwd + (isDefault(item) ? ' · 默认目标' : ''))
+      : targets[0]
+    if (targets.length && !target) return
+    const merge = target && !isDefault(target) ? {targetBranch:target.branch, targetCwd:target.cwd} : undefined
+    const destination = target ?? defaultTarget
+    const sources = await many('选择要合入 ' + (destination.branch ?? '目标分支') + ' 的窗口', routes, label)
+    if (!sources?.length) return
+    const scope = {runId:run.id, routeIds:sources.map(r => r.id), ...(merge && {merge})}
+    const readPreview = () => call<IntegrationPreview>('comparison.git.integration.preview', scope)
+    let preview = await readPreview()
     for (;;) {
       const statuses = {clean:'可合入', included:'目标已包含', conflict:'存在冲突', unavailable:'不可用'}
       const steps = preview.steps.map(s => [s.label + ' · ' + (s.branch ?? '') + ' @ ' + s.commit, statuses[s.status], s.reason,
@@ -497,7 +524,7 @@ export async function runPiWorkbench(ui: ExtensionUIContext, request: NativeRequ
     }
     if (!await confirm('按预览合入所选窗口', sources.map(r => r.title).join(' → ') + '\n目标 ' +
       preview.target.branch + ' @ ' + preview.target.head + '\n' + preview.target.cwd)) return
-    const result = await call<IntegrationApplyResult>('comparison.git.integration.apply', {...mergeScope(), fingerprint:preview.fingerprint})
+    const result = await call<IntegrationApplyResult>('comparison.git.integration.apply', {...scope, fingerprint:preview.fingerprint})
     notify([result.applied ? '已合入目标分支 ' + (result.target?.branch ?? preview.target.branch) : '合入未完成。',
       result.target?.head, result.error, result.warning].filter(Boolean).join(' · '))
   }
@@ -510,7 +537,7 @@ export async function runPiWorkbench(ui: ExtensionUIContext, request: NativeRequ
     const worktrees = receipt.sources.flatMap(source => source.worktree ? [source.worktree.path] : [])
     if (!await read('核对已合入的工作树', [{title:receipt.target.cwd, text:worktrees.join('\n') +
       '\n\n只清理仍符合本次合入回执的工作树，保留分支和对话。'}], true)) return
-    if (!await confirm('清理已合入的工作树', worktrees.join('\n'))) return
+    if (!await confirm('删除已合入的工作树目录', worktrees.join('\n'))) return
     const result = await call<{removed:string[]; kept:Array<{routeId:string; reason:string}>}>('comparison.git.integration.cleanup',
       {runId:run.id, integrationId:receipt.id})
     notify(['已删除 ' + result.removed.length + ' 棵工作树。', ...result.kept.map(item =>
@@ -520,17 +547,25 @@ export async function runPiWorkbench(ui: ExtensionUIContext, request: NativeRequ
   async function cleanup(run: ComparisonRun) {
     const scope = {runId: run.id, routeId: run.selection!.routeId, decisionId: revision(run)}
     const preview = await call<{items: ComparisonDismissCleanupItem[]}>('comparison.adoption.cleanup.preview', scope)
-    const available = preview.items.filter(item => item.canRemove && item.fingerprint && !item.directoryRemoved)
-    if (!available.length) { notify(preview.items.map(i => i.title + ' · ' + (i.reason ?? '已处理')).join('；') || '没有可清理的其他工作树。'); return }
-    const selected = await many('选择要永久删除的工作树', available, i => i.title + ' · ' + i.path)
+    const available = preview.items.filter(item =>
+      (item.canRemove || item.directoryRemoved) && item.fingerprint && item.canDeleteBranch && item.branch &&
+      item.branchDeleted !== true && item.branchFingerprint)
+    if (!available.length) {
+      notify(preview.items.map(item => item.title + ' · ' + (item.reason ?? item.branchReason ?? '暂不能同时删除目录和分支')).join('；') ||
+        '没有可同时删除的其他工作树和本地分支。')
+      return
+    }
+    const selected = await many('选择要清理的窗口', available, item =>
+      [item.title, item.directoryRemoved ? '目录已删除，只删除本地分支' : '删除工作树和本地分支',
+        item.branch, item.discardLocalChanges && '将丢弃本地文件', item.unmergedCommits && `${item.unmergedCommits} 个提交未合入`]
+        .filter(Boolean).join(' · '))
     if (!selected?.length) return
-    const removable = selected.filter(i => i.canDeleteBranch && i.branch && i.branchFingerprint)
-    const branches = removable.length ? await many('同时删除哪些本地分支？', removable, i => i.branch!) : []
-    if (!branches) return
-    const receipt = selected.map(i => i.path + (branches.includes(i) ? ' · 删除分支 ' + i.branch : ' · 保留分支 ' + (i.branch ?? '')))
-    if (!await confirm('确认永久清理', receipt.join('\n'))) return
-    const items = selected.map(i => ({routeId:i.routeId, fingerprint:i.fingerprint,
-      ...(branches.includes(i) && {branchFingerprint:i.branchFingerprint})}))
+    const receipt = selected.map(item => [item.directoryRemoved ? '目录已删除 ' + item.path : '删除目录 ' + item.path, '删除本地分支 ' + item.branch,
+      item.discardLocalChanges && '未提交改动、未跟踪和被忽略的文件也会永久删除。',
+      item.unmergedCommits && `${item.unmergedCommits} 个未合入的提交可能无法找回。`].filter(Boolean).join('\n'))
+    if (!await confirm('确认永久删除所列目录和本地分支', receipt.join('\n\n'))) return
+    const items = selected.map(item => ({routeId:item.routeId, fingerprint:item.fingerprint, branchFingerprint:item.branchFingerprint,
+      ...(item.directoryRemoved ? {branchOnly:true} : item.discardLocalChanges && {discardLocalChanges:true})}))
     const result = await call<{results:ComparisonDismissCleanupResult[]}>('comparison.adoption.cleanup.apply',
       {...scope, items, recheck:true, operationId:randomUUID()})
     notify(result.results.map(r => r.path + ' · ' + (r.directoryRemoved ? '目录已删除' : r.reason ?? '目录保留') +
@@ -670,10 +705,12 @@ export async function runPiWorkbench(ui: ExtensionUIContext, request: NativeRequ
     const editable = !run.archivedAt && !run.workbenchArchiveRollback && !run.workbenchDeletion
     const options = [...(editable ? [...(run.waitingLayout ? ['确认窗口数量'] : []), ...(run.gitSetupRequired ? ['准备项目 Git'] : []),
       '打开窗口', '广播消息', ...(entry.broadcastFiles ? ['广播附件或引导当前轮次'] : []),
-      ...(failedBroadcasts(run).length ? ['核对或补发广播'] : []), '比较回复', '采纳本轮回复', ...(run.entry === 'task' ? ['将结果带回原 Pi 对话'] : []),
+      ...(failedBroadcasts(run).length ? ['核对或补发广播'] : []), '比较回复',
+      ...(typeof ui.pasteToEditor === 'function' && typeof ui.getEditorText === 'function' ? ['填入 Pi 评审草稿'] : []),
+      '采纳本轮回复', ...(run.entry === 'task' ? ['将结果带回原 Pi 对话'] : []),
       ...(run.integrations?.length ? ['合入回执与目标复测'] : []),
-      ...(run.integrations?.some(receipt => receipt.sources.some(source => source.worktree)) ? ['清理已合入的工作树'] : []),
-      ...(run.selection && run.mergeTarget && !run.chatOnly ? ['在此分支上继续多窗口对话', '清理其他窗口工作树'] : []),
+      ...(run.integrations?.some(receipt => receipt.sources.some(source => source.worktree)) ? ['删除已合入的工作树目录'] : []),
+      ...(run.selection ? run.chatOnly ? ['继续多窗口对话'] : run.mergeTarget ? ['在此分支上继续多窗口对话', '清理其他窗口工作树和本地分支'] : [] : []),
       ...(run.mergeTarget ? ['合入所选窗口'] : []), '处理工具审批'] :
       run.workbenchDeletion ? [] : ['打开窗口', '比较回复']),
       '管理当前工作台', ...(editable ? ['管理项目 Git 工作树'] : []),
@@ -705,12 +742,13 @@ export async function runPiWorkbench(ui: ExtensionUIContext, request: NativeRequ
         case '广播附件或引导当前轮次': await broadcast(run, true); break
         case '核对或补发广播': await retryBroadcast(run); break
         case '比较回复': await compare(run); break
+        case '填入 Pi 评审草稿': if (await compare(run, true)) return; break
         case '将结果带回原 Pi 对话': await handoff(run); break
         case '合入回执与目标复测': await reviewReceipt(run); break
-        case '清理已合入的工作树': await cleanupMergedWorktrees(run); break
+        case '删除已合入的工作树目录': await cleanupMergedWorktrees(run); break
         case '采纳本轮回复': await adopt(run); break
-        case '在此分支上继续多窗口对话': await nextRound(run); break
-        case '清理其他窗口工作树': await cleanup(run); break
+        case '继续多窗口对话': case '在此分支上继续多窗口对话': await nextRound(run); break
+        case '清理其他窗口工作树和本地分支': await cleanup(run); break
         case '合入所选窗口': await integrate(run); break
         case '处理工具审批': await approve(run); break
         case '管理项目 Git 工作树': await manageWorktrees(run); break

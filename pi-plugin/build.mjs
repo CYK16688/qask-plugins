@@ -36,7 +36,9 @@ const native = join(output, 'native')
 await mkdir(native, { recursive: true })
 await mkdir(web, { recursive: true })
 await mkdir(directory, {recursive: true})
-const { scripts, ...manifest } = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
+// The compatibility directory is an installed extension. Pi supplies its SDK
+// peers there, just as it does for an extension installed from the tarball.
+const { scripts, devDependencies, overrides, ...manifest } = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
 await writeFile(join(directory, 'package.json'), JSON.stringify(manifest, null, 2) + '\n')
 for (const name of ['extension.mjs', 'README.md']) await copyFile(join(root, name), join(directory, name))
 await Promise.all([
@@ -54,8 +56,8 @@ await Promise.all([
   writeFile(join(web, 'icon.svg'), (await import(pathToFileURL(join(workbenchCoreSrc, 'brand.ts')).href)).BRAND_ICON_SVG),
   build({ entryPoints: [join(sharedUI, 'web-chat-adapters.ts')], outfile: join(native, 'web-adapters.js'),
     bundle: true, format: 'iife', globalName: 'QaskWeb', platform: 'browser', target: 'safari17' }),
-  cp(join(workbenchCoreSrc, 'native/qask-darwin'), join(native, 'qask-darwin')),
-  ...['qask-sandbox-linux-arm64', 'qask-sandbox-linux-x64', 'GO-LICENSE', 'qask-web-darwin', 'qask-project-darwin']
+  ...['qask-darwin', 'qask-web-darwin'].map(name => cp(join(workbenchCoreSrc, 'native', name), join(native, name))),
+  ...['qask-sandbox-linux-arm64', 'qask-sandbox-linux-x64', 'GO-LICENSE', 'qask-project-darwin']
     .map(name => cp(join(root, 'src/native', name), join(native, name))),
 ])
 

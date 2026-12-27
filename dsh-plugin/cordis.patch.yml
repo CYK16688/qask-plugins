@@ -2,5 +2,6 @@
 # Loader row. The host half owns sessions / working directories / worktrees;
 # the browser half renders one conversation per pane and a shared composer.
 - insert:
+    # Keep the installed Cordis entry ID so user overrides follow upgrades.
     - id: multipane
       name: 'dsh-qask'

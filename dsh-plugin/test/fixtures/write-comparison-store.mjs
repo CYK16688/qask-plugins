@@ -1,3 +1,4 @@
+import { savedRun, savedRoute } from './persisted-comparison.mjs'
 import { existsSync, writeFileSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { ComparisonService } from '../../lib/comparison.js'
@@ -14,6 +15,7 @@ const update = service.store.update(db => {
       Atomics.wait(signal, 0, 0, 10)
     }
   }
+  db.runs.push(savedRun('run-' + key, {routes: [savedRoute('route-' + key, {sessionId: key})]}))
   db.continuations[key] = { sessionId: key, runId: 'run-' + key, routeId: 'route-' + key }
 })
 await writeFile(started, '')

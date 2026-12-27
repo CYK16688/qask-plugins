@@ -1,4 +1,4 @@
-import { cp, mkdir, rm, copyFile, readFile, writeFile } from 'node:fs/promises'
+import { chmod, cp, mkdir, rm, copyFile, readFile, writeFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 const root = fileURLToPath(new URL('../', import.meta.url))
@@ -29,9 +29,15 @@ if (process.argv.includes('--prepare')) {
 const out = join(root, 'dist-pkg')
 await rm(out, { recursive: true, force: true })
 await mkdir(out, { recursive: true })
-const { scripts, ...manifest } = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
+const { scripts, devDependencies, ...manifest } = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
 await writeFile(join(out, 'package.json'), JSON.stringify(manifest, null, 2) + '\n')
-for (const name of ['cordis.patch.yml', 'icon.svg', 'README.md', 'docs/user-guide.md', 'docs/release.md', ...notices, 'lib', 'locale', 'media', 'release-source']) {
+for (const name of ['cordis.patch.yml', 'icon.svg', 'README.md', 'docs/user-guide.md', 'docs/release.md', ...notices, 'locale', 'media', 'release-source']) {
   await cp(join(root, name), join(out, name), { recursive: true })
+}
+await mkdir(join(out, 'lib/native'), { recursive: true })
+for (const name of ['index.js', 'dsh-client.js']) await copyFile(join(root, 'lib', name), join(out, 'lib', name))
+for (const file of ['qask-darwin', 'qask-web-darwin', 'web-adapters.js']) {
+  await copyFile(join(root, 'lib/native', file), join(out, 'lib/native', file))
+  if (file !== 'web-adapters.js') await chmod(join(out, 'lib/native', file), 0o755)
 }
 console.log('dist-pkg ready (standalone package root)')

@@ -229,6 +229,32 @@ test('native comparison, adoption and next broadcast retain the decision and eac
   assert.ok(calls.findIndex(c => c.method === 'comparison.round.prepare') < calls.findIndex(c => c.method === 'comparison.followup'))
 })
 
+test('Pi compares historical replies across worktree changes and inserts only the reviewed batch into the editor', async () => {
+  const old = {id:'batch-1', question:'原问题', routeIds:['A','B'], createdAt:'2026-12-01'}
+  const routes = old.routeIds.map(id => {
+    const result = {id:'old-' + id, status:'completed', replies:['旧回复 ' + id + '\x1b[31m'], tests:[]}
+    const dispatch = {id:'message-' + id, question:old.question, broadcastId:old.id,
+      phase:'completed', createdAt:old.createdAt, result}
+    return {id, sessionId:'current-' + id, title:'窗口 ' + id, phase:'completed', dispatches:[],
+      detachedAt:id === 'B' ? '2026-12-02' : undefined,
+      priorAttempts:[{sessionId:'old-' + id, dispatches:[dispatch]}],
+      result:{...result, id:'new-' + id, replies:['另一轮的回复']}}
+  })
+  const view = terminal([['select','比较回复'], ['select','原问题'], ['select','填入 Pi 评审草稿'], ['select','原问题']])
+  let editor = '已有草稿'
+  view.ui.getEditorText = () => editor
+  view.ui.pasteToEditor = text => { editor += text }
+  await runPiWorkbench(view.ui, async method => {
+    if (method === 'api/browser/preferences') return
+    assert.equal(method, 'comparison.get')
+    return {id:'workbench', routes, broadcasts:[old], sourceCwd:'/project', entry:'standalone', phase:'ready'}
+  }, {cwd:'/project', runId:'workbench', signal:new AbortController().signal})
+  view.verify()
+  assert.match(view.screens[0][0], /旧回复 A.*│ 旧回复 B/)
+  assert.match(editor, /^已有草稿\n\n请对比[\s\S]*原问题[\s\S]*旧回复 A[\s\S]*旧回复 B/)
+  assert.doesNotMatch(editor, /另一轮的回复|\x1b/)
+})
+
 test('Pi terminal broadcasts original bytes with route-scoped receipts and retries only the failed window', async t => {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'qask-native-attachments-')))
   const cwd = join(dir, 'project'), agentDir = join(dir, 'agent'), dataDir = join(dir, 'state')
@@ -401,26 +427,60 @@ test('Pi terminal selects a checked-out target and repeats the merge preview aft
       default: throw new Error(method)
     }
   }
-  const view = terminal([['select','合入所选窗口'],['select','☐ A'],['select','完成选择'],['select','release · /repo-release'],
+  const view = terminal([['select','合入所选窗口'],['select','release · /repo-release'],['select','☐ A'],['select','完成选择'],
     ['select','选择文件并提交'],['select','☐ a.txt'],['select','完成选择'],['editor','one reviewed file'],['confirm',true],
     ['confirm',true],['select','返回 Pi']])
   await runPiWorkbench(view.ui,request,{cwd:'/repo',runId:run.id,signal:new AbortController().signal})
   view.verify()
   const scope = {runId:run.id,routeIds:['A']}
   assert.deepEqual(records.filter(item => item.method === 'comparison.git.integration.preview').map(item => item.data),
-    [scope,{...scope,merge},{...scope,merge}])
+    [{runId:run.id,routeIds:[]},{...scope,merge},{...scope,merge}])
   assert.deepEqual(records.filter(item => item.method === 'comparison.git.commit.apply').map(item => item.data),
     [{runId:run.id,routeId:'A',fingerprint:'selected-file',paths:['a.txt'],message:'one reviewed file'}])
   assert.deepEqual(records.filter(item => item.method === 'comparison.git.integration.apply').map(item => item.data),
     [{...scope,merge,fingerprint:'new-release-preview'}])
   assert.match(view.screens.flat().join('\n'), /未提交改动.*repo-A/)
   run.integrations = [{id:'receipt',target:release,after:'release-merged',sources:[{routeId:source.id,label:source.title,worktree:{path:source.repoRoot}}]}]
-  const cleanup = terminal([['select','清理已合入的工作树'],['select','release'],['confirm',false],
-    ['select','清理已合入的工作树'],['select','release'],['confirm',true],['select','返回 Pi']])
+  const cleanup = terminal([['select','删除已合入的工作树目录'],['select','release'],['confirm',false],
+    ['select','删除已合入的工作树目录'],['select','release'],['confirm',true],['select','返回 Pi']])
   await runPiWorkbench(cleanup.ui,request,{cwd:'/repo',runId:run.id,signal:new AbortController().signal})
   cleanup.verify()
   assert.deepEqual(records.filter(item => item.method === 'comparison.git.integration.cleanup').map(item => item.data),
     [{runId:run.id,integrationId:'receipt'}])
+})
+
+test('Pi terminal confirms a dirty checkout and its branch together and can retry a branch-only deletion', async () => {
+  const run = {id:'run', sourceCwd:'/repo', entry:'standalone', nativeWorkbench:true, phase:'ready',
+    mergeTarget:{cwd:'/repo',branch:'main'}, routes:[], selection:{routeId:'winner',decisionId:'adopted'}}
+  const row = {routeId:'dirty', title:'其他窗口', path:'/repo-dirty', branch:'candidate',
+    canRemove:true, canDeleteBranch:true, fingerprint:'a'.repeat(64), branchFingerprint:'b'.repeat(64),
+    discardLocalChanges:true, unmergedCommits:1}
+  const writes = []
+  const request = async (method, data) => {
+    switch (method) {
+      case 'comparison.get': case 'api/browser/preferences': return run
+      case 'comparison.adoption.cleanup.preview':
+        return {items:[writes.length ? {...row, directoryRemoved:true, canRemove:false, discardLocalChanges:false} : row]}
+      case 'comparison.adoption.cleanup.apply':
+        writes.push(data)
+        return {results:[{path:row.path, directoryRemoved:true, branchDeleted:writes.length === 2}]}
+      default: throw new Error(method)
+    }
+  }
+  const menu = ['select','清理其他窗口工作树和本地分支']
+  const select = [['select','☐ 其他窗口'],['select','完成选择']]
+  const view = terminal([menu,...select,['confirm',false],menu,...select,['confirm',true],menu,...select,['confirm',true],['select','返回 Pi']])
+  const confirmations = []
+  const confirm = view.ui.confirm
+  view.ui.confirm = (title, message) => { confirmations.push({title,message}); return confirm(title,message) }
+  await runPiWorkbench(view.ui,request,{cwd:'/repo',runId:run.id,signal:new AbortController().signal})
+  view.verify()
+  assert.match(confirmations[0].message,/未提交改动、未跟踪和被忽略的文件也会永久删除/)
+  assert.match(confirmations[2].message,/目录已删除/)
+  assert.deepEqual(writes.map(({items}) => items), [
+    [{routeId:row.routeId,fingerprint:row.fingerprint,branchFingerprint:row.branchFingerprint,discardLocalChanges:true}],
+    [{routeId:row.routeId,fingerprint:row.fingerprint,branchFingerprint:row.branchFingerprint,branchOnly:true}],
+  ])
 })
 
 test('Pi terminal changes the window worktree or its branch through the shared Git service', async () => {

@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto'
 import { lstat, mkdir, open, readdir, realpath, rm, unlink } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
+import { legacyProfileBackupInbox } from '../../workbench-core/src/data-home.js'
+import { containsPath, sha256Json } from '../../workbench-core/src/path-utils.js'
 import { optionalDshService } from './optional-host-service.js'
 import { activeDshWorkbenchData } from './workbench-data.js'
 
@@ -36,6 +38,7 @@ function expectRevision(revision: string, expected: string | undefined) {
 }
 
 export interface NativeSessionDeletionLifecycle {
+  removeRecords?(sessionId: string): Promise<void>
   canReleaseIdle?(sessionId: string): boolean
   releaseIdle?(sessionId: string): Promise<void>
   allowSubagent?(sessionId: string, parentSessionId: string | undefined): boolean
@@ -47,13 +50,25 @@ interface ProjectionCacheTable {
 }
 
 function defaultIndexCleanupDirectory(): string {
-  const {legacyPanesDirectory, sessionDeletionDirectory} = activeDshWorkbenchData().paths
-  return join(legacyPanesDirectory ?? dirname(sessionDeletionDirectory), 'session-deletion-indices')
+  const scope = activeDshWorkbenchData()
+  const { paths } = scope
+  const parent = dirname(paths.sessionDeletionDirectory)
+  if (legacyProfileBackupInbox(scope)) {
+    return join(parent, 'session-deletion-indices')
+  }
+  const owner = sha256Json([paths.stateDirectory, paths.snapshotVault, paths.sessionDeletionDirectory,
+    paths.managedWorktrees ?? null])
+  const stores = [paths.stateDirectory, paths.snapshotVault, paths.sessionDeletionDirectory, paths.managedWorktrees]
+  const candidates = [
+    join(parent, 'session-deletion-indices', owner),
+    join(parent, '.qask-deletion-indices-' + owner),
+  ]
+  const directory = candidates.find(dir => stores.every(path => !path || (!containsPath(path, dir) && !containsPath(dir, path))))
+  if (!directory) throw new Error('会话清理索引目录与其他数据目录重叠。')
+  return directory
 }
 
-export function createNativeSessionDeletion(ctx: any, lifecycle: NativeSessionDeletionLifecycle = {},
-  indexCleanupDirectory = defaultIndexCleanupDirectory(),
-): NativeSessionDeletionPort {
+function deletionServices(ctx: any) {
   const service = (key: string) => optionalDshService(ctx, key)
   const persistence = () => {
     const store = service('sessionPersistence')
@@ -72,6 +87,47 @@ export function createNativeSessionDeletion(ctx: any, lifecycle: NativeSessionDe
     }
     return registry
   }
+  function projectionCacheTable(required = false): ProjectionCacheTable | undefined {
+    try {
+      const key = 'sessionProjectionCache'
+      const active: unknown = ctx.get?.(key)
+      // Cordis's non-strict lookup can identify a registered service that is
+      // still initializing or stopping. Only use an active service's table.
+      if (active === undefined && ctx.get?.(key, false) !== undefined) {
+        throw new NativeSessionDeleteError('unsupported', projectionCacheText)
+      }
+      const cache = active === undefined ? service(key) : active
+      if (cache === undefined && !required) return
+      // The cache table is host-internal; a replaced or getter-only field must
+      // fail closed instead of aborting the deletion halfway through.
+      const table = cache?.table as ProjectionCacheTable | undefined
+      if (typeof table?.get !== 'function' || typeof table?.delete !== 'function') {
+        throw new NativeSessionDeleteError('unsupported', projectionCacheText)
+      }
+      return table
+    } catch (error) {
+      if (error instanceof NativeSessionDeleteError) throw error
+      throw new NativeSessionDeleteError('unsupported', projectionCacheText, { cause: error })
+    }
+  }
+
+  return {service, persistence, workspace, projectionCacheTable}
+}
+
+export function supportsSessionDeletion(ctx: any): boolean {
+  try {
+    const services = deletionServices(ctx)
+    services.persistence()
+    services.workspace()
+    services.projectionCacheTable()
+    return true
+  } catch { return false }
+}
+
+export function createNativeSessionDeletion(ctx: any, lifecycle: NativeSessionDeletionLifecycle = {},
+  indexCleanupDirectory = defaultIndexCleanupDirectory(),
+): NativeSessionDeletionPort {
+  const {service, persistence, workspace, projectionCacheTable} = deletionServices(ctx)
   const live = (id: string) => Boolean(service('sessions')?.get?.(id) || service('agents')?.get?.(id))
   const inflight = new Set<string>()
 
@@ -94,30 +150,6 @@ export function createNativeSessionDeletion(ctx: any, lifecycle: NativeSessionDe
       try { await marker.sync() } finally { await marker.close() }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || !await indexCleanupPending(path)) throw error
-    }
-  }
-
-  function projectionCacheTable(required = false): ProjectionCacheTable | undefined {
-    try {
-      const key = 'sessionProjectionCache'
-      const active: unknown = ctx.get?.(key)
-      // Cordis's non-strict lookup can identify a registered service that is
-      // still initializing or stopping. Only use an active service's table.
-      if (active === undefined && ctx.get?.(key, false) !== undefined) {
-        throw new NativeSessionDeleteError('unsupported', projectionCacheText)
-      }
-      const cache = active === undefined ? service(key) : active
-      if (cache === undefined && !required) return
-      // The cache table is host-internal; a replaced or getter-only field must
-      // fail closed instead of aborting the deletion halfway through.
-      const table = cache?.table as ProjectionCacheTable | undefined
-      if (typeof table?.get !== 'function' || typeof table?.delete !== 'function') {
-        throw new NativeSessionDeleteError('unsupported', projectionCacheText)
-      }
-      return table
-    } catch (error) {
-      if (error instanceof NativeSessionDeleteError) throw error
-      throw new NativeSessionDeleteError('unsupported', projectionCacheText, { cause: error })
     }
   }
 
@@ -207,6 +239,7 @@ export function createNativeSessionDeletion(ctx: any, lifecycle: NativeSessionDe
 
   async function removeIndex(id: string, registry: any, hadProjectionCache: boolean) {
     try {
+      await lifecycle.removeRecords?.(id)
       const path = indexCleanupPath(id)
       const table = projectionCacheTable(hadProjectionCache || await indexCleanupPending(path))
       if (table) {
@@ -217,7 +250,7 @@ export function createNativeSessionDeletion(ctx: any, lifecycle: NativeSessionDe
     } catch (error) {
       // The logs can already be gone. Keep the confirmed deletion pending
       // until a retry can clear the derived record.
-      throw new NativeSessionDeleteError('pending', 'DSH 会话投影缓存清理尚未完成。', { cause: error })
+      throw new NativeSessionDeleteError('pending', 'DSH 会话投影缓存或工作台记录清理尚未完成。', { cause: error })
     }
     for (const project of registry.list()) {
       if (project.sessionIds.includes(id)) await project.detachSession(id)

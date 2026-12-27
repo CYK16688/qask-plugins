@@ -5,7 +5,7 @@ import { mkdir, readdir, readFile, realpath, rmdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
-import { threadId } from 'node:worker_threads'
+import { isMainThread, threadId } from 'node:worker_threads'
 
 type LeaseKind = 'activity' | 'write' | 'maintenance'
 type Release = () => Promise<void>
@@ -87,14 +87,21 @@ export class ComparisonProcessCoordination {
     }
   }
 
-  async tryMaintenance(operation: () => Promise<void>): Promise<void> {
+  async tryMaintenance<T>(operation: () => Promise<T>): Promise<{value: T} | undefined> {
     const release = await this.tryAcquire('maintenance')
     if (!release) return
-    try { await operation() }
+    try { return {value: await operation()} }
     finally { await release() }
   }
 
+  /** Hold a named lease for the lifetime of a resource that cannot have two owners. */
+  tryExclusive(): Promise<Release | undefined> {
+    return this.tryAcquire('maintenance')
+  }
+
   private async tryAcquire(kind: LeaseKind): Promise<Release | undefined> {
+    // PID/generation identifies a process, not an independently terminable worker.
+    if (!isMainThread) throw new Error('Workbench leases require the Node main thread')
     await mkdir(this.directory, { recursive: true, mode: 0o700 })
     if (await realpath(this.directory) !== this.directory) throw new Error('工作台存储锁目录已变化。')
 

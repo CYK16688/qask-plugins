@@ -1,31 +1,38 @@
 /** DSH slot contributions. Use the host's React so our hooks share its renderer. */
+import { WORKBENCH_API_PREFIX, workbenchApiMethod } from '../../workbench-core/src/api-path.js'
 import { BRAND_NAME } from '../../workbench-core/src/brand.js'
 import { setPlatformName } from '../../workbench-core/src/platform.js'
-import { clearWorkbenchLocalState, type ReactHost } from '../../workbench-ui/src/comparison-client-helpers.js'
+import { clearBroadcastAttachments } from '../../workbench-ui/src/broadcast-attachment-cache.js'
+import { cacheId, broadcastCacheId, type ReactHost, type ReviewFeedback } from '../../workbench-ui/src/comparison-client-helpers.js'
 import { subscribeToForeground } from '../../workbench-ui/src/foreground.js'
-import { createBroadcastComposer } from './broadcast-composer.js'
-import { createBroadcastSuggestions } from './broadcast-suggestions.js'
+import { createBroadcastComposer } from '../../workbench-ui/src/broadcast-composer.js'
+import { createBroadcastSuggestions } from '../../workbench-ui/src/broadcast-suggestions.js'
 import { createBroadcastVoiceInput } from './broadcast-voice.js'
-import { createComparisonWorkbench, type ComparisonOpenIntent, type ComparisonWebReturnView, type PaneMenuAction, type ToolsMenuAction } from './comparison-client.js'
-import { hasWorkbenchConversation, type WorkbenchGroup } from './comparison-types.js'
-import { BRAND_ICON_URL } from './brand.js'
+import { createComparisonWorkbench, type ComparisonOpenIntent, type ComparisonWebReturnView, type WebProjectMaterial, type PaneMenuAction, type ToolsMenuAction } from '../../workbench-ui/src/comparison-client.js'
+import { hasWorkbenchConversation, type ComparisonRun, type WorkbenchGroup } from '../../workbench-core/src/comparison-types.js'
+import { BRAND_ICON_URL } from '../../workbench-core/src/brand.js'
+import { createSessionModelPicker } from './session-model-picker.js'
 import { createNativeConversation, NATIVE_SLOT_CHILDREN, type NativeConversationKit } from './native-conversation.js'
 import { createNativeConversationDrafts } from './native-conversation-drafts.js'
+import { installNativeCollaboration } from './native-collaboration-ui.js'
 import { createNativeSidebarLink } from './native-sidebar-link.js'
 import { createNativeWorkspaceClient, installNativeWorkbenchInput, nativeSidebarLinkOpening } from './native-workbench-client.js'
 import { mountProjectWorkbenchSidebar, type PendingSessionInteraction } from './project-workbench-sidebar.js'
 import { createSessionDeleteDialog } from './session-delete-dialog.js'
-import { createWebChatWorkbench, type BrowserBridge } from './web-chat.js'
+import { desktopCapabilities } from './desktop-capabilities.js'
+import { createWebPanels } from './web-panels.js'
+import { createWebChatWorkbench } from '../../workbench-ui/src/web-chat.js'
 import { parseLocalizedReply, setWorkbenchLanguage, translateDiagnostic, translateMessage } from './locale.js'
-import { dshWorkbenchAdoption } from './workbench-adoption.js'
-import { lastViewedWorkbench, WORKBENCHES_CHANGED_EVENT, type OpenWorkbenchGroupMenu, type WorkbenchGroupMenuActions } from './workbench-groups.js'
+import { dshWorkbenchPolicy } from './workbench-adoption.js'
+import { lastViewedWorkbench, WORKBENCHES_CHANGED_EVENT, type OpenWorkbenchGroupMenu, type WorkbenchGroupMenuActions } from '../../workbench-ui/src/workbench-groups.js'
+import type { RecoveredWorkbench } from './workbench-reconciliation.js'
 
-declare const require: (id: string) => ReactHost
+declare const require: (id: string) => ReactHost & Parameters<typeof createSessionModelPicker>[0]
 declare const __MULTIPANE_CSS__: string
 const G: any = globalThis
-const API_PREFIX = '/multipane/api'
 const ACTIVE_NOTIFICATION_REFRESH_MS = 2_000
-const IDLE_NOTIFICATION_REFRESH_MS = 10_000
+const TRACKED_NOTIFICATION_REFRESH_MS = 10_000
+const IDLE_NOTIFICATION_REFRESH_MS = 60_000
 const UNKNOWN_NOTIFICATION_GRACE_MS = 60_000
 const workbenchMutationMethods = new Set([
   'comparison.start', 'comparison.standalone.open', 'comparison.restore',
@@ -45,6 +52,7 @@ const workbenchMutationMethods = new Set([
   'comparison.adoption.cleanup.apply',
 ])
 const worktreeRemovalMethods = new Set([
+  'comparison.cleanup.releaseIdle',
   'comparison.dismiss.preview', 'comparison.dismiss.cleanup',
   'comparison.cleanup.project.delete.preview', 'comparison.cleanup.project.delete',
   'comparison.cleanup.delete.preview', 'comparison.cleanup.delete',
@@ -72,7 +80,7 @@ export function parseReply(text: string, status: number): Reply {
 
 async function callHost(method: string, payload: object, signal?: any): Promise<Reply> {
   try {
-    const response = await G.fetch(API_PREFIX + '/' + method, {
+    const response = await G.fetch(WORKBENCH_API_PREFIX + '/' + workbenchApiMethod(method), {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(payload),
@@ -101,9 +109,12 @@ interface NativeSessionSelectionStore {
   subscribe(listener: () => void): () => void
 }
 interface SessionStatusStore {
+  readingReady?: {getSnapshot(): boolean; subscribe(listener: () => void): () => void}
+  mark(sessionId: string, unread: boolean): Promise<void>
   getSnapshot(): ReadonlyMap<string, {
     running?: boolean
     completionUnread: boolean
+    completionFailed: boolean
     pendingInteraction?: { kind: PendingSessionInteraction }
   }>
   subscribe(listener: () => void): () => void
@@ -122,10 +133,10 @@ function installStyles(ctx: any): void {
     style.textContent = __MULTIPANE_CSS__
     G.document.head.appendChild(style)
     return () => style.remove()
-  }, 'multipane styles')
+  }, 'qask: styles')
 }
 
-export const name = 'dsh-multipane'
+export const name = 'dsh-qask'
 const PANEL_ID = 'multipane'
 const WEB_PANEL_ID = 'multipane-web'
 export const SLOT = 'main'
@@ -134,14 +145,39 @@ const SESSION_MENU_SLOT = 'sidebar.workspaces.session.menu.item'
 const WORKBENCH_MENU_TARGET = 'qask.workbench'
 const PANE_MENU_TARGET = 'qask.window'
 const TOOLS_MENU_TARGET = 'qask.tools'
-export const inject = ['slots', 'layout', 'sessions', 'fileUpload', 'workspaces']
+export const inject = ['slots', 'layout', 'sessions', 'conversation', 'fileUpload', 'workspaces']
+
+// One host renderer for all status slots in the DOM-managed project list.
+function sidebarStatusDots(React: ReactHost, StateDot: unknown) {
+  if (!StateDot) return
+  try {
+    const { createRoot } = require('react-dom/client') as any
+    const { createPortal } = require('react-dom') as any
+    if (typeof createRoot !== 'function' || typeof createPortal !== 'function') return
+    let root: { render(nodes: unknown[]): void; unmount(): void } | undefined
+    return {
+      render(slots: HTMLElement[]) {
+        if (!slots.length && !root) return
+        root ??= createRoot(G.document.createDocumentFragment())
+        root?.render(slots.map(slot => createPortal(React.createElement(StateDot, {
+          state: slot.parentElement?.getAttribute('data-dsh-workbench-status'),
+        }), slot)))
+      },
+      dispose() { root?.unmount() },
+    }
+  } catch { return }
+}
 
 /** Each plugin activation has its own open state and registrations. */
 export function apply(ctx: any): void {
+  if (typeof ctx.slots?.inject !== 'function' || typeof ctx.slots?.register !== 'function') {
+    throw new Error('DSH 缺少界面注册接口，请外援界面未启动。')
+  }
   setPlatformName('DSH')
   const locale = ctx.get?.('locale')
   const activeLanguage = () => locale?.getSnapshot?.()?.active
-  setWorkbenchLanguage(activeLanguage)
+  const resetLanguage = setWorkbenchLanguage(activeLanguage)
+  ctx.effect?.(() => resetLanguage, 'qask: host language')
   const React = require('react')
   const h = React.createElement
   function useWorkbenchLanguage(): void {
@@ -155,15 +191,20 @@ export function apply(ctx: any): void {
   }
   const opensWebInSidebar = () => nativeSidebarLinkOpening(ctx)
   const nativeLinks = createNativeSidebarLink(ctx, selectSessionForSidebar)
+  ctx.effect?.(() => nativeLinks.cancel, 'qask: native sidebar links')
   const { submittingSessionIds, ...nativeDraftActions } = createNativeConversationDrafts(ctx)
-  const NativeConversation = createNativeConversation(React, ctx.sessions, {
-    directoryFor: (sessionId) => ctx.get?.('modelDirectories')?.directoryFor(sessionId),
+  const models = createSessionModelPicker(React, ctx, {
     selectModel: (sessionId, selection) => pickerRequest('comparison.layout.model.select', { sessionId, selection }),
     readTaskModel: (sessionId, signal) => pickerRequest('comparison.task.model.get', { sessionId }, signal),
     selectTaskModel: (sessionId, selection) => pickerRequest('comparison.task.model.select', { sessionId, selection }),
-  }, { opensWebInSidebar, select: selectSessionForSidebar, afterSelection: nativeLinks.afterSelection }, nativeDraftActions.preserveNativeDraft)
-  let primitives: any = {}
-  try { primitives = require('@deepseek-ai/dsh-client-ui-primitives') } catch { /* Older hosts keep the local fallbacks. */ }
+  })
+  ctx.effect?.(() => models.dispose, 'qask: session model controls')
+  const NativeConversation = createNativeConversation(React, ctx.sessions, models,
+    { opensWebInSidebar, select: selectSessionForSidebar, afterSelection: nativeLinks.afterSelection },
+  nativeDraftActions.preserveNativeDraft, () => {
+    if (visibleWorkbenchSession) refreshWorkbenchCompletionStatus()
+  })
+  const primitives: any = require('@deepseek-ai/dsh-client-ui-primitives')
   const { MarkdownText, MarkdownDelegateProvider, Modal, Button, MenuItemButton } = primitives
   // Result cards render Markdown outside the host ChatView, so they need the same
   // delegate provider the native conversation uses for HTTP(S) links.
@@ -185,22 +226,52 @@ export function apply(ctx: any): void {
     : undefined
   async function prepareNativeWorktree(sessionId: string, signal: AbortSignal): Promise<boolean> {
     const reply = await callHost('native.worktree.prepare', {sessionId}, signal)
-    return reply.ok && reply.value?.restored === true
+    if (!reply.ok) throw new Error(reply.error.message)
+    return reply.value?.restored === true
   }
   const catalogs = installNativeWorkbenchInput(ctx, prepareNativeWorktree, primitives.rankByName)
   const BroadcastVoiceInput = createBroadcastVoiceInput(React, ctx.slots, locale)
   const BroadcastComposer = createBroadcastComposer(React, createBroadcastSuggestions(catalogs, primitives), BroadcastVoiceInput)
-  function webBrowser(): BrowserBridge | undefined {
-    const browser = G.dshDesktop?.browser
-    if (typeof browser?.acquire === 'function' && typeof browser.release === 'function' &&
-        typeof browser.onOpenRequested === 'function') return browser
+  const {webBrowser, directoryPicker} = desktopCapabilities(ctx, G)
+  let nativeWebWindow = false
+  const openWebWindow = async () => {
+    const reply = await callHost('native.web.open', {})
+    if (!reply.ok) throw new Error(reply.error.message)
   }
-  const WebChatWorkbench = createWebChatWorkbench(React, Modal, () => 'DSH 会话', webBrowser, translateDiagnostic)
+  if (G.navigator?.platform?.startsWith('Mac')) {
+    void callHost('native.web.capabilities', {}).then(reply => {
+      if (reply.ok && reply.value?.window === true) nativeWebWindow = true
+    })
+  }
+  // Keep the guest login partition shared, but never share a project draft or a retry.
+  const webPanels = createWebPanels(scope =>
+    createWebChatWorkbench(React, Modal, () => 'DSH 会话', webBrowser, translateDiagnostic, scope))
+  const pendingAttachmentCleanup = new Set<string>()
+  function onWorkbenchForgotten(runId: string) {
+    webPanels.forget(runId)
+    // Startup can replay many confirmed removals. Scan the bounded attachment cache once.
+    pendingAttachmentCleanup.add(runId)
+    if (pendingAttachmentCleanup.size === 1) void Promise.resolve().then(() => {
+      const keys = [...pendingAttachmentCleanup].map(id => ({runKey: cacheId(id), batchPrefix: broadcastCacheId(id, '')}))
+      pendingAttachmentCleanup.clear()
+      return clearBroadcastAttachments(keys)
+    })
+    if (webRoute?.origin?.runId === runId) {
+      webRoute = undefined
+      if (ctx.layout.panelInfo.getSnapshot().activePanelId === WEB_PANEL_ID) ctx.layout.selectPanel(null)
+    }
+  }
+  // Recovery restores the domain on restart. Do not resume background reads in this activation.
+  let storageRecovery = false
   let projectWorkbenchSidebar: ReturnType<typeof mountProjectWorkbenchSidebar> | undefined
   let workbenchCompletionForeground: ReturnType<typeof subscribeToForeground> | undefined
+  let readFrame: number | undefined
+  const markingSessions = new Set<string>()
+  const localReads = new Map<string, Map<string, SessionSummary['updatedAt']>>()
   let sessionStatus: SessionStatusStore | undefined
-  const viewedWorkbenchCompletions = new Set<string>()
-  let workbenchMenu: { group: WorkbenchGroup; actions?: WorkbenchGroupMenuActions } | undefined
+  let workbenchMenus = new WeakMap<object, { group: WorkbenchGroup; actions?: WorkbenchGroupMenuActions }>()
+  function clearWorkbenchMenus(): void { workbenchMenus = new WeakMap() }
+  ctx.effect?.(() => clearWorkbenchMenus, 'qask: workbench menu lifetime')
   // Only offer the host trigger once its menu contribution is actually registered;
   // the factory hides unhooked targets, which would silently drop the overflow menu.
   let nativeToolsMenu = false
@@ -209,7 +280,7 @@ export function apply(ctx: any): void {
       preview: (sessionId) => pickerRequest('native.session.delete.preview', { sessionId }),
       async remove(sessionId, token) {
         const result = await pickerRequest('native.session.delete', { sessionId, token })
-        projectWorkbenchSidebar?.refresh()
+        G.dispatchEvent?.(new G.Event(WORKBENCHES_CHANGED_EVENT))
         return result
       },
     },
@@ -218,48 +289,88 @@ export function apply(ctx: any): void {
       async remove(runId, token) {
         const result = await pickerRequest('comparison.workbench.delete', { runId, token })
         if (result.status === 'removed') {
-          clearWorkbenchLocalState(runId)
-          nativeDraftActions.clearRoundDrafts?.(runId)
+          ComparisonWorkbench.forgetLocal(runId)
           closeDeletedWorkbench(runId)
         }
-        projectWorkbenchSidebar?.refresh()
+        G.dispatchEvent?.(new G.Event(WORKBENCHES_CHANGED_EVENT))
         return result
       },
     },
     async dissolve(runId) {
       const result = await pickerRequest('comparison.workbench.dissolve', { runId })
-      if (result?.dissolved !== true) throw new Error('宿主未确认解散组合。')
+      if (result?.dissolved !== true) throw new Error('未能确认组合已解散，请重试。')
+      ComparisonWorkbench.forgetLocal(runId)
       closeDeletedWorkbench(runId)
       G.dispatchEvent?.(new G.Event(WORKBENCHES_CHANGED_EVENT))
     },
   })
-  if (sessionDelete) ctx.effect?.(() => () => sessionDelete.dispose(), 'multipane: session deletion dialog')
+  if (sessionDelete) ctx.effect?.(() => () => sessionDelete.dispose(), 'qask: session deletion dialog')
 
   const { canOpenSession, openNativeSession, ...nativeWorkspaceActions } = createNativeWorkspaceClient(ctx)
   const publishedWorkbenches = new Set<string>()
   async function requestComparison(method: string, payload: object, signal?: AbortSignal): Promise<Reply> {
     const admittingSessionIds = worktreeRemovalMethods.has(method) ? submittingSessionIds() : []
     const reply = await callHost(method, admittingSessionIds.length ? {...payload, admittingSessionIds} : payload, signal)
-    if (reply.ok && workbenchMutationMethods.has(method)) projectWorkbenchSidebar?.refresh()
+    if (reply.ok && workbenchMutationMethods.has(method)) G.dispatchEvent?.(new G.Event(WORKBENCHES_CHANGED_EVENT))
+    // Empty workbenches are omitted until their first conversation is ready.
     if (reply.ok && method === 'comparison.get' && Array.isArray(reply.value?.routes) &&
-      !publishedWorkbenches.has(reply.value.id) && hasWorkbenchConversation(reply.value)) {
+        !publishedWorkbenches.has(reply.value.id) && hasWorkbenchConversation(reply.value)) {
       publishedWorkbenches.add(reply.value.id)
       projectWorkbenchSidebar?.refresh()
     }
     return reply
   }
-  const ComparisonWorkbench = createComparisonWorkbench(React, { request: requestComparison, NativeConversation, BroadcastComposer,
-    localizeLabel: translateMessage,
-    requireWorkbenchWorktrees: true, workbenchArchiving: true, directWorktreeCleanupOnly: true, explicitWorkbenchActions: true,
-    keepOtherWindowsOnAdoption: true,
-    adoption: { ...dshWorkbenchAdoption, reviewBeforeAdoption: true },
+  function HostDiagnostics() {
+    const [host, setHost] = React.useState<{deletion: boolean; version?: string; plugin?: string; workbench?: boolean} | null | undefined>(undefined)
+    React.useEffect(() => {
+      const controller = new G.AbortController()
+      void callHost('native.session.capabilities', {}, controller.signal).then(reply => {
+        if (!controller.signal.aborted) setHost(reply.ok && typeof reply.value?.deletion === 'boolean' ? reply.value : null)
+      })
+      return () => controller.abort()
+    }, [])
+    let picker = false
+    try {
+      const blocks = ctx.conversation?.blocks
+      picker = Boolean(ctx.slots.entriesOfSlot('conversation.input.model')[0]?.component &&
+        typeof blocks?.storeFor === 'function' && typeof blocks?.set === 'function' && typeof ctx.sessions?.binding === 'function')
+    } catch { /* Optional host services can be inactive. */ }
+    const status = (label: string, ready: boolean | null | undefined, missing: string) =>
+      h('li', null, h('span', null, label),
+        h('span', null, ready === undefined ? '检查中…' : ready === null ? '检查失败' : ready ? '已就绪' : missing))
+    return h('div', null,
+      host && h('div', {'data-qask-version': host.plugin, 'data-dsh-version': host.version},
+        'Qask ', host.plugin, ' · DSH ', host.version || '版本未知'),
+      h('ul', {'data-qask-host-check': host === undefined ? 'loading' : 'done'},
+        status('原生工作台', host ? host.workbench === true && typeof ctx.sessions?.retain === 'function' : host, '缺少会话创建或加载接口'),
+        status('模型选择', picker, '缺少模型菜单或输入控制接口'),
+        status('侧栏组合', projectWorkbenchSidebar?.isMounted() ?? false, '侧栏尚未挂载'),
+        status('代码评审', collaboration.hasReview(), '改动读取服务未连接'),
+        status('会话删除', host ? host.deletion : host, '缺少安全删除所需的存储或索引接口'),
+        status('打开目录', nativeWorkspaceActions.canOpenWorkspaceDirectory(), '目录服务未连接')))
+  }
+  const ComparisonWorkbench = createComparisonWorkbench(React, { HostDiagnostics, request: requestComparison, NativeConversation, BroadcastComposer,
+    localizeLabel: translateMessage, showGroupTitleInHeader: false,
+    paneActions: (run, sessionId) => collaboration.paneActions(run, sessionId),
+    worktreeReviewOnly: true, broadcastAnalysisOnly: true,
+    policy: dshWorkbenchPolicy, explicitWorkbenchActions: true, reviewBeforeAdoption: true,
     openSessionMenu, canOpenGroupMenu, openGroupMenu, openPaneMenu, dissolveGroup: sessionDelete ? openDissolveGroup : undefined,
-    onWorkbenchArchived: notifyWorkbenchArchived,
-    MarkdownText: ResultMarkdownText, Modal, Button, fileUpload: ctx.fileUpload, ...nativeDraftActions, ...nativeWorkspaceActions })
+    onWorkbenchArchived: notifyWorkbenchArchived, onWorkbenchForgotten, hasWebDraft: webPanels.hasDraft,
+    MarkdownText: ResultMarkdownText, Modal, Button, fileUpload: ctx.fileUpload, ...nativeDraftActions, directoryPicker, ...nativeWorkspaceActions })
+  ctx.effect?.(() => {
+    if (!G.AbortController || !G.fetch) return
+    const controller = new G.AbortController()
+    void callHost('comparison.workbench.retired', {}, controller.signal).then(reply => {
+      if (controller.signal.aborted || !reply.ok || !Array.isArray(reply.value)) return
+      for (const id of reply.value) if (typeof id === 'string' && id) ComparisonWorkbench.forgetLocal(id)
+    })
+    return () => controller.abort()
+  }, 'qask: reconcile removed workbenches after restart')
   let workbenchIntent: ComparisonOpenIntent | undefined
   let intentId = 0
-  let webReturn: ComparisonOpenIntent | undefined
-  let webPreviousPanel: string | null = null
+  type WebRoute = {origin: ComparisonOpenIntent; material?: WebProjectMaterial} | {origin?: undefined; previousPanel: string | null}
+  let webRoute: WebRoute | undefined
+  const webListeners = new Set<(route: WebRoute) => void>()
   let explicitWorkbenchSelection = false
   let releaseNativeMain: (() => void) | undefined
   let nativeMainOrigin: string | undefined
@@ -270,6 +381,7 @@ export function apply(ctx: any): void {
   let updateVisibility = () => {}
   const workbenchListeners = new Set<(intent: ComparisonOpenIntent | undefined) => void>()
   const handledNotifications = new Set<string>()
+  const knownComparisonSources = new Set<string>()
   installStyles(ctx)
 
   function activeSession(fallback?: string, trustPersisted = false): string | undefined {
@@ -386,16 +498,53 @@ export function apply(ctx: any): void {
     refreshWorkbenchCompletionStatus()
   }
 
-  function refreshWorkbenchCompletionStatus(): void {
-    const statuses = sessionStatus?.getSnapshot()
-    for (const id of viewedWorkbenchCompletions) {
-      if (!statuses?.get(id)?.completionUnread) viewedWorkbenchCompletions.delete(id)
+  function foregroundGroup() {
+    if (!visibleWorkbenchSession || !workbenchIntent || !isWorkbenchVisible() ||
+        !workbenchCompletionForeground?.isActive()) return
+    const runId = visibleRuns.get(workbenchIntent.key)
+    const group = runId && projectWorkbenchSidebar?.group(runId)
+    if (group && !group.archivedAt && !group.deletionPending) return group
+  }
+
+  // Recheck the current run at paint. Focus identifies the active pane for
+  // commands, but every visible transcript can display a completed reply.
+  function markRenderedCompletion(): void {
+    readFrame = undefined
+    const group = foregroundGroup()
+    const store = sessionStatus
+    const sidebar = projectWorkbenchSidebar
+    if (!group || !store || !sidebar) return
+    const panes = (G.document as Document).querySelectorAll<HTMLElement>('[data-multipane-native-conversation]')
+    for (const pane of Array.from(panes)) {
+      const id = pane.dataset.multipaneNativeConversation
+      if (!id || markingSessions.has(id) || pane.closest('[hidden], [inert], [data-multipane-history-only]') ||
+          pane.closest<HTMLElement>('[data-comparison-run][data-view="conversation"]')?.dataset.comparisonRun !== group.id ||
+          !pane.getClientRects().length) continue
+      const member = group.members.find(item => item.sessionId === id)
+      if (!member || member.archived || member.unavailable || member.retainedChat) continue
+      const state = sessionPresentation(id, group.id)
+      if (!state.completionUnread || state.running) continue
+      if (!sidebar.ownsSession(group.id, id)) {
+        // Source, pinned and shared sessions keep their independent DSH unread state.
+        let seen = localReads.get(group.id)
+        if (!seen) localReads.set(group.id, seen = new Map())
+        seen.set(id, state.updatedAt)
+        sidebar.refreshSessionPresentation()
+        continue
+      }
+      if (store.readingReady?.getSnapshot() === false || typeof store.mark !== 'function') continue
+      markingSessions.add(id)
+      void store.mark(id, false).catch(() => {
+        // Leave the reminder intact until the next status or foreground event.
+      }).finally(() => markingSessions.delete(id))
     }
-    // Embedded panes do not have the host's mainView retention. Acknowledge
-    // only the current completion when its conversation is being viewed here.
-    if (visibleWorkbenchSession && isWorkbenchVisible() &&
-        workbenchCompletionForeground?.isActive() && statuses?.get(visibleWorkbenchSession)?.completionUnread) {
-      viewedWorkbenchCompletions.add(visibleWorkbenchSession)
+  }
+
+  function refreshWorkbenchCompletionStatus(): void {
+    const group = foregroundGroup()
+    if (group && sessionStatus && group.members.some(({sessionId}) =>
+        !markingSessions.has(sessionId) && sessionPresentation(sessionId, group.id).completionUnread)) {
+      readFrame ??= G.requestAnimationFrame(markRenderedCompletion)
     }
     projectWorkbenchSidebar?.refreshSessionPresentation()
   }
@@ -403,7 +552,11 @@ export function apply(ctx: any): void {
   function setVisibleRun(key: number, runId?: string): void {
     if (runId) visibleRuns.set(key, runId)
     else visibleRuns.delete(key)
-    if (workbenchIntent?.key === key) projectWorkbenchSidebar?.refreshSessionPresentation()
+    if (workbenchIntent?.key === key) {
+      refreshWorkbenchCompletionStatus()
+      if (runId && workbenchIntent.entry === 'task') knownComparisonSources.add(workbenchIntent.sourceSessionId)
+      updateVisibility()
+    }
   }
 
   function closeNativeWorkbench(restoreOrigin = true): void {
@@ -440,42 +593,50 @@ export function apply(ctx: any): void {
       } else ctx.layout.selectPanel(PANEL_ID)
     }
     finally { explicitWorkbenchSelection = false }
-    refreshWorkbenchCompletionStatus()
   }
 
   function openStandalone(cwd: string, fresh = false): void {
     openNativeWorkbench({ entry: 'standalone', cwd, fresh, nativeWorkbench: true, key: ++intentId })
   }
 
-  function openWeb(intent: ComparisonOpenIntent, runId: string, view: ComparisonWebReturnView): void {
+  function openWeb(route: WebRoute): void {
     if (!webBrowser()) return
-    webReturn = { ...intent, runId: runId || undefined, continueRoute: undefined, webReturnView: view }
-    ctx.layout.selectPanel(WEB_PANEL_ID)
+    webRoute = route
+    if (ctx.layout.panelInfo?.getSnapshot()?.activePanelId === WEB_PANEL_ID) {
+      for (const listener of webListeners) listener(route)
+    } else ctx.layout.selectPanel(WEB_PANEL_ID)
   }
 
-  function backFromWeb(): void {
-    const origin = webReturn
-    const previousPanel = webPreviousPanel
-    webReturn = undefined
-    if (origin) openNativeWorkbench({ ...origin, key: ++intentId })
-    else ctx.layout.selectPanel(previousPanel)
+  function openIndependentWeb(): void {
+    const current = ctx.layout.panelInfo?.getSnapshot()?.activePanelId ?? null
+    if (current === WEB_PANEL_ID && !webRoute?.origin) return
+    openWeb({previousPanel: current === WEB_PANEL_ID || isWorkbenchVisible(current) ? null : current})
   }
 
-  function openComparison(sourceSessionId: string, runId?: string, continueRoute = false, freshLaunch?: true, focusRouteId?: string): void {
+  function backFromWeb(route?: WebRoute): void {
+    if (route !== webRoute) return
+    webRoute = undefined
+    if (route?.origin) openNativeWorkbench({...route.origin, key: ++intentId})
+    else ctx.layout.selectPanel(route?.previousPanel ?? null)
+  }
+
+  function openComparison(sourceSessionId: string, runId?: string, continueRoute = false,
+    options: {freshLaunch?: true; startInResults?: boolean} = {}): void {
     if (!sourceSessionId) return
     if (runId) {
+      knownComparisonSources.add(sourceSessionId)
       handledNotifications.add(runId)
-      projectWorkbenchSidebar?.refresh()
     }
-    openNativeWorkbench({ entry: 'task', sourceSessionId, runId, continueRoute, freshLaunch, focusRouteId, nativeWorkbench: true, key: ++intentId })
+    openNativeWorkbench({ entry: 'task', sourceSessionId, runId, continueRoute, ...options, nativeWorkbench: true, key: ++intentId })
   }
 
   function openWorkbenchGroup(group: WorkbenchGroup): void {
+    const startInResults = Boolean(group.dismissedAt)
     if (group.entry === 'task') {
-      openComparison(group.sourceSessionId, group.id)
+      openComparison(group.sourceSessionId, group.id, false, {startInResults})
       return
     }
-    openNativeWorkbench({ entry: 'standalone', cwd: group.sourceCwd, runId: group.id, nativeWorkbench: true, key: ++intentId })
+    openNativeWorkbench({ entry: 'standalone', cwd: group.sourceCwd, runId: group.id, startInResults, nativeWorkbench: true, key: ++intentId })
   }
 
   function openSessionMenu(sessionId: string, displayTitle: string, point: { x: number; y: number }): boolean {
@@ -492,8 +653,10 @@ export function apply(ctx: any): void {
 
   function openGroupMenu(...[group, point, actions]: Parameters<OpenWorkbenchGroupMenu>): boolean {
     if (!canOpenGroupMenu()) return false
-    workbenchMenu = { group, actions }
-    ctx.get('contextMenus').open({ kind: WORKBENCH_MENU_TARGET, value: { runId: group.id, displayTitle: group.title } }, point)
+    const value = { runId: group.id, displayTitle: group.title }
+    // The host owns the target while the menu is open.
+    workbenchMenus.set(value, { group, actions })
+    ctx.get('contextMenus').open({ kind: WORKBENCH_MENU_TARGET, value }, point)
     return true
   }
 
@@ -513,7 +676,7 @@ export function apply(ctx: any): void {
       failureLabel: '无法撤销归档，请从工作台列表恢复。',
       async run() {
         const result = await pickerRequest('comparison.workbench.unarchive', { runId: group.id, archivedAt })
-        if (result?.id !== group.id || result.archivedAt !== undefined) throw new Error('宿主未确认恢复工作台。')
+        if (result?.id !== group.id || result.archivedAt !== undefined) throw new Error('未能确认工作台已恢复，请重试。')
         G.dispatchEvent?.(new G.Event(WORKBENCHES_CHANGED_EVENT))
       },
     })
@@ -527,7 +690,7 @@ export function apply(ctx: any): void {
     const [target, setTarget] = React.useState<{ sessionId: string; group: WorkbenchGroup } | undefined>(undefined)
     React.useEffect(() => {
       setTarget(undefined)
-      if (!open || !sessionId) return
+      if (!open || !sessionId || storageRecovery) return
       const controller = new G.AbortController()
       void callHost('comparison.workbenches', { sessionId, includePending: true }, controller.signal).then(reply => {
         if (controller.signal.aborted || !reply.ok || !Array.isArray(reply.value)) return
@@ -569,8 +732,44 @@ export function apply(ctx: any): void {
       name: 'solution-compare', label: () => translateMessage(BRAND_NAME),
       available: (session: any) => Boolean(session?.sessionId),
       ui: { kind: 'action', run: (session: any) => openComparison(session?.sessionId) },
-    }), 'multipane: solution comparison action')
+    }), 'qask: solution comparison action')
   })
+  function sessionPresentation(sessionId: string, runId?: string) {
+    const list: SessionList | undefined = sessionList?.getSnapshot()
+    const statuses = sessionStatus?.getSnapshot()
+    const summary = list?.byId?.[sessionId]
+    if (summary?.blank) return { title: summary.displayTitle || summary.title }
+    const status = statuses?.get(sessionId)
+    const seen = runId ? localReads.get(runId) : undefined
+    const locallyRead = seen?.has(sessionId) && seen.get(sessionId) === summary?.updatedAt
+    const subagents = list?.projectionsBySession?.[sessionId]?.values?.subagentCatalog ?? []
+    return {
+      title: summary?.displayTitle || summary?.title,
+      updatedAt: summary?.updatedAt,
+      running: status?.running ?? summary?.running,
+      completionUnread: status?.completionUnread && !locallyRead,
+      completionFailed: status?.completionFailed,
+      pendingInteraction: status?.pendingInteraction?.kind,
+      runningSubagentIds: subagents.filter(child => statuses?.get(child.id)?.running ?? list?.byId?.[child.id]?.running)
+        .map(child => child.id),
+    }
+  }
+
+  const collaboration = installNativeCollaboration(ctx, React, primitives, {
+    request: pickerRequest, status: () => sessionStatus, sessionPresentation,
+    sidebar: nativeLinks, useLanguage: useWorkbenchLanguage,
+    openGroup: openWorkbenchGroup, openSession: openNativeSession,
+    current() {
+      if (!workbenchIntent || !isWorkbenchVisible() || !visibleWorkbenchSession) return
+      const runId = visibleRuns.get(workbenchIntent.key)
+      return runId ? {sessionId: visibleWorkbenchSession, runId} : undefined
+    },
+    openReview(created) {
+      openNativeWorkbench({entry: 'standalone', cwd: created.sourceCwd, runId: created.id,
+        nativeWorkbench: true, key: ++intentId})
+    },
+  })
+
   ctx.inject?.(['contextMenus'], (scope: any) => {
     const menus = scope.get('contextMenus')
     scope.effect(() => {
@@ -581,39 +780,45 @@ export function apply(ctx: any): void {
       })
       nativeToolsMenu = true
       return () => { nativeToolsMenu = false; dispose?.() }
-    }, 'multipane: workbench tools menu')
+    }, 'qask: workbench tools menu')
     scope.effect(() => menus.register({
       id: 'multipane.window.actions', target: PANE_MENU_TARGET, order: 100,
       resolve: ({ actions }: { actions: PaneMenuAction[] }) => actions.map((action, index) => ({ id: String(index), ...action })),
-    }), 'multipane: window actions')
+    }), 'qask: window actions')
     scope.effect(() => menus.register({
       id: 'multipane.workspace.assist', target: 'workspace', order: 85,
       resolve: ({ path }: { path?: string }) => [
         ...(path ? [{id: 'assist', label: translateMessage(BRAND_NAME), run: () => openStandalone(path)}] : []),
-        ...(webBrowser() ? [{id: 'web', label: translateMessage('网页对话'), run: () => ctx.layout.selectPanel(WEB_PANEL_ID)}] : []),
+        ...(path ? [{id: 'readonly-chat', label: translateMessage('只读多窗对话'), run: () =>
+          openNativeWorkbench({entry: 'standalone', cwd: path, fresh: true, chatOnly: true, nativeWorkbench: true, key: ++intentId})}] : []),
+        ...(path ? [{id: 'workbench-list', label: '工作台列表', run: () => {
+          openNativeWorkbench({entry: 'standalone', cwd: path, nativeWorkbench: true, startInHistory: true, key: ++intentId})
+        }}] : []),
+        ...(webBrowser() ? [{id: 'web', label: translateMessage('网页对话'), run: openIndependentWeb}] : []),
+        ...(webBrowser() && nativeWebWindow ? [{id: 'web-window', label: translateMessage('独立网页窗口（保留登录）'),
+          run: () => openWebWindow().catch(error => menus.notify?.(error.message))}] : []),
         ...(path ? [{id: 'cleanup', label: '清理工作树', run: () => {
           openNativeWorkbench({entry: 'standalone', cwd: path, nativeWorkbench: true, cleanupOnly: true, key: ++intentId})
         }}] : []),
       ],
-    }), 'multipane: workspace assist action')
+    }), 'qask: workspace assist action')
     scope.effect(() => {
       const unregister = menus.register({
         id: 'multipane.workbench.actions', target: WORKBENCH_MENU_TARGET, order: 100,
-        resolve: ({ runId }: { runId: string }) => {
-          const sidebar = projectWorkbenchSidebar
-          const entry = workbenchMenu?.group.id === runId ? workbenchMenu : undefined
-          const group = entry?.group ?? sidebar?.group(runId)
+        resolve: (value: { runId: string }) => {
+          const { runId } = value
+          const entry = workbenchMenus.get(value)
+          const group = entry?.group
           if (!group) return []
-          const rename = entry?.actions?.rename ?? (!group.archivedAt && sidebar ? () => sidebar.rename(runId) : undefined)
+          const rename = entry.actions?.rename
           const changeArchive = entry?.actions?.setArchived
           const actions = group.deletionPending ? [] : [
             ...(rename ? [{ id: 'rename', label: '重命名', icon: { key: 'workspace.rename' }, run: rename }] : []),
-            ...(changeArchive || (!group.archivedAt && sidebar) ? [{
+            ...(changeArchive ? [{
               id: group.archivedAt ? 'unarchive' : 'archive', label: group.archivedAt ? '恢复' : '归档', icon: { key: 'workspace.archive' },
               failureLabel: group.archivedAt ? '无法恢复组合会话，请重试。' : '无法归档组合会话，请重试。', run: async () => {
                 try {
-                  if (changeArchive) await changeArchive(!group.archivedAt)
-                  else await sidebar?.archive(runId)
+                  await changeArchive(!group.archivedAt)
                 }
                 catch (error) {
                   if (!(error instanceof Error) || !menus.notify) throw error
@@ -631,12 +836,11 @@ export function apply(ctx: any): void {
           }] : actions
         },
       })
-      projectWorkbenchSidebar?.refresh()
       return () => {
         unregister()
-        projectWorkbenchSidebar?.refresh()
+        clearWorkbenchMenus()
       }
-    }, 'multipane: workbench actions')
+    }, 'qask: workbench actions')
   })
 
   const panelInfo = ctx.layout?.panelInfo
@@ -652,33 +856,82 @@ export function apply(ctx: any): void {
         const unsubscribe = selection?.subscribe?.(onSelection)
         onSelection()
         return unsubscribe
-      }, 'multipane: native session selection')
+      }, 'qask: native session selection')
     })
-    ctx.inject?.(['uiSession'], (scope: any) => {
+    ctx.inject?.(['uiSession', 'uiSession.sessionStatus'], (scope: any) => {
       scope.effect(() => {
+        const status: SessionStatusStore = scope.get('uiSession').sessionStatus
+        sessionStatus = status
         function onSessionStatus(): void {
+          const snapshot = status.getSnapshot()
+          for (const [runId, seen] of localReads) {
+            for (const id of seen.keys()) {
+              const state = snapshot.get(id)
+              if (!state?.completionUnread || state.running) seen.delete(id)
+            }
+            if (!seen.size) localReads.delete(runId)
+          }
           updateVisibility()
           refreshWorkbenchCompletionStatus()
         }
-        sessionStatus = scope.get('uiSession')?.sessionStatus
-        const unsubscribe = sessionStatus?.subscribe(onSessionStatus)
+        const unsubscribe = status.subscribe(onSessionStatus)
+        const stopReady = status.readingReady?.subscribe(onSessionStatus)
         onSessionStatus()
         return () => {
-          unsubscribe?.()
+          unsubscribe()
+          stopReady?.()
+          localReads.clear()
+          if (readFrame !== undefined) G.cancelAnimationFrame(readFrame)
+          readFrame = undefined
           sessionStatus = undefined
           onSessionStatus()
         }
-      }, 'multipane: sidebar session status')
+      }, 'qask: native session status')
     })
   }
-  if (G.document?.body && typeof ctx.effect === 'function') {
+  if (G.document?.body && typeof G.MutationObserver === 'function' && typeof G.document.querySelector === 'function' && typeof ctx.effect === 'function') {
     ctx.effect(() => {
       const workspaceList = ctx.get?.('workspaces')?.list
+      const statusDots = sidebarStatusDots(React, primitives.StateDot)
+      // On cold start DSH begins restoring its previous main view when both
+      // catalogs first become ready. Publishing clickable rows before this point
+      // lets that navigation cancel a user's first workbench selection.
+      async function waitForCatalogs(signal: AbortSignal) {
+        const pending = () => [workspaceList, sessionList].filter(list =>
+          list?.getSnapshot?.()?.phase === 'pending' && typeof list.subscribe === 'function')
+        const lists = pending()
+        if (!lists.length) return
+        await new Promise<void>(resolve => {
+          const stops: (() => void)[] = []
+          const finish = () => {
+            clearTimeout(timeout)
+            signal.removeEventListener('abort', finish)
+            for (const stop of stops.splice(0)) stop()
+            resolve()
+          }
+          const check = () => { if (!pending().length) finish() }
+          // A disconnected host should not hide the local workbench list.
+          const timeout = setTimeout(finish, 3000)
+          signal.addEventListener('abort', finish, {once:true})
+          for (const list of lists) stops.push(list.subscribe(check))
+          if (signal.aborted) finish()
+          else check()
+        })
+      }
       const sidebar = mountProjectWorkbenchSidebar({
+        onGroupsLoaded: refreshWorkbenchCompletionStatus,
         async loadGroups(signal) {
+          if (storageRecovery) return []
           const reply = await callHost('comparison.workbenches', { archiveFilter: 'all' }, signal)
-          if (!reply.ok) throw Object.assign(new Error(reply.error.message), { code: reply.error.code })
+          if (!reply.ok) {
+            if (reply.error.code === 'state-recovery-required') {
+              storageRecovery = true
+              return []
+            }
+            throw Object.assign(new Error(reply.error.message), { code: reply.error.code })
+          }
           if (!Array.isArray(reply.value)) throw new Error('无法读取工作台列表。')
+          if (reply.value.length) await waitForCatalogs(signal)
           return reply.value as WorkbenchGroup[]
         },
         openGroup: openWorkbenchGroup,
@@ -687,12 +940,19 @@ export function apply(ctx: any): void {
         openSessionMenu,
         canOpenSessionMenu: () => typeof ctx.get?.('contextMenus')?.open === 'function',
         canOpenGroupMenu,
-        openGroupMenu,
+        openGroupMenu(group, point) {
+          return openGroupMenu(group, point, {
+            rename: () => sidebar.rename(group.id),
+            setArchived: async archived => { if (archived) await sidebar.archive(group.id) },
+          })
+        },
         dissolveGroup: sessionDelete ? openDissolveGroup : undefined,
         pinnedSessionIds: () => workspaceList?.getSnapshot()?.pinnedSessionIds,
         relativeTime: typeof primitives.relativeTime === 'function' ? primitives.relativeTime : undefined,
-        translateTime: locale?.bind?.('workspace'),
+        translateWorkspace: locale?.bind?.('workspace'),
+        renderStatusDots: statusDots?.render,
         language: activeLanguage,
+        workbenchVisible: isWorkbenchVisible,
         activeRunId() {
           if (isWorkbenchVisible() && workbenchIntent) {
             return visibleRuns.get(workbenchIntent.key)
@@ -700,22 +960,7 @@ export function apply(ctx: any): void {
         },
         activeSessionId: () => !isWorkbenchVisible() && panelInfo?.getSnapshot()?.activePanelId === null
           ? activeSession() : undefined,
-        sessionPresentation(sessionId) {
-          const list: SessionList | undefined = sessionList?.getSnapshot()
-          const statuses = sessionStatus?.getSnapshot()
-          const summary = list?.byId?.[sessionId]
-          const status = statuses?.get(sessionId)
-          const subagents = list?.projectionsBySession?.[sessionId]?.values?.subagentCatalog ?? []
-          return {
-            title: summary?.displayTitle || summary?.title,
-            updatedAt: summary?.blank ? undefined : summary?.updatedAt,
-            running: status?.running ?? summary?.running,
-            completionUnread: status?.completionUnread && !viewedWorkbenchCompletions.has(sessionId),
-            pendingInteraction: status?.pendingInteraction?.kind,
-            runningSubagentIds: subagents.filter(child => statuses?.get(child.id)?.running ?? list?.byId?.[child.id]?.running)
-              .map(child => child.id),
-          }
-        },
+        sessionPresentation,
         deleteSession: sessionDelete ? (sessionId) => sessionDelete.open(sessionId) : undefined,
         deleteGroup: sessionDelete ? (runId) => sessionDelete.open(runId, 'group') : undefined,
         async archiveGroup(runId) {
@@ -745,11 +990,12 @@ export function apply(ctx: any): void {
       G.addEventListener?.(WORKBENCHES_CHANGED_EVENT, refresh)
       const foreground = subscribeToForeground(refreshWorkbenchCompletionStatus)
       workbenchCompletionForeground = foreground
+      refreshWorkbenchCompletionStatus()
       const sessionStructure = () => new Map(Object.entries((sessionList?.getSnapshot() as SessionList | undefined)?.byId ?? {})
         .map(([id, session]) => [id, { blank: session.blank, title: session.displayTitle || session.title }]))
       let sessions = sessionStructure()
       const unsubscribeSessions = sessionList?.subscribe?.(() => {
-        sidebar.refreshSessionPresentation()
+        refreshWorkbenchCompletionStatus()
         const next = sessionStructure()
         const changed = next.size !== sessions.size || [...next].some(([id, session]) => {
           const before = sessions.get(id)
@@ -783,10 +1029,11 @@ export function apply(ctx: any): void {
         unsubscribeSessions?.()
         unsubscribeLanguage?.()
         unsubscribeWorkspaces?.()
+        statusDots?.dispose()
         sidebar.dispose()
         if (projectWorkbenchSidebar === sidebar) projectWorkbenchSidebar = undefined
       }
-    }, 'multipane: project workbench rows')
+    }, 'qask: project workbench rows')
   }
   if (panelInfo?.subscribe && typeof ctx.effect === 'function') {
     ctx.effect(() => {
@@ -796,11 +1043,9 @@ export function apply(ctx: any): void {
         const previous = previousPanel
         previousPanel = panel
         if (panel === WEB_PANEL_ID && previous !== WEB_PANEL_ID) {
-          if (!webReturn && (previous === PANEL_ID || (previous === null && releaseNativeMain))) webReturn = workbenchIntent
-          webPreviousPanel = previous
+          webRoute ??= {previousPanel: isWorkbenchVisible(previous) ? null : previous}
         } else if (previous === WEB_PANEL_ID && panel !== WEB_PANEL_ID) {
-          webReturn = undefined
-          webPreviousPanel = null
+          webRoute = undefined
         }
         if (panel === PANEL_ID && previous !== PANEL_ID && !explicitWorkbenchSelection) {
           openNativeWorkbench(releaseNativeMain && workbenchIntent ? workbenchIntent : defaultWorkbenchIntent())
@@ -812,7 +1057,7 @@ export function apply(ctx: any): void {
         refreshWorkbenchCompletionStatus()
       })
       return () => { unsubscribe(); releaseNativeWorkbench() }
-    }, 'multipane: panel selection')
+    }, 'qask: panel selection')
   }
 
   // Only open an automatic comparison while its source is still visible.
@@ -844,11 +1089,20 @@ export function apply(ctx: any): void {
       }
 
       function schedulePoll(): void {
+        if (storageRecovery) {
+          G.clearInterval(interval)
+          interval = undefined
+          intervalDelay = undefined
+          return
+        }
         const inForeground = Boolean(visible) && foreground.isActive()
         const statuses = [...observation.values()]
         const active = waitingForSource || statuses.some(status => status.running === true)
         const now = Date.now()
-        const unknown = !active && statuses.some(status => status.running === undefined)
+        const tracked = Boolean(visible && knownComparisonSources.has(visible)) ||
+          (isWorkbenchVisible() && Boolean(workbenchIntent &&
+            (workbenchIntent.runId || visibleRuns.has(workbenchIntent.key))))
+        const unknown = tracked && !active && statuses.some(status => status.running === undefined)
         unknownSince = unknown ? unknownSince ?? now : undefined
         const remainingGrace = unknownSince === undefined ? 0 : UNKNOWN_NOTIFICATION_GRACE_MS - (now - unknownSince)
         if (inForeground && remainingGrace > 0) {
@@ -861,7 +1115,9 @@ export function apply(ctx: any): void {
           unknownTimer = undefined
         }
         const fast = active || remainingGrace > 0
-        const delay = inForeground ? fast ? ACTIVE_NOTIFICATION_REFRESH_MS : IDLE_NOTIFICATION_REFRESH_MS : undefined
+        const cadence = fast ? ACTIVE_NOTIFICATION_REFRESH_MS
+          : tracked ? TRACKED_NOTIFICATION_REFRESH_MS : IDLE_NOTIFICATION_REFRESH_MS
+        const delay = inForeground ? cadence : undefined
         if (delay === intervalDelay) return
         G.clearInterval(interval)
         interval = delay === undefined ? undefined : G.setInterval(pollNotifications, delay)
@@ -905,13 +1161,13 @@ export function apply(ctx: any): void {
         schedulePoll()
         return (!sameSource && !followsNotice) || [...observation].some(([id, status]) => {
           const before = previous.get(id)
-          return Boolean(before && ((before.running === true && status.running === false) ||
+          return Boolean(before && (before.running !== status.running ||
             (!before.completionUnread && status.completionUnread)))
         })
       }
 
       function requestPoll(queueAfterRead = false): void {
-        if (!visible || !foreground.isActive() || controller.signal.aborted) return
+        if (storageRecovery || !visible || !foreground.isActive() || controller.signal.aborted) return
         if (!queueAfterRead && activeRead && activeReadSource === visible) return
         requested = true
         requestedSource = visible
@@ -949,10 +1205,19 @@ export function apply(ctx: any): void {
           const reply = await callHost('comparison.notifications', { sourceSessionId, since: cursors.get(sourceSessionId), summaryOnly: true }, signal)
           const stillVisible = foreground.isActive() && visibleSource() === sourceSessionId && visibilityVersion === version &&
             panelInfo.getSnapshot().activePanelId === panel && workbenchIntent?.key === priorIntentKey
-          if (!reply.ok || signal.aborted || !stillVisible) return
+          if (!reply.ok) {
+            if (reply.error.code === 'state-recovery-required') {
+              storageRecovery = true
+              schedulePoll()
+            }
+            return
+          }
+          if (signal.aborted || !stillVisible) return
           const notice = reply.value?.run
-          const canOpen = notice?.sourceSessionId === sourceSessionId && notice.phase !== 'cancelled' &&
-            typeof notice.id === 'string' && Date.parse(notice.createdAt) >= since && !handledNotifications.has(notice.id)
+          const knownNotice = notice?.sourceSessionId === sourceSessionId && typeof notice.id === 'string'
+          if (knownNotice) knownComparisonSources.add(sourceSessionId)
+          const canOpen = knownNotice && notice.phase !== 'cancelled' &&
+            Date.parse(notice.createdAt) >= since && !handledNotifications.has(notice.id)
           // The source composer can still restore its panel while the tool turn ends.
           // Wait for the source boundary unless there is already a choice or error the user can act on.
           const waitsForBoundary = notice && !notice.gitSetupRequired && (notice.phase === 'waiting_source' ||
@@ -965,7 +1230,7 @@ export function apply(ctx: any): void {
           if (canOpen) {
             // The source can briefly disappear as this same conversation mounts in the workbench.
             openingNotice = { source: sourceSessionId, runId: notice.id }
-            openComparison(sourceSessionId, notice.id, false, true)
+            openComparison(sourceSessionId, notice.id, false, {freshLaunch: true})
           }
         } finally {
           activeRead = undefined
@@ -986,6 +1251,11 @@ export function apply(ctx: any): void {
         trackVisibility()
       })
       updateVisibility = () => { if (trackVisibility()) requestPoll(true) }
+      function onWorkbenchActivity(): void {
+        trackVisibility()
+        requestPoll(true)
+      }
+      G.addEventListener?.(WORKBENCHES_CHANGED_EVENT, onWorkbenchActivity)
       const unsubscribeSessions = sessionList.subscribe?.(updateVisibility)
       trackVisibility()
       void pollNotifications()
@@ -995,15 +1265,74 @@ export function apply(ctx: any): void {
         G.clearTimeout(unknownTimer)
         G.clearInterval(interval)
         unsubscribeSessions?.()
+        G.removeEventListener?.(WORKBENCHES_CHANGED_EVENT, onWorkbenchActivity)
         foreground.dispose()
         updateVisibility = () => {}
       }
-    }, 'multipane: comparison notifications')
+    }, 'qask: comparison notifications')
   }
 
   function SidebarGlyph({ size = 16 }: { size?: number }): any {
     return h('img', { src: BRAND_ICON_URL, alt: '', 'aria-hidden': true, width: size, height: size,
       draggable: false, style: { display: 'block', flexShrink: 0 } })
+  }
+
+  function RecoveredWorkbenches({openBackups}: {openBackups(): void}): any {
+    const [result, setResult] = React.useState<{ groups?: RecoveredWorkbench[]; error?: string } | undefined>(undefined)
+    const [error, setError] = React.useState('')
+    const [revision, setRevision] = React.useState(0)
+    const [sessions, setSessions] = React.useState<SessionList | undefined>(() => sessionList?.getSnapshot())
+    React.useEffect(() => sessionList?.subscribe?.(() => setSessions(sessionList.getSnapshot())), [sessionList])
+    React.useEffect(() => {
+      const refresh = () => setRevision(value => value + 1)
+      G.addEventListener?.(WORKBENCHES_CHANGED_EVENT, refresh)
+      return () => G.removeEventListener?.(WORKBENCHES_CHANGED_EVENT, refresh)
+    }, [])
+    React.useEffect(() => {
+      const controller = new G.AbortController()
+      const signal = G.AbortSignal?.any && G.AbortSignal?.timeout
+        ? G.AbortSignal.any([controller.signal, G.AbortSignal.timeout(35_000)]) : controller.signal
+      setResult(undefined)
+      setError('')
+      void callHost('comparison.workbench.recovered', {}, signal).then(reply => {
+        if (controller.signal.aborted) return
+        if (reply.ok && Array.isArray(reply.value)) setResult({ groups: reply.value })
+        else if (!reply.ok && reply.error.code !== 'not-found') setResult({ error: reply.error.message })
+      })
+      return () => controller.abort()
+    }, [revision])
+    if (!result?.groups?.length && !result?.error) return null
+
+    const title = '从原生会话恢复'
+    return h('section', { className: 'dsh-workbench-groups', 'aria-label': title },
+      h('h3', null, title),
+      result.error ? h('div', null,
+        h('p', {role: 'alert'}, result.error),
+        h('button', {type: 'button', className: 'dsh-multipane__button', onClick: () => setRevision(value => value + 1)}, '重试')) :
+        h('div', null,
+          h('p', null, '原工作台记录缺失。可打开已核对的原生会话。'),
+          h('button', {type: 'button', className: 'dsh-multipane__button', onClick: openBackups}, '查看数据备份')),
+      error && h('p', {role: 'alert'}, error),
+      result.groups && h('ul', {className: 'dsh-workbench-groups__list'}, ...result.groups.map(group => {
+        const first = group.members[0]
+        const created = first && new Date(first.createdAt)
+        return h('li', {key: group.id},
+          h('details', {open: true},
+            h('summary', null, group.sourceCwd ?? '来源目录待核对',
+              created && Number.isFinite(created.getTime()) && h('time', {className: 'dsh-workbench-groups__date',
+                dateTime: created.toISOString()}, ' · ', created.toLocaleString(activeLanguage()))),
+            h('ul', {className: 'dsh-workbench-groups__members'}, ...group.members.map(member => {
+              const session = sessions?.byId?.[member.sessionId]
+              const label = session?.displayTitle || session?.title || member.sessionId
+              return h('li', {key: member.sessionId, className: 'dsh-workbench-groups__row'},
+                h('button', {type: 'button', className: 'dsh-multipane__button dsh-workbench-groups__name',
+                  title: label, 'aria-label': translateMessage('打开会话 {0}', label), disabled: !canOpenSession(),
+                  onClick: () => {
+                    if (!openNativeSession(member.sessionId)) setError('无法打开此会话，请在 DSH 会话列表中重试。')
+                  }}, h('span', null, label)),
+                member.archived && h('span', {className: 'dsh-workbench-groups__archive-status'}, '已归档'))
+            }))))
+      })))
   }
 
   function Workbench(props: WorkbenchProps): any {
@@ -1013,7 +1342,7 @@ export function apply(ctx: any): void {
       if (workbenchIntent) setIntent(workbenchIntent)
       else workbenchIntent = intent
       workbenchListeners.add(setIntent)
-      return () => { workbenchListeners.delete(setIntent) }
+      return () => { workbenchListeners.delete(setIntent); clearWorkbenchMenus() }
     }, [])
     if (!intent) return null
     if (intent.entry === 'task' && typeof props.useSessions === 'function') {
@@ -1040,6 +1369,16 @@ export function apply(ctx: any): void {
       },
       onOpen: openComparison, onVisibleSession: setVisibleComparisonSession, onVisibleRun: setVisibleRun,
       onOpenGroup: openWorkbenchGroup, onOpenSession: openNativeSession,
+      renderRecoveredWorkbenches: (openBackups: () => void) => h(RecoveredWorkbenches, {openBackups}),
+      onReadOnlyRun: (cwd: string, runId: string) =>
+        openNativeWorkbench({entry: 'standalone', cwd, runId, nativeWorkbench: true, key: ++intentId}),
+      onReturnReview: (origin: ComparisonRun, reviewFeedback: ReviewFeedback) => {
+        if (workbenchIntent?.key !== intent.key) return
+        const shared = {runId: origin.id, reviewFeedback, nativeWorkbench: true as const, key: ++intentId}
+        openNativeWorkbench(origin.entry === 'standalone'
+          ? {...shared, entry: 'standalone', cwd: origin.sourceCwd}
+          : {...shared, entry: 'task', sourceSessionId: origin.sourceSessionId})
+      },
       onStandalone: (cwd: string) => openStandalone(cwd, true),
       sourceTitle,
       onStandaloneRun: (runId: string) => {
@@ -1047,15 +1386,35 @@ export function apply(ctx: any): void {
           workbenchIntent = { ...workbenchIntent, runId: runId || undefined }
         }
       },
-      onWeb: webBrowser() ? (runId: string, view: ComparisonWebReturnView) => openWeb(intent, runId, view) : undefined,
-      onWebSitesSaved: WebChatWorkbench.updateSites,
+      onWeb: webBrowser() ? (runId: string, view: ComparisonWebReturnView, material?: WebProjectMaterial) => {
+        if (workbenchIntent?.key !== intent.key) return
+        const visible = visibleRuns.get(intent.key)
+        if (visible && visible !== runId) return
+        openWeb({origin: {...workbenchIntent, runId: runId || undefined, continueRoute: undefined, webReturnView: view}, material})
+      } : undefined,
+      onReviewDraftHandled: () => {
+        if (workbenchIntent?.key === intent.key) workbenchIntent = { ...workbenchIntent, reviewFeedback: undefined }
+      },
+      onWebSitesSaved: webPanels.updateSites,
       onExit: () => intent.entry === 'task' ? exitTaskWorkbench(intent.sourceSessionId) : closeNativeWorkbench(),
     })
   }
 
   function WebEntry(): any {
     useWorkbenchLanguage()
-    return h(WebChatWorkbench, { onBack: backFromWeb, standalone: !webReturn })
+    const [route, setRoute] = React.useState(() => webRoute)
+    React.useEffect(() => {
+      webListeners.add(setRoute)
+      setRoute(webRoute)
+      return () => { webListeners.delete(setRoute) }
+    }, [])
+    const scope = route?.origin?.runId
+    return h(webPanels.get(scope), {
+      key: scope ?? 'standalone-web',
+      onBack: () => backFromWeb(route),
+      projectMaterial: route?.origin?.runId ? route.material : undefined,
+      standalone: !route?.origin,
+    })
   }
 
   ctx.slots.inject(SLOT, () => ctx.slots.register({

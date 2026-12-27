@@ -19,7 +19,9 @@ export function missingSession(): ComparisonError {
 }
 
 /** DSH diagnostics and RemoteError details can contain paths or provider data. */
-export function mapDshHostError(error: unknown): ComparisonError | undefined {
+function knownDshError(error: unknown): ComparisonError | undefined {
+  const modelError = dshModelConfigError(error)
+  if (modelError) return modelError
   if (!error || typeof error !== 'object') return
   const host = error as { name?: unknown; code?: unknown; isDSHRemoteError?: unknown }
   if (host.name === 'SessionQueryError' && host.code === 'SESSION_QUERY_SESSION_NOT_FOUND') return missingSession()
@@ -31,4 +33,11 @@ export function mapDshHostError(error: unknown): ComparisonError | undefined {
     case 'session/agent-busy':
     case 'session/writer-held': return new ComparisonError('session-busy', '此会话正在使用中，请稍后重试。', 409)
   }
+}
+
+export function mapDshHostError(error: unknown): ComparisonError {
+  const known = knownDshError(error)
+  if (known) return known
+  console.warn('[请外援] unexpected host error:', error instanceof Error ? error.message : String(error))
+  return new ComparisonError('internal', '请外援在本机处理请求时出错。请重试，若仍失败，请重新打开工作台。', 500)
 }

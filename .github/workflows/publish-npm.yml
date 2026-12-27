@@ -8,7 +8,7 @@ on:
         required: true
         type: choice
         default: dsh-qask
-        options: [dsh-qask, pi-qask-workbench]
+        options: [dsh-qask, pi-qask]
       version:
         description: Exact version in the selected package.json
         required: true
@@ -40,7 +40,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-      PLUGIN: ${{ inputs.package == 'pi-qask-workbench' && 'pi-plugin' || 'dsh-plugin' }}
+      PLUGIN: ${{ inputs.package == 'pi-qask' && 'pi-plugin' || 'dsh-plugin' }}
       PACKAGE: ${{ inputs.package }}
       EXPECTED_VERSION: ${{ inputs.version }}
     outputs:
@@ -64,6 +64,13 @@ jobs:
         run: |
           bash .github/scripts/verify-linux-package.sh "$PLUGIN" "$RUNNER_TEMP/packages"
           echo "filename=$(basename "$RUNNER_TEMP"/packages/*.tgz)" >> "$GITHUB_OUTPUT"
+      - name: Match the DSH package to the desktop smoke test
+        if: inputs.package == 'dsh-qask' && (inputs.publish || inputs.github_release)
+        run: |
+          tar -xzf "$RUNNER_TEMP/packages/$FILENAME" -C "$RUNNER_TEMP"
+          node dsh-plugin/scripts/desktop-validation.mjs "$RUNNER_TEMP/package"
+        env:
+          FILENAME: ${{ steps.pack.outputs.filename }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ steps.pack.outputs.filename }}

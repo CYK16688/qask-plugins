@@ -1,14 +1,14 @@
 /** Pure validation and settings parsing for the comparison workflow. Extracted from
  * comparison.ts so the service owns only orchestration. No store/host/native access. */
-import { isAbsolute, relative, sep } from 'node:path'
-import { realpath } from 'node:fs/promises'
+import { isAbsolute } from 'node:path'
+import { containsPath as within } from './path-utils.js'
+export { within }
 import { LAYOUT_PRESET_LIST, type LayoutPreset } from './layout.js'
-import { listWorktrees } from './worktree.js'
 import { validComparisonBranchPrefix, validComparisonWorktreeTemplate } from './comparison-snapshot.js'
 import { ComparisonError } from './comparison-helpers.js'
 import { agentAutoLayoutValues, defaultWorktreePreferences, normalizeAgentAutoLayout } from './comparison-settings.js'
 import type { ComparisonDatabase, ComparisonLayoutModelRevision } from './comparison-store.js'
-import type { ComparisonLayoutModelChange, ComparisonResult, ComparisonRun, ComparisonRoute,
+import type { ComparisonLayoutModelChange, ComparisonLaunchDirty, ComparisonResult, ComparisonRun, ComparisonRoute,
   ComparisonSettings, ComparisonSlot, ComparisonStandaloneSlot, ComparisonWorkspaceChoice } from './comparison-types.js'
 import type { ComparisonSnapshot } from './comparison-snapshot.js'
 
@@ -36,6 +36,9 @@ export function layoutModelChanges(value: unknown): ComparisonLayoutModelChange[
   if (!Array.isArray(value) || value.length > limit) throw new ComparisonError('bad-request', '布局模型设置无效。')
   const changed = new Set<string>()
   return value.map(change => {
+    if (!change || typeof change !== 'object' || Array.isArray(change)) {
+      throw new ComparisonError('bad-request', '布局模型设置无效。')
+    }
     const layout = requireLayout(change?.layout)
     const index: unknown = change?.index
     if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0 || index >= layout.count || changed.has(`${layout.id}:${index}`)) {
@@ -112,20 +115,6 @@ export function assertWorkspaceMode(choice: ComparisonWorkspaceChoice | undefine
   }
 }
 
-export function within(root: string, path: string): boolean {
-  const offset = relative(root, path)
-  return offset === '' || (offset !== '..' && !offset.startsWith('..' + sep) && !isAbsolute(offset))
-}
-
-export async function registeredWorktrees(root: string, {includeRoot = false} = {}) {
-  const trees = await listWorktrees(root)
-  const paths = await Promise.all(trees.map(async tree => {
-    const path = await realpath(tree.path).catch(() => undefined)
-    return path && (includeRoot || path !== root) && !path.split(sep).includes('.qask-recycle') ? {path, branch: tree.branch} : undefined
-  }))
-  return paths.filter((tree): tree is NonNullable<typeof tree> => tree !== undefined)
-}
-
 export function routeBaseline(run: ComparisonRun, route: Pick<ComparisonRoute, 'workspace' | 'workspaceSnapshot'>,
   result?: Pick<ComparisonResult, 'workspaceBaseline'>): ComparisonSnapshot | undefined {
   if (result?.workspaceBaseline) return result.workspaceBaseline as ComparisonSnapshot
@@ -169,13 +158,17 @@ export function directorySetting(value: unknown, label: string): string | undefi
   return value.trim()
 }
 
-export function validateComparisonSettings(raw: unknown): ComparisonSettings {
+export function validateComparisonSettings(raw: unknown, agentModelFallback = false): ComparisonSettings {
   const value = raw as ComparisonSettings
-  if (!value || !['manual', 'explicit', 'proactive'].includes(value.automatic) || !Array.isArray(value.presets) || value.presets.length > 20) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      !['manual', 'explicit', 'proactive'].includes(value.automatic) || !Array.isArray(value.presets) || value.presets.length > 20) {
     throw new ComparisonError('bad-request', '方案对比设置无效。')
   }
-  const presets = value.presets.map(p => ({ id: text(p?.id, '预设标识', 80), name: text(p?.name, '预设名称', 80),
-    mode: p.mode, slots: parseSlots(p.slots, false, 5), testCommand: command(p.testCommand) }))
+  const presets = value.presets.map(p => {
+    if (!p || typeof p !== 'object' || Array.isArray(p)) throw new ComparisonError('bad-request', '方案对比设置无效。')
+    return { id: text(p.id, '预设标识', 80), name: text(p.name, '预设名称', 80),
+      mode: p.mode, slots: parseSlots(p.slots, false, 5), testCommand: command(p.testCommand) }
+  })
   if (new Set(presets.map(p => p.id)).size !== presets.length || presets.some(p => p.mode !== 'plan' && p.mode !== 'trial')) {
     throw new ComparisonError('bad-request', '预设名称重复或运行方式无效。')
   }
@@ -187,7 +180,7 @@ export function validateComparisonSettings(raw: unknown): ComparisonSettings {
   const defaultPresetId = presetId(value.defaultPresetId, '默认预设')
   const standalonePresetId = presetId(value.standalonePresetId ?? defaultPresetId, '独立启动预设')
   const taskPresetId = presetId(value.taskPresetId ?? defaultPresetId, '任务内预设')
-  if (value.automatic === 'proactive' && !taskPresetId) throw new ComparisonError('bad-request', '允许主动发起前，请先选择任务内预设。')
+  if (value.automatic === 'proactive' && !taskPresetId && !agentModelFallback) throw new ComparisonError('bad-request', '允许主动发起前，请先选择任务内预设。')
   function choice<T extends string>(candidate: unknown, fallback: T, allowed: readonly T[], label: string): T {
     if (candidate === undefined) return fallback
     if (typeof candidate !== 'string' || !allowed.includes(candidate as T)) throw new ComparisonError('bad-request', label + '无效。')
@@ -228,4 +221,19 @@ export function validateComparisonSettings(raw: unknown): ComparisonSettings {
     defaultStartFrom, defaultLayout, agentAutoLayout, worktree,
     ...(standaloneWorktree === undefined ? {} : {standaloneWorktree}),
     collapseUnselected: value.collapseUnselected ?? true, remindWorktreeCleanup: value.remindWorktreeCleanup ?? false }
+}
+
+/** The user's or agent's answer to a dirty source checkout; commit details are optional for agents. */
+export function comparisonLaunchDirty(value: unknown): ComparisonLaunchDirty | undefined {
+  if (value === undefined) return undefined
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new ComparisonError('bad-request', '请选择如何处理原目录的未提交改动。')
+  const answer = value as {choice?: unknown; commit?: unknown}
+  if (answer.choice !== 'commit' && answer.choice !== 'head') throw new ComparisonError('bad-request', '请选择如何处理原目录的未提交改动。')
+  if (answer.commit === undefined) return {choice: answer.choice}
+  if (!answer.commit || typeof answer.commit !== 'object' || Array.isArray(answer.commit)) throw new ComparisonError('bad-request', '请重新核对要提交的改动，并重新填写提交信息。')
+  const commit = answer.commit as {fingerprint?: unknown; message?: unknown}
+  if (typeof commit.message !== 'string' || typeof commit.fingerprint !== 'string') {
+    throw new ComparisonError('bad-request', '请重新核对要提交的改动，并重新填写提交信息。')
+  }
+  return {choice: answer.choice, commit: {fingerprint: commit.fingerprint, message: commit.message}}
 }

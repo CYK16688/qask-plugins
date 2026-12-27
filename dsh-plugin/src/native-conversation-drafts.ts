@@ -1,4 +1,4 @@
-import type { ComparisonRun } from './comparison-types.js'
+import type { ComparisonRun } from '../../workbench-core/src/comparison-types.js'
 
 const G: any = globalThis
 type SemanticDraft = string | {text: string; references: unknown[]; quotes?: unknown[]; command?: unknown}
@@ -14,6 +14,29 @@ function hasContent(draft: SemanticDraft): boolean {
   return typeof draft === 'string' ? Boolean(draft) : Boolean(draft.text || draft.references.length || draft.quotes?.length || draft.command)
 }
 
+function removeStoredDraft(key: string): void {
+  try { G.localStorage?.removeItem(key) } catch { /* Storage may be disabled. */ }
+}
+
+function readStoredDraft(key: string, removeCorrupt = false): unknown {
+  let raw: string | null | undefined
+  try { raw = G.localStorage?.getItem(key) } catch { return undefined }
+  if (raw === null || raw === undefined) return raw
+  try { return JSON.parse(raw) ?? undefined } catch {
+    if (removeCorrupt) removeStoredDraft(key)
+    return undefined
+  }
+}
+
+function writeStoredDraft(key: string, value: unknown): boolean {
+  try {
+    const storage = G.localStorage
+    if (!storage) return false
+    storage?.setItem(key, JSON.stringify(value))
+    return true
+  } catch { return false }
+}
+
 /** Bridge workbench drafts to DSH's retained conversation bindings. */
 export function createNativeConversationDrafts(ctx: any) {
   function nativeInput(sessionId: string): any {
@@ -23,10 +46,12 @@ export function createNativeConversationDrafts(ctx: any) {
   function nativeInputSending(phase: string): boolean {
     return phase === 'adjudicating' || phase === 'sending' || phase === 'submitting'
   }
+  const volatileRounds = new Map<string, RoundDrafts>()
   const nativeDraftLeases = new Map<string, () => void>()
   let disposed = false
   ctx.effect?.(() => () => {
     disposed = true
+    volatileRounds.clear()
     for (const release of nativeDraftLeases.values()) release()
   }, 'multipane: retained native drafts')
   function preserveNativeDraft(sessionId: string): boolean {
@@ -77,9 +102,8 @@ export function createNativeConversationDrafts(ctx: any) {
   // per-session Conversation store. Retain unknown versions or unreadable state.
   const nativeDraftKey = (sessionId: string) => 'dsh.conversation.' + sessionId
   function storedNativeDraft(sessionId: string): Record<string, unknown> | null | undefined {
-    const raw = G.localStorage?.getItem(nativeDraftKey(sessionId))
-    if (raw === null || raw === undefined) return raw
-    const saved: unknown = JSON.parse(raw)
+    const saved = readStoredDraft(nativeDraftKey(sessionId))
+    if (saved === null) return null
     if (typeof saved === 'object' && saved && 'draft' in saved) return saved as Record<string, unknown>
   }
   function readNativeDraft(sessionId: string): 'empty' | 'present' | 'busy' | 'unknown' {
@@ -104,10 +128,25 @@ export function createNativeConversationDrafts(ctx: any) {
   // from a stale view after the target has already sent or cleared the draft.
   const roundKey = (runId: string) => 'dsh-qask.round-drafts.' + runId
   function pendingRound(runId: string, decisionId: string): RoundDrafts {
-    const raw = G.localStorage?.getItem(roundKey(runId))
-    const pending = raw && JSON.parse(raw)
-    return pending?.decisionId === decisionId && pending.routes && typeof pending.routes === 'object'
-      ? {...pending, delivered: pending.delivered ?? {}} : {decisionId, routes: {}, delivered: {}}
+    const saved = volatileRounds.get(runId) ?? readStoredDraft(roundKey(runId), true)
+    const pending: RoundDrafts = { decisionId, routes: Object.create(null), delivered: Object.create(null) }
+    if (!saved || typeof saved !== 'object' || !('decisionId' in saved) || saved.decisionId !== decisionId) return pending
+    if ('routes' in saved && saved.routes && typeof saved.routes === 'object') {
+      for (const [id, route] of Object.entries(saved.routes)) {
+        if (route && typeof route.sourceSessionId === 'string' && semanticDraft(route.draft)) pending.routes[id] = route
+      }
+    }
+    if ('delivered' in saved && saved.delivered && typeof saved.delivered === 'object') {
+      for (const [id, source] of Object.entries(saved.delivered)) {
+        if (typeof source === 'string') pending.delivered[id] = source
+      }
+    }
+    return pending
+  }
+
+  function saveRound(runId: string, round: RoundDrafts): void {
+    if (writeStoredDraft(roundKey(runId), round)) volatileRounds.delete(runId)
+    else volatileRounds.set(runId, round)
   }
 
   function captureRoundDrafts(run: ComparisonRun, decisionId: string, routeIds?: readonly string[]): void {
@@ -126,9 +165,9 @@ export function createNativeConversationDrafts(ctx: any) {
       if (state && (state.queue?.length || !['plain', 'claimed'].includes(state.phase))) {
         throw Object.assign(new Error(`「${route.title}」正在处理输入，请稍后再开始新一轮。`), {sessionId: route.sessionId})
       }
-      // rc.5 exposes the semantic document on its input shell; the string in
-      // InputState alone loses quote data, command chips and file references.
-      input?.actions?.persistDraft?.()
+      // Persist the semantic document. InputState text alone loses quote data,
+      // command chips and file references.
+      try { input?.actions?.persistDraft?.() } catch { /* The live semantic snapshot may still be available. */ }
       const stored = storedNativeDraft(route.sessionId)
       const draft = input?.draftSnapshot ?? stored?.draft
       if (draft !== undefined ? !semanticDraft(draft) : state?.draft || stored !== null) {
@@ -136,7 +175,7 @@ export function createNativeConversationDrafts(ctx: any) {
       }
       pending.routes[route.id] = {sourceSessionId: route.sessionId, draft: draft ?? ''}
     }
-    if (Object.keys(pending.routes).length) G.localStorage.setItem(roundKey(run.id), JSON.stringify(pending))
+    if (Object.keys(pending.routes).length) saveRound(run.id, pending)
   }
 
   function restoreRoundDrafts(run: ComparisonRun, routeIds?: readonly string[]): void {
@@ -163,26 +202,30 @@ export function createNativeConversationDrafts(ctx: any) {
         const input = nativeInput(binding.sessionId)
         const live = input?.state?.getSnapshot?.()
         const stored = storedNativeDraft(binding.sessionId)
-        const current = input?.draftSnapshot ?? stored?.draft ?? ''
-        if (!semanticDraft(current)) throw new Error(`无法读取「${target.title}」的新会话草稿，请重试。`)
-        if (hasContent(draft) && !hasContent(current) && !live?.draft && !live?.attachmentIds?.length && (!live || live.phase === 'plain')) {
+        const current = input?.draftSnapshot ?? stored?.draft
+        if (current === undefined && stored !== null && !live) continue
+        if (current !== undefined && !semanticDraft(current)) throw new Error(`无法读取「${target.title}」的新会话草稿，请重试。`)
+        if (hasContent(draft) && !hasContent(current ?? '') && !live?.draft && !live?.attachmentIds?.length && (!live || live.phase === 'plain')) {
           // Update both the resident shell and the value consumed by a later
           // mount. Keep the previous session's document intact.
           if (input && typeof input.setDraft !== 'function') throw new Error(`无法恢复「${target.title}」的草稿，请重试。`)
-          G.localStorage.setItem(nativeDraftKey(binding.sessionId), JSON.stringify({...stored, draft}))
+          const written = writeStoredDraft(nativeDraftKey(binding.sessionId), {...stored, draft})
           if (input) input.setDraft(draft)
+          else if (!written) continue
         }
       }
       pending.delivered[routeId] = saved.sourceSessionId
       delete pending.routes[routeId]
-      G.localStorage.setItem(roundKey(run.id), JSON.stringify(pending))
+      saveRound(run.id, pending)
     }
   }
   /** Drop the pending draft transfer for a run whose record was permanently removed. */
   function clearRoundDrafts(runId: string): void {
-    try { G.localStorage?.removeItem(roundKey(runId)) } catch { /* Local storage may be unavailable. */ }
+    volatileRounds.delete(runId)
+    removeStoredDraft(roundKey(runId))
   }
-  function discardNativeDraft(sessionId: string): boolean {    try {
+  function discardNativeDraft(sessionId: string): boolean {
+    try {
       const state = readNativeDraft(sessionId)
       if (state !== 'present') return state === 'empty'
       const input = nativeInput(sessionId)
@@ -200,7 +243,7 @@ export function createNativeConversationDrafts(ctx: any) {
       } else {
         const stored = storedNativeDraft(sessionId)
         if (!stored) return false
-        G.localStorage.setItem(nativeDraftKey(sessionId), JSON.stringify({ ...stored, draft: '' }))
+        if (!writeStoredDraft(nativeDraftKey(sessionId), { ...stored, draft: '' })) return false
       }
       return readNativeDraft(sessionId) === 'empty'
     } catch { return false }

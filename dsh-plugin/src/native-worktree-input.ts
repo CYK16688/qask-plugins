@@ -1,4 +1,4 @@
-import type { BroadcastCatalogs } from './broadcast-suggestions.js'
+import type { BroadcastCatalogs } from '../../workbench-ui/src/broadcast-suggestions.js'
 
 interface SkillCandidate {name: string; description?: string}
 interface SkillMenu {
@@ -6,8 +6,9 @@ interface SkillMenu {
   subscribe(listener: () => void): () => void
 }
 
-const SKILL_QUERY_TIMEOUT_MS = 10_000
+const QUERY_TIMEOUT_MS = 10_000
 const NATIVE_SKILL_WAIT_MS = 500
+const PREPARATION_TTL_MS = 15_000
 
 function waitFor<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -67,6 +68,7 @@ export function installNativeWorktreeSkills(
 ): () => void {
   const inFlight = new WeakMap<object, Promise<boolean>>()
   const restored = new WeakSet<object>()
+  const preparedUntil = new WeakMap<object, number>()
   const lifetime = new AbortController()
   const unregister = inputTriggers.registerSource({
     trigger: '/', name: 'qask-worktree-skill', order: 3, showGroupTitle: false,
@@ -75,46 +77,54 @@ export function installNativeWorktreeSkills(
       const binding = bindingOf(sessionId)
       const skills = catalogs.skills
       if (!binding || !skills || lifetime.signal.aborted) return []
+      const key = binding.ctx
       const deadline = new AbortController()
       const request = AbortSignal.any([signal, lifetime.signal, deadline.signal])
-      const timeout = setTimeout(() => deadline.abort(), SKILL_QUERY_TIMEOUT_MS)
+      const timeout = setTimeout(() => deadline.abort(), QUERY_TIMEOUT_MS)
       try {
-        let opening = inFlight.get(binding)
-        if (!opening) {
+        let opening = inFlight.get(key)
+        if (!opening && (preparedUntil.get(key) ?? 0) <= Date.now()) {
           // A new query can share the restoration even after the old query is cancelled.
           const restoreDeadline = new AbortController()
           const preparation = AbortSignal.any([lifetime.signal, restoreDeadline.signal])
-          const restoreTimeout = setTimeout(() => restoreDeadline.abort(), SKILL_QUERY_TIMEOUT_MS)
+          const restoreTimeout = setTimeout(() => restoreDeadline.abort(), QUERY_TIMEOUT_MS)
           opening = waitFor(Promise.resolve().then(() => {
             preparation.throwIfAborted()
             return prepare(sessionId, preparation)
           }), preparation).then((success) => {
-            if (success && !preparation.aborted) restored.add(binding)
-            return success
-          }, failure => {
-            if (preparation.aborted) return false
-            throw failure
+            preparation.throwIfAborted()
+            if (success) restored.add(key)
+            preparedUntil.set(key, Date.now() + PREPARATION_TTL_MS)
+            return true
+          }).catch(() => {
+            preparedUntil.delete(key)
+            return false
           }).finally(() => {
             clearTimeout(restoreTimeout)
-            inFlight.delete(binding)
+            inFlight.delete(key)
           })
-          inFlight.set(binding, opening)
+          inFlight.set(key, opening)
         }
-        await waitFor(opening, request)
+        if (opening && !await waitFor(opening, request)) return []
         request.throwIfAborted()
-        if (!restored.has(binding) || bindingOf(sessionId) !== binding) return []
+        if (!restored.has(key) || bindingOf(sessionId)?.ctx !== key) return []
         const [response, existing] = await Promise.all([
           waitFor(skills.list({sessionId, query}, request), request),
           nativeSkillNames(inputTriggers.sessionOf(binding.ctx).menu, request),
         ])
         request.throwIfAborted()
-        if (!response.ok || bindingOf(sessionId) !== binding) return []
+        if (!response.ok) {
+          preparedUntil.delete(key)
+          return []
+        }
+        if (bindingOf(sessionId)?.ctx !== key) return []
         const matches = rankByName ? rankByName(response.value.skills, query)
           : response.value.skills.filter(skill => skill.name.toLowerCase().includes(query.toLowerCase()))
         return matches.filter(skill => !existing.has(skill.name))
       } catch (failure) {
         signal.throwIfAborted()
         if (request.aborted) return []
+        preparedUntil.delete(key)
         throw failure
       } finally {
         clearTimeout(timeout)
@@ -122,6 +132,47 @@ export function installNativeWorktreeSkills(
       }
     },
     onPick: ({candidate}) => ({text: `/${candidate.name} `}),
+  })
+  return () => { lifetime.abort(); unregister() }
+}
+
+/** The 0.3 reference source owns formatting, folder traversal and the actual
+ * pick. On an explicit @ query, restore a retired checkout and re-run that
+ * source once. Reading history never triggers reconstruction. */
+export function installNativeWorktreeReferences(
+  triggers: {
+    sessionOf(ctx: object): {refreshOpenMenu(): void}
+    registerSource(source: {
+      trigger: '@'; name: string; showGroupTitle: false
+      candidates(session: {sessionId: string}, request: {signal: AbortSignal}): Promise<never[]>
+      onPick(): never
+    }): () => void
+  },
+  bindingOf: (sessionId: string) => {ctx: object} | undefined,
+  prepare: (sessionId: string, signal: AbortSignal) => Promise<boolean>,
+): () => void {
+  const active = new WeakMap<object, Promise<boolean>>()
+  const lifetime = new AbortController()
+  const unregister = triggers.registerSource({
+    trigger: '@', name: 'qask-worktree-reference', showGroupTitle: false,
+    async candidates({sessionId}, {signal}) {
+      signal.throwIfAborted()
+      const ctx = bindingOf(sessionId)?.ctx
+      if (!ctx || lifetime.signal.aborted) return []
+      let opening = active.get(ctx)
+      if (!opening) {
+        const run = AbortSignal.any([lifetime.signal, AbortSignal.timeout(QUERY_TIMEOUT_MS)])
+        opening = waitFor(prepare(sessionId, run), run).catch(() => false)
+          .finally(() => active.delete(ctx))
+        active.set(ctx, opening)
+      }
+      // A superseded query may finish after a different session was mounted.
+      if (await opening && !signal.aborted && !lifetime.signal.aborted && bindingOf(sessionId)?.ctx === ctx) {
+        triggers.sessionOf(ctx).refreshOpenMenu()
+      }
+      return []
+    },
+    onPick() { throw new Error('Worktree preparation has no selectable rows') },
   })
   return () => { lifetime.abort(); unregister() }
 }

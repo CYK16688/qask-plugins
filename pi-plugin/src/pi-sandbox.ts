@@ -348,6 +348,19 @@ if (action === 'mkdir') {
 }
 `
 
+async function rootGitMetadata(workspaceRoot: string): Promise<string[]> {
+  const metadata = join(workspaceRoot, '.git')
+  const info = await lstat(metadata).catch((error) => {
+    if (error.code === 'ENOENT') return undefined
+    throw error
+  })
+  if (!info) return []
+  if ((!info.isDirectory() && !info.isFile()) || (info.isFile() && info.nlink !== 1)) {
+    throw new Error('无法安全保护工作树的 Git 元数据')
+  }
+  return [metadata]
+}
+
 export function createWorkspaceWriteTools({ cwd, workspaceRoot, approve }: {
   cwd: string
   workspaceRoot: string
@@ -374,15 +387,16 @@ export function createWorkspaceWriteTools({ cwd, workspaceRoot, approve }: {
         allowedWrites.push(directory)
       }
     }
+    const metadata = await rootGitMetadata(workspaceRoot)
     try {
       const result = await runSandbox({
-        ...command, args: [...worker, action, file, ...(temporary ? [temporary] : [])], input, signal, allowedWrites,
+        ...command, args: [...worker, action, file, ...(temporary ? [temporary] : [])], input, signal, allowedWrites, metadata,
       })
       if (result.exitCode !== 0) throw new Error('沙箱文件操作失败：' + result.stderr.toString().trim().slice(0, 1000))
       return result.stdout
     } catch (error) {
       if (temporary) await runSandbox({
-        ...command, args: [...worker, 'cleanup', temporary], timeout: 5000, allowedWrites: [temporary],
+        ...command, args: [...worker, 'cleanup', temporary], timeout: 5000, allowedWrites: [temporary], metadata,
       }).catch(() => {})
       throw error
     }

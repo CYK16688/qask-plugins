@@ -1,33 +1,42 @@
 /** DSH compatibility entry. Workflows live in the host-independent core. */
 import { ComparisonService as SharedComparisonService } from '../../workbench-core/src/comparison.js'
+import { ownsSession } from '../../workbench-core/src/comparison-helpers.js'
 import { pendingCheckoutTest } from '../../workbench-core/src/merge-test-checkout.js'
 import type { WorkbenchHostPort } from '../../workbench-core/src/host.js'
+import { defineWorkbenchPolicy } from '../../workbench-core/src/workbench-policy.js'
+import { localWorkbenchRuntime } from '../../workbench-core/src/local-workbench-runtime.js'
 import { createComparisonNative, comparisonAdapterSetting } from './comparison-native.js'
 import { optionalDshService } from './optional-host-service.js'
 import { ComparisonStore } from './comparison-store.js'
+import type { DshWorkbenchStorage } from './workbench-storage.js'
 export { ComparisonError } from '../../workbench-core/src/comparison.js'
 
-export class ComparisonService extends SharedComparisonService {
+export const baseComparisonPolicy = defineWorkbenchPolicy({
+  worktrees: {validateBeforeCreation: true, collectSnapshots: true},
+})
+
+export class ComparisonService extends SharedComparisonService<ComparisonStore> {
   declare readonly native: ReturnType<typeof createComparisonNative>
   readonly workbenchSessionDeletion: ReturnType<typeof createComparisonNative>['workbenchSessionDeletion']
 
-  constructor(readonly ctx: any, options: Omit<ConstructorParameters<typeof SharedComparisonService>[1], 'native' | 'store'> & {
+  constructor(readonly ctx: any, options: Omit<ConstructorParameters<typeof SharedComparisonService<ComparisonStore>>[1], 'native' | 'store' | 'runtime'> & {
     native?: ReturnType<typeof createComparisonNative>
-    store?: SharedComparisonService['store']
-    directWorktreeCleanupOnly?: boolean
-    adoption?: WorkbenchHostPort['adoption']
+    store?: ComparisonStore
+    storage?: DshWorkbenchStorage
   }) {
     const service = (name: string) => optionalDshService(ctx, name)
     const store = options.store ?? new ComparisonStore(undefined, { coordinateProcesses: true })
-    let instance: SharedComparisonService
     const native = options.native ?? createComparisonNative(ctx, async ({sessionId, runId}) => {
-      const run = (await instance.store.read()).runs.find(item => item.id === runId)
-      const route = run?.routes.find(item => item.sessionId === sessionId || item.priorAttempts?.some(attempt => attempt.sessionId === sessionId))
-      return route && {instruction: route.instruction, testCommand: run!.testCommand}
-    }, undefined, async (cwd, command) => pendingCheckoutTest(await instance.store.readMergeTestTargets(), cwd, command))
+      const run = await store.readRunMetadata(runId)
+      if (!run) return
+      const route = run.routes.find(item => ownsSession(item, sessionId))
+      return route && {instruction: route.instruction, testCommand: run.testCommand}
+    }, undefined, async (cwd, command) => pendingCheckoutTest(await store.readMergeTestTargets(), cwd, command), options.storage)
     const host: WorkbenchHostPort = {
-      enableSnapshotCleanup: true,
-      validateWorkbenchGitBeforeCreation: true,
+      // DSH appends an empty replay marker when loading a saved session.
+      // The inherited fork marker carries data and must stay in the history.
+      isSessionResumeMarker: event => event.type === 'session/end-seed' && event.surfaceOp === undefined &&
+        !!event.data && Object.keys(event.data).length === 0,
       subscribeSessionEvents: listener => ctx.on?.('session/event', (session: any, event: any) => {
         if (typeof session?.header?.id === 'string') store.data.run(() => listener(session.header.id, event))
       }),
@@ -39,11 +48,8 @@ export class ComparisonService extends SharedComparisonService {
       },
       get workspaceChanges() { return service('workspaceChanges') },
       get requiresTrialSandbox() { return comparisonAdapterSetting(ctx, 'comparisonNativeTrialSandbox') === true },
-      directWorktreeCleanupOnly: options.directWorktreeCleanupOnly,
-      adoption: options.adoption,
     }
-    super(host, {...options, store, native})
-    instance = this
+    super(host, {...options, policy: options.policy ?? baseComparisonPolicy, store, native, runtime: localWorkbenchRuntime})
     this.workbenchSessionDeletion = native.workbenchSessionDeletion
   }
 }

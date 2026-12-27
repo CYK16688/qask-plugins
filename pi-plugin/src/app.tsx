@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { createBroadcastComposer } from '../../workbench-ui/src/broadcast-composer.js'
+import * as windowAssignments from '../../workbench-ui/src/assignment-dialog.js'
 import { createComparisonWorkbench, type ComparisonOpenIntent } from '../../workbench-ui/src/comparison-client.js'
 import { createSessionDeleteDialog } from '../../workbench-ui/src/session-delete-dialog.js'
 import { WORKBENCHES_CHANGED_EVENT } from '../../workbench-ui/src/workbench-groups.js'
@@ -11,7 +12,7 @@ import { core, fileUpload, request, value, READ_TIMEOUT_MS, readSignal, pollWhil
 import { nativeConflictResolution } from './conflict-resolution.js'
 import { NativeConversation } from './conversation.js'
 import { appendNativeDraft, captureRoundDrafts, discardNativeDraft, preserveNativeDraft, readNativeDraft, restoreRoundDrafts } from './conversation-drafts.js'
-import { piWorkbenchAdoption } from './workbench-adoption.js'
+import { piWorkbenchPolicy } from './workbench-adoption.js'
 import { Approvals } from './approvals.js'
 import { installPiBrowserStorage } from './browser-storage-client.js'
 import { PiProjectSidebar, refreshWorkbenchLists, sessionTitle, type PiSessionRow } from './project-sidebar.js'
@@ -78,7 +79,7 @@ function App() {
   const closingRunRemoved = useRef<number | undefined>(undefined)
   const deleteDialog = useRef<ReturnType<typeof createSessionDeleteDialog> | undefined>(undefined)
   const [Comparison] = useState(() => createComparisonWorkbench(React, {
-    request, NativeConversation, BroadcastComposer, fileUpload,
+    request, NativeConversation, BroadcastComposer, fileUpload, windowAssignments,
     appendNativeDraft, readNativeDraft, preserveNativeDraft, discardNativeDraft,
     captureRoundDrafts, restoreRoundDrafts,
     directoryPicker: () => projectWindow && (async () =>
@@ -88,12 +89,10 @@ function App() {
       refreshWorkbenchLists()
       return project.path
     },
-    workbenchArchiving: true,
-    workbenchCleanupActions: true,
-    keepOtherWindowsOnAdoption: true,
+    policy: piWorkbenchPolicy,
     prepareConflictsWithGit: nativeConflictResolution,
     webSettingsInWorkbench: false,
-    adoption: {...piWorkbenchAdoption, reviewBeforeAdoption: true},
+    reviewBeforeAdoption: true,
     canReviewWorkspaceChanges: () => true,
     reviewWorkspaceChanges: id => { setReviewedSessionId(id); return true },
     dissolveGroup: group => deleteDialog.current?.open(group.id, 'dissolve', group.title),

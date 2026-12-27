@@ -1,5 +1,5 @@
 #define QASK_WEB_TEST 1
-#import "../../src/native/web-workbench.m"
+#import "../../../workbench-core/src/native/web-workbench.m"
 
 static void check(BOOL value, NSString *description) {
     if (!value) { fprintf(stderr,"%s\n",description.UTF8String); exit(1); }
@@ -19,12 +19,31 @@ static id evaluate(WKWebView *web, NSString *js) {
 
 @interface WebWorkbenchFixture : WebWorkbench
 @property(nonatomic,copy) NSString *pausedURL;
+@property(nonatomic) NSUInteger dispatchCount;
 @end
 @implementation WebWorkbenchFixture
 - (void)dispatchPane:(SitePane *)pane text:(NSString *)text completion:(void (^)(NSString *,NSString *))completion {
+    self.dispatchCount++;
     if (![self.pausedURL isEqual:pane.site[@"url"]]) [super dispatchPane:pane text:text completion:completion];
 }
 @end
+
+static void expectBroadcastSaveFailure(WebWorkbenchFixture *app, void (^send)(void)) {
+    NSURL *original = app.broadcastURL;
+    NSURL *missing = [original.URLByDeletingLastPathComponent URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    app.broadcastURL = [missing URLByAppendingPathComponent:original.lastPathComponent];
+    NSUInteger count = app.dispatchCount;
+    NSDictionary *results = app.broadcastResults.copy;
+    NSSet *retry = app.retryRecipients.copy;
+    NSString *draft = app.draft.string.copy;
+    send();
+    check(app.dispatchCount == count && !app.sending,@"an unsaved broadcast must not reach any website");
+    check([app.draft.string isEqual:draft] && [app.broadcastResults isEqual:results] &&
+          (retry ? [app.retryRecipients isEqual:retry] : !app.retryRecipients),
+          @"a save error must retain the draft, completed results and retry selection");
+    check(!app.broadcastWarning.hidden,@"the user must be told why the broadcast was not sent");
+    app.broadcastURL = original;
+}
 
 static void waitForPages(WebWorkbench *app) {
     check(waitUntil(^BOOL{
@@ -77,7 +96,15 @@ int main(int argc, const char *argv[]) {
         check(argc == 4,@"expected data directory, adapter script and local fixture origin");
         [NSApplication sharedApplication]; [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         NSString *code = [NSString stringWithContentsOfFile:@(argv[2]) encoding:NSUTF8StringEncoding error:nil];
+        BOOL restoreLegacy = strcmp(argv[3],"--restore-legacy-broadcast") == 0;
         WebWorkbenchFixture *app = [[WebWorkbenchFixture alloc] initWithDirectory:[NSURL fileURLWithPath:@(argv[1])] adapter:code];
+        if (restoreLegacy) {
+            NSDictionary *settings = [NSDictionary dictionaryWithContentsOfURL:app.settingsURL];
+            NSString *unsentURL = [settings[@"open"] firstObject];
+            NSDictionary *legacy = @{@"version":@1,@"draft":@"旧版草稿",@"retry":@[unsentURL],
+                @"results":@{unsentURL:@{@"status":@"unavailable"}}};
+            check([legacy writeToURL:app.broadcastURL error:nil],@"legacy state could not be seeded");
+        }
         [app applicationDidFinishLaunching:[NSNotification notificationWithName:NSApplicationDidFinishLaunchingNotification object:NSApp]];
         check(waitUntil(^BOOL{return app.ready;}),@"workbench did not initialize");
         if (strcmp(argv[3],"--empty-legacy") == 0) {
@@ -89,11 +116,24 @@ int main(int argc, const char *argv[]) {
         BOOL restoreBroadcast = strcmp(argv[3],"--restore-broadcast") == 0;
         BOOL restoreCompleted = strcmp(argv[3],"--restore-completed") == 0;
         BOOL restoreDraft = strcmp(argv[3],"--restore-draft") == 0;
-        if (restoreBroadcast || restoreCompleted || restoreDraft) {
+        if (restoreLegacy || restoreBroadcast || restoreCompleted || restoreDraft) {
             check(app.visiblePanes.count == 4,@"broadcast websites were not reopened");
             waitForPages(app);
             SitePane *missing = app.visiblePanes[0], *first = app.visiblePanes[1];
             SitePane *login = app.visiblePanes[2], *pending = app.visiblePanes[3];
+            if (restoreLegacy) {
+                check([app.draft.string isEqual:@"旧版草稿"] && !app.draft.editable && app.startButton.enabled,
+                      @"legacy text and recovery context must remain visible");
+                check(!app.retryButton.enabled && !missing.retry.enabled && !missing.recipient.enabled,
+                      @"legacy records without an immutable retry message must not dispatch");
+                [app retry:nil];
+                check(app.dispatchCount == 0,@"legacy recovery must not silently dispatch");
+                [app startNewBroadcast:nil];
+                check([app.draft.string isEqual:@"旧版草稿"] && app.draft.editable && !app.broadcastResults.count && !app.sendButton.enabled,
+                      @"starting a new broadcast must keep legacy text and require a fresh selection");
+                [app.window close];
+                return 0;
+            }
             check(login.recipient.state == NSControlStateValueOff,@"recipient choice was lost");
             if (restoreDraft) {
                 check([app.draft.string isEqual:@"尚未发送的草稿"] && app.sendButton.enabled,@"the unsent draft was lost");
@@ -106,7 +146,8 @@ int main(int argc, const char *argv[]) {
                 app.draft.string = @"尚未发送的草稿";
                 [app textDidChange:nil];
             } else {
-                check([app.draft.string isEqual:@"关闭前的广播"],@"broadcast text was lost");
+                check([app.draft.string isEqual:@"关闭前的广播"] && [app.retryText isEqual:app.draft.string] && !app.draft.editable,
+                      @"the original recovery text must survive restart and be read-only");
                 check([first.status isEqual:@"filled"] && [missing.status isEqual:@"unavailable"],@"settled results were lost");
                 check([pending.status isEqual:@"interrupted"] && pending.retry.hidden,@"an interrupted recipient must require manual review");
                 check(!app.sending && !app.sendButton.enabled && app.retryButton.enabled && missing.retry.enabled,
@@ -116,6 +157,15 @@ int main(int argc, const char *argv[]) {
                 [app broadcast:nil];
                 check([evaluate(first.web,@"document.querySelector('textarea').value") isEqual:@""] &&
                       [evaluate(pending.web,@"document.querySelector('textarea').value") isEqual:@""],@"reopen resent an old draft");
+                [app.layout selectItemWithTag:2]; [app selectLayout:app.layout];
+                check(![app.visiblePanes containsObject:pending] && !app.recoverySites.hidden,
+                      @"an unresolved website hidden by the layout needs a recovery entry");
+                NSMenuItem *reveal;
+                for (NSMenuItem *candidate in app.recoverySites.itemArray)
+                    if ([candidate.representedObject isEqual:pending.site[@"url"]]) reveal = candidate;
+                check(reveal && [NSApp sendAction:reveal.action to:reveal.target from:reveal] && [app.visiblePanes containsObject:pending],
+                      @"the recovery entry must reveal the existing page without changing saved site order");
+                [app.layout selectItemWithTag:6]; [app selectLayout:app.layout];
                 NSMenuItem *failed = recipientItem(app,missing);
                 check([NSApp sendAction:failed.action to:failed.target from:failed] &&
                       missing.recipient.state == NSControlStateValueOff && !app.retryButton.enabled,
@@ -124,6 +174,7 @@ int main(int argc, const char *argv[]) {
                 [pending.recipient performClick:nil];
                 check(app.retryButton.enabled && recipientItem(app,pending).state == NSControlStateValueOn,
                       @"manually selecting the interrupted website must enable targeted retry");
+                app.draft.string = @"试图替换原消息";
                 [app retry:nil];
                 check(waitUntil(^BOOL{return !app.sending;}),@"interrupted-site retry timeout");
                 check([pending.status isEqual:@"filled"] && [evaluate(pending.web,@"document.querySelector('textarea').value") isEqual:@"关闭前的广播"],
@@ -155,6 +206,9 @@ int main(int argc, const char *argv[]) {
         [presetSelection selectItemAtIndex:1]; [defaults addPreset:presetSelection];
         check([defaults.selectedSites.lastObject[@"url"] isEqual:recommendations[0]],@"deleted presets must be available to add again");
         check(!HTTPURL(@"file:///etc/hosts") && !HTTPURL(@"https://me:pass@example.test/"),@"invalid site URI accepted");
+        NSUInteger presetCount = app.sites.count;
+        check([app addSite:@{@"url":@"HTTPS://CHATGPT.COM:443"}] == app.sites[0] && app.sites.count == presetCount,
+              @"equivalent schemes, hosts, default ports and root paths must reuse the existing destination");
         NSString *origin = @(argv[3]);
         NSMutableArray *sites = [NSMutableArray array];
         for (NSString *page in @[@"ready",@"missing",@"login",@"changes"]) {
@@ -189,7 +243,9 @@ int main(int argc, const char *argv[]) {
         [first.recipient performClick:nil];
         check(recipientItem(app,first).state == NSControlStateValueOn,@"the pane checkbox must update the recipient menu");
         app.draft.string=@"原生广播";
-        [app updateControls]; [app broadcast:nil];
+        [app updateControls];
+        expectBroadcastSaveFailure(app, ^{ [app broadcast:nil]; });
+        [app broadcast:nil];
         check(waitUntil(^BOOL{return !app.sending;}),@"broadcast timeout");
         for (SitePane *p in app.panes) fprintf(stderr,"%s: %s\n",[p.site[@"name"] UTF8String],p.feedback.stringValue.UTF8String);
         check([first.status isEqual:@"filled"],@"custom site was not filled");
@@ -202,6 +258,13 @@ int main(int argc, const char *argv[]) {
         evaluate(first.web,@"document.querySelector('textarea').value=''");
         evaluate(changed.web,@"document.querySelector('textarea').value=''");
         check(missing.retry.enabled && !missing.retry.hidden,@"specific retry should be available");
+        check(!first.recipient.enabled && !recipientItem(app,first).enabled,@"a settled recipient cannot be reselected");
+        [app changeMenuRecipient:recipientItem(app,first)];
+        check(![app recipientSelected:first],@"the menu action must reject a settled recipient");
+        NSUInteger dispatchCount = app.dispatchCount;
+        [app sendDraftTo:@[first]];
+        check(app.dispatchCount == dispatchCount && !app.sending,@"the dispatcher must reject a settled recipient");
+        expectBroadcastSaveFailure(app, ^{ [app retryOne:missing.retry]; });
         [app retryOne:missing.retry]; check(waitUntil(^BOOL{return !app.sending;}),@"retry timeout");
         check([missing.status isEqual:@"filled"],@"explicit failure did not retry");
         check([evaluate(first.web,@"document.querySelector('textarea').value") isEqual:@""],@"successful site was retried");
@@ -209,6 +272,17 @@ int main(int argc, const char *argv[]) {
         check([login.status isEqual:@"blocked"],@"single-site retry must not clear other results");
         [login.recipient performClick:nil];
         check(!app.retryButton.enabled && !app.sendButton.enabled,@"completed recipients should not receive duplicate delivery");
+        expectBroadcastSaveFailure(app, ^{ [app startNewBroadcast:nil]; });
+        [app startNewBroadcast:nil];
+        check([app.draft.string isEqual:@"原生广播"] && app.draft.editable && !app.retryRecipients && !app.retryText &&
+              !app.broadcastResults.count && !app.sendButton.enabled,@"new broadcast must copy the draft and clear outcomes and targets");
+        app.draft.string = @"新消息";
+        [app textDidChange:nil];
+        [first.recipient performClick:nil];
+        [app broadcast:nil]; check(waitUntil(^BOOL{return !app.sending;}),@"new broadcast timeout");
+        check([evaluate(first.web,@"document.querySelector('textarea').value") isEqual:@"新消息"] &&
+              [evaluate(missing.web,@"document.querySelector('textarea').value") isEqual:@"原生广播"] &&
+              app.broadcastResults.count == 1,@"the new broadcast must use only its fresh targets and report only its own result");
         [app newBroadcast:nil];
         check(!app.draft.string.length && !app.retryRecipients && !first.status && !login.status && !app.resetButton.enabled,@"clearing the draft must also clear the prior delivery state");
         evaluate(first.web,@"document.cookie='qaskfixture=retained; Max-Age=3600; path=/'; true");
@@ -221,8 +295,8 @@ int main(int argc, const char *argv[]) {
         check([identifier isEqual:saved[@"storeId"]] && [saved[@"open"] isEqual:@[sites[0][@"url"]]],@"persistent profile or saved sites mismatch");
         [app openSelectedSites:order.selectedSites];
         waitForPages(app);
-        login = app.visiblePanes[2]; login.recipient.state = NSControlStateValueOff;
-        [app changeRecipient:login.recipient];
+        login = app.visiblePanes[2];
+        for (SitePane *pane in app.visiblePanes) [app setRecipient:pane selected:pane != login];
         missing = app.visiblePanes[0]; first = app.visiblePanes[1]; changed = app.visiblePanes[3];
         app.pausedURL = changed.site[@"url"];
         app.draft.string = @"关闭前的广播";

@@ -4,7 +4,11 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { mkdir, readFile, realpath, stat } from 'node:fs/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { createNativeProjectWindows, createNativeWebWindow, supportsNativeWindow } from './native-web-window.js'
+import { ComparisonError } from '../../workbench-core/src/comparison-helpers.js'
+import { NativeSessionDeleteError } from '../../workbench-core/src/session-deletion-port.js'
+import { WORKBENCH_API_PREFIX, workbenchApiMethod, workbenchApiPrefix } from '../../workbench-core/src/api-path.js'
+import { createNativeProjectWindows } from './native-project-window.js'
+import { createNativeWebWindow, supportsNativeWindow } from '../../workbench-core/src/native-web-window.js'
 import { mapPiHostError } from './host-errors.js'
 import { readPiAppearance } from './pi-appearance.js'
 import { createHost, type PiWorkbenchRoute } from './host.js'
@@ -27,13 +31,17 @@ const assets = new Map([
   ['icon.svg', 'image/svg+xml'],
 ])
 
+function badRequest(message: string, status = 400) {
+  return Object.assign(new Error(message), { status })
+}
+
 async function readBody(request: IncomingMessage, limit: number) {
   let size = 0
   const chunks: Buffer[] = []
   const body: AsyncIterable<Buffer> = request
   for await (const chunk of body) {
     size += chunk.length
-    if (size > limit) throw Object.assign(new Error('请求内容超出大小限制'), { status: 413 })
+    if (size > limit) throw badRequest('请求内容超出大小限制', 413)
     chunks.push(chunk)
   }
   return Buffer.concat(chunks)
@@ -41,8 +49,10 @@ async function readBody(request: IncomingMessage, limit: number) {
 
 async function objectBody(request: IncomingMessage): Promise<Record<string, unknown>> {
   const bytes = await readBody(request, 1024 * 1024)
-  const value: unknown = JSON.parse(bytes.toString())
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('需要 JSON 对象')
+  let value: unknown
+  try { value = JSON.parse(bytes.toString()) }
+  catch { throw badRequest('请求体不是有效的 JSON') }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw badRequest('需要 JSON 对象')
   return value as Record<string, unknown>
 }
 
@@ -113,7 +123,9 @@ export async function startWorkbench({
         json(response, 404, { ok: false })
         return
       }
-      const isApi = path.startsWith('api/') || path.startsWith('multipane/api/')
+      const relativePathname = '/' + path
+      const workbenchPrefix = workbenchApiPrefix(relativePathname)
+      const isApi = path.startsWith('api/') || workbenchPrefix !== undefined
       if (request.method === 'GET' && !isApi) {
         if (path === '') {
           const sources = "'self' " + origin
@@ -134,19 +146,22 @@ export async function startWorkbench({
         json(response, 403, { ok: false, error: { code: 'forbidden', message: '请求未获授权' } })
         return
       }
-      if (path.startsWith('multipane/api/')) {
-        const handler = handlers.get('/multipane/api')
+      if (workbenchPrefix) {
+        const handler = handlers.get(workbenchPrefix)
         if (!handler) {
           json(response, 404, { ok: false, error: { code: 'not-found', message: '未知操作' } })
           return
         }
-        request.url = '/' + path
+        request.url = relativePathname
         await handler(request, response)
         return
       }
       if (path === 'api/attachment') {
         const sessionId = url.searchParams.get('sessionId')
-        if (sessionId === null) throw new Error('无效的会话、消息或附件 ID')
+        if (typeof sessionId !== 'string' || !sessionId || sessionId === '.' || sessionId === '..' ||
+            /[\\/:*?"<>|\u0000-\u001f]/.test(sessionId)) {
+          throw badRequest('无效的会话、消息或附件 ID')
+        }
         if (!runtime.get(sessionId)) runtime.observe(sessionId)
         const bytes = await readBody(request, MAX_PI_ATTACHMENT_BYTES)
         const receipt = await runtime.storeAttachment(sessionId, { name: url.searchParams.get('name') || '附件',
@@ -199,9 +214,15 @@ export async function startWorkbench({
           value = true
           break
         case 'api/session/create': {
-          if (typeof payload.cwd !== 'string') throw new Error('请选择目录')
-          const cwd = await realpath(payload.cwd)
-          if (!(await stat(cwd)).isDirectory()) throw new Error('请选择目录')
+          if (typeof payload.cwd !== 'string' || !payload.cwd.trim()) throw badRequest('请选择目录')
+          let cwd: string
+          try {
+            cwd = await realpath(payload.cwd)
+            if (!(await stat(cwd)).isDirectory()) throw badRequest('请选择有效的目录')
+          } catch (error) {
+            if (error instanceof Error && 'status' in error && (error as { status?: unknown }).status === 400) throw error
+            throw badRequest('请选择有效的目录')
+          }
           const created = await runtime.create({ sessionId: randomUUID(), meta: { cwd }, agentOptions: {} })
           value = { sessionId: created.agent.session.header.id }
           break
@@ -270,14 +291,30 @@ export async function startWorkbench({
         default: json(response, 404, { ok: false, error: { code: 'not-found', message: '未知操作' } }); return
       }
       json(response, 200, { ok: true, value })
-    }).catch((error) => {
+    }).catch((error: unknown) => {
       if (response.destroyed) return
-      if (response.headersSent) response.destroy()
-      else {
-        const known = mapPiHostError(error)
-        if (known) json(response, known.status, {ok: false, error: {code: known.code, message: known.message}})
-        else json(response, error.status ?? 400, { ok: false, error: { code: 'workbench-error', message: String(error.message ?? error) } })
+      if (response.headersSent) { response.destroy(); return }
+      const known = error instanceof ComparisonError || error instanceof NativeSessionDeleteError
+        ? error : mapPiHostError(error)
+      if (known) {
+        const status = known instanceof ComparisonError ? known.status
+          : known.code === 'not-found' ? 404 : known.code === 'unsupported' ? 503 : 409
+        json(response, status, { ok: false, error: { code: known.code, message: known.message } })
+        return
       }
+      const explicitStatus = error instanceof Error && 'status' in error ? (error as { status?: unknown }).status : undefined
+      if (error instanceof Error && typeof explicitStatus === 'number' && explicitStatus >= 400 && explicitStatus < 500) {
+        json(response, explicitStatus, { ok: false, error: { code: 'workbench-error', message: error.message } })
+        return
+      }
+      if (!(error instanceof Error) || 'syscall' in error ||
+          error instanceof TypeError || error instanceof RangeError ||
+          error instanceof ReferenceError || error instanceof SyntaxError) {
+        console.warn('[pi-workbench] internal error:', error instanceof Error ? error.message : String(error))
+        json(response, 500, { ok: false, error: { code: 'internal', message: '服务器内部错误，请重试。' } })
+        return
+      }
+      json(response, 400, { ok: false, error: { code: 'workbench-error', message: error.message } })
     })
   })
   try {
@@ -323,7 +360,7 @@ export async function startWorkbench({
     openWeb: webWindow.open,
     async request<T>(method: string, payload: object = {}, signal?: AbortSignal): Promise<T> {
       if (!/^(?:comparison(?:\.[A-Za-z]+)+|native\.session\.delete(?:\.preview)?|api(?:\/[a-z]+)+)$/.test(method)) throw new Error('未知工作台操作')
-      const path = method.startsWith('api/') ? method : 'multipane/api/' + method
+      const path = method.startsWith('api/') ? method : WORKBENCH_API_PREFIX.slice(1) + '/' + workbenchApiMethod(method)
       const response = await fetch(origin + mount + path, {
         method: 'POST', redirect: 'error', signal,
         headers: { 'content-type': 'application/json', 'x-qask-token': secret },

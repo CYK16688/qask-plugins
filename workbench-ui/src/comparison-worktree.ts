@@ -60,6 +60,8 @@ interface WorktreeProps {
   observedDirectory?: string
   onCreate?(choice: CreateWorktreeChoice): Promise<ComparisonWorktreeChoice & { branch: string }>
   onDelete?(item: WorktreeDeleteRequest): Promise<void>
+  onChanges?(): void
+  onReview?(): void
   onCommit?(): void
   onWorkspace?(): void
   taskControls?: any
@@ -89,7 +91,7 @@ function containingWorktree(directory: string | undefined, worktrees: WorktreeCh
   return match?.path
 }
 
-export function createComparisonWorktreeControl(React: ReactHost, { directWorktreeCleanupOnly = false, createWithDefaults = false } = {}) {
+export function createComparisonWorktreeControl(React: ReactHost, { directWorktreeCleanupOnly = false, createWithDefaults = false, worktreeReviewOnly = false } = {}) {
   const h = React.createElement
   const directoryGroup = () => directWorktreeCleanupOnly ? '切换工作目录' : '仓库工作树'
   const branchGroup = () => directWorktreeCleanupOnly ? '在当前目录切换 Git 分支' : '本地分支'
@@ -103,7 +105,7 @@ export function createComparisonWorktreeControl(React: ReactHost, { directWorktr
   return function ComparisonWorktreeControl({
     id, title, cwd, branch, gitStatus: status, kind, historical, unconfirmed, cleanedAt, purgedAt, released, pending,
     selection, options, readOptions, readGitStatus, readOptionsScope, projectDirectory, worktreeDirectory, currentAllowed, currentReadOnly = true,
-    busy, onChoose, onBranch, retry, onCancelSwitch, observedDirectory, onCreate, onDelete, onCommit, onWorkspace, onSettings, taskControls,
+    busy, onChoose, onBranch, retry, onCancelSwitch, observedDirectory, onCreate, onDelete, onChanges, onReview, onCommit, onWorkspace, onSettings, taskControls,
   }: WorktreeProps): any {
     const gitStatus = status?.unavailable ? undefined : status
     const gitUnavailable = status?.unavailable === true
@@ -220,7 +222,7 @@ export function createComparisonWorktreeControl(React: ReactHost, { directWorktr
       const controller = new AbortController()
       const timeout = setTimeout(() => {
         controller.abort()
-        if (currentList.current === key) setRead({ key, error: '读取工作树超时。' })
+        if (currentList.current === key) setRead({ key, error: '读取工作树超时，请重试。' })
       }, WORKTREE_LIST_TIMEOUT_MS)
       void readOptions(controller.signal).then((value) => {
         if (!controller.signal.aborted && currentList.current === key) setRead({ key, options: value })
@@ -319,8 +321,8 @@ export function createComparisonWorktreeControl(React: ReactHost, { directWorktr
       if (!directory) return
       try {
         await (globalThis as any).navigator.clipboard.writeText(directory)
-        if (isCurrentList()) setFeedback({ key, message: '已复制目录' })
-      } catch { if (isCurrentList()) setFeedback({ key, message: '复制失败，请选中上方路径手动复制。' }) }
+        if (isCurrentList()) setFeedback({ key, message: '目录已复制' })
+      } catch { if (isCurrentList()) setFeedback({ key, message: '复制失败，请选中路径手动复制。' }) }
     }
 
     function option(label: unknown, onClick: () => void, props: Record<string, unknown> = {}, leading?: any): any {
@@ -387,6 +389,10 @@ export function createComparisonWorktreeControl(React: ReactHost, { directWorktr
           directory && h('code', { tabIndex: 0, 'aria-label': '工作目录路径', 'aria-description': directory,
             title: directory }, directoryLabel)),
         view === 'menu' && h('div', { ref: listBody, className: 'dsh-comparison__worktree-body', tabIndex: 0 },
+          onChanges && option('查看变更', () => { setOpen(false); onChanges() },
+            {disabled: busy || changing, title: '查看此窗口的文件改动'}),
+          onReview && option(worktreeReviewOnly ? '代码评审' : '交叉评审', () => { setOpen(false); onReview() },
+            {disabled: busy || changing, 'aria-haspopup': 'dialog'}),
           worktrees.length > 0 && directWorktreeCleanupOnly &&
             h('div', { className: 'dsh-comparison__worktree-section-label', 'aria-hidden': true }, directorySection),
           worktrees.length > 0 && h('ul', { className: 'dsh-comparison__worktree-list', 'aria-label': directorySection },
@@ -428,7 +434,7 @@ export function createComparisonWorktreeControl(React: ReactHost, { directWorktr
             h('ul', { className: 'dsh-comparison__worktree-list', 'aria-label': branchGroup() },
               ...freeBranches.map(branch => {
                 const reserved = resumableBranches.has(branch)
-                const hint = reserved ? '此分支用于重建原会话的工作树。' : `在当前目录切换到 ${branch}`
+                const hint = reserved ? '此分支用于重建这个会话的工作树。' : `在当前目录切换到 ${branch}`
                 return h('li', { key: branch, className: 'dsh-comparison__worktree-row' },
                   option(reserved ? h('span', { className: 'dsh-comparison__worktree-entry' },
                     h('span', {title: branch}, branch), h('small', null, '续聊保留')) : branch,
@@ -441,7 +447,7 @@ export function createComparisonWorktreeControl(React: ReactHost, { directWorktr
             branchStatusUnavailable && !gitUnavailable &&
               h('p', { className: 'dsh-comparison__worktree-feedback', role: 'status' }, 'Git 状态暂不可用'),
             !checkingGit && !branchStatusUnavailable && Boolean(gitStatus?.changed) && h('p', { className: 'dsh-comparison__worktree-feedback' },
-              '当前工作树有未提交改动，处理改动后可切换分支。')),
+              '当前工作树有未提交改动，处理后可切换分支。')),
           gitUnavailable && h('p', { className: 'dsh-comparison__worktree-feedback', role: 'status' }, changeLabel),
           gitStatus && Boolean(gitStatus.shared || gitStatus.changed || gitStatus.conflicts || gitStatus.ahead || gitStatus.behind) &&
             h('div', { className: 'dsh-comparison__git-details' },
@@ -449,11 +455,11 @@ export function createComparisonWorktreeControl(React: ReactHost, { directWorktr
               Boolean(gitStatus.ahead) && ` · 相对上游领先 ${gitStatus.ahead} 个提交`,
               Boolean(gitStatus.behind) && ` · 相对上游落后 ${gitStatus.behind} 个提交`),
           gitStatus?.shared && h('p', { className: 'dsh-comparison__worktree-feedback' },
-            '这个目录正被多个窗口共用，一个窗口的文件改动会影响其他窗口。'),
+            '这个目录被多个窗口共用，文件改动会互相影响。'),
           onCommit && option('选择文件并提交', () => { setOpen(false); onCommit() }, {disabled: busy || changing}),
           taskControls,
           observedDirectory && h('p', { className: 'dsh-comparison__worktree-feedback', role: 'status' },
-            '原生会话已移到 ', h('code', null, observedDirectory), '。请选择工作树，重新绑定会话权限。'),
+            '原生会话已移到 ', h('code', null, observedDirectory), '。请选择工作树继续。'),
           retry && onChoose && onCancelSwitch && h('div', { className: 'dsh-multipane__actions' },
             option('重试切换', () => { void choose(retry) }),
             option('放弃切换', () => { void changeWorkspace(onCancelSwitch) })),

@@ -54,13 +54,39 @@ int main(void) {
                 @"the initial project window did not use the Pi theme");
             require([evaluate(app.web, @"(()=>{const input=document.querySelector('form textarea:not([readonly])').form.querySelector('input[type=file]');const d=new DataTransfer();d.items.add(new File(['native fixture'],'project-attachment.txt'));input.files=d.files;input.dispatchEvent(new Event('change',{bubbles:true}));return true})()") boolValue], @"attachment could not be selected");
             require(waitFor(^BOOL{return [evaluate(app.web,@"document.body.innerText.includes('project-attachment.txt') || !!document.querySelector('[title*=project-attachment]')") boolValue];}),@"attachment was not rendered");
+            require([evaluate(app.web, @"[...document.querySelectorAll('button')].find(b=>b.textContent==='分窗分工').click(); true") boolValue],
+                @"the assignment action is missing");
+            require(waitFor(^BOOL{return [evaluate(app.web,
+                @"(()=>{const inputs=document.querySelectorAll('textarea[aria-label$=\"的任务\"]');const common=document.querySelector('textarea[aria-label^=共同背景]');"
+                 "if(!common||inputs.length!==2)return false; const fill=(field,value)=>{Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field),'value').set.call(field,value);field.dispatchEvent(new Event('input',{bubbles:true}))};"
+                 "fill(common,'Shared');fill(inputs[0],'First');fill(inputs[1],'Second');return true})()") boolValue];}),
+                @"could not enter both tasks in the native workbench");
+            require(waitFor(^BOOL{return [evaluate(app.web,
+                @"(()=>{const submit=[...document.querySelectorAll('button')].find(b=>b.textContent==='填入各窗草稿'&&!b.disabled);if(!submit)return false;submit.click();return true})()") boolValue];}),
+                @"could not append tasks to the two drafts");
+            require(waitFor(^BOOL{return [evaluate(app.web,
+                @"[...document.querySelectorAll('textarea[aria-label=会话消息]')].map(t=>t.value).join('|')==='Shared\\n\\nFirst|Shared\\n\\nSecond'") boolValue];}),
+                @"the two windows did not receive their own task drafts");
+            require(waitFor(^BOOL{return [evaluate(app.web,@"document.querySelector('.dsh-pane-worktree__trigger:has(.dsh-comparison__git-count)').click(); true") boolValue];}),
+                @"changed worktree is missing");
+            require(waitFor(^BOOL{return [evaluate(app.web,@"[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='交叉评审'&&!b.disabled).click(); true") boolValue];}),
+                @"cross-review is missing");
+            require(waitFor(^BOOL{return [evaluate(app.web,@"[...document.querySelectorAll('button')].find(b=>b.textContent==='填入评审草稿'&&!b.disabled).click(); true") boolValue];}),
+                @"could not fill the review draft");
+            require(waitFor(^BOOL{return [evaluate(app.web,
+                @"document.querySelector('textarea[aria-label=广播消息]')?.value.includes('+review-fixture-change') && document.querySelectorAll('textarea[aria-label=会话消息]')[1].value.endsWith('Second')") boolValue];}),
+                @"cross-review should fill only the broadcast draft");
             require([evaluate(app.web,@"(()=>{const nav=document.querySelector('nav[aria-label=工作台入口]');const button=[...nav.querySelectorAll('button')].find(b=>b.textContent==='网页对话');if(!button)return false;const original=window.fetch;window.fetch=(url,...args)=>url==='api/web/open'?(window.webOpens=(window.webOpens??0)+1,Promise.resolve({json:()=>Promise.resolve({ok:true,value:true})})):original.call(window,url,...args);button.click();return true})()") boolValue],
                 @"native web launcher missing");
             require(waitFor(^BOOL{return [evaluate(app.web,@"window.webOpens===1 && document.querySelectorAll('[data-multipane-native-conversation]').length===2 && (document.body.innerText.includes('project-attachment.txt') || !!document.querySelector('[title*=project-attachment]'))") boolValue];}),
                 @"opening the native web window should keep the project workbench and its draft mounted");
-            // The fixture may run without the window being frontmost. Exercise the visible-window refresh.
-            (void)evaluate(app.web,@"Object.defineProperty(document,'hidden',{configurable:true,value:false}); true");
+            // WebKit may start hidden when the fixture has no frontmost window.
+            // Drive the full pause/resume contract regardless of its initial visibility.
+            require([evaluate(app.web,@"Object.defineProperty(document,'hidden',{configurable:true,value:true}); document.dispatchEvent(new Event('visibilitychange')); true") boolValue],
+                @"could not simulate the hidden project window");
             fprintf(stdout,"CHANGE_THEME\n"); fflush(stdout);
+            require([evaluate(app.web,@"Object.defineProperty(document,'hidden',{configurable:true,value:false}); document.dispatchEvent(new Event('visibilitychange')); true") boolValue],
+                @"could not simulate the visible project window");
             require(waitFor(^BOOL{return [evaluate(app.web,
                 @"document.documentElement.style.colorScheme==='light' && document.documentElement.style.getPropertyValue('--pi-accent')==='#2b5596' && !document.documentElement.style.getPropertyValue('--pi-userMessageBg')") boolValue];}),
                 @"the open project window did not refresh its Pi theme");

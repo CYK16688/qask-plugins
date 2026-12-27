@@ -1,0 +1,7 @@
+{
+  "plugin": "0.2.7",
+  "sha256": "6310e7feb66440ab008cf4fcd1c44b6d464e2fe107501e2fcd9ab92270be2bc4",
+  "targets": [
+    "darwin-arm64@0.4.0-rc.1"
+  ]
+}

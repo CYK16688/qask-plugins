@@ -107,6 +107,13 @@ test('OS sandbox approves native Pi writes, blocks escape paths and aborts activ
   await assert.rejects(execute(write, { path: 'alias', content: 'escaped' }), /拒绝通过链接/)
   await assert.rejects(execute(write, { path: outside, content: 'escaped' }), /必须位于/)
   await assert.rejects(execute(write, { path: '.git', content: 'escaped' }), /Git 元数据/)
+  const symlinkedGit = join(fixture, 'nested-repo')
+  await mkdir(symlinkedGit)
+  await symlink(outside, join(symlinkedGit, '.git'))
+  const [nestedWrite] = createWorkspaceWriteTools({
+    cwd: symlinkedGit, workspaceRoot: symlinkedGit, approve: () => Promise.resolve(true),
+  })
+  await assert.rejects(nestedWrite.execute('fixture', { path: 'safe.txt', content: 'no' }, undefined, undefined, { cwd: symlinkedGit }), /Git 元数据/)
 
   const listener = createServer((_request, response) => response.end('network is reachable'))
   listener.listen(0, '127.0.0.1')

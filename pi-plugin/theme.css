@@ -18,8 +18,15 @@
   --qask-radius-medium: 8px;
   --qask-radius-large: 10px;
   --qask-radius-panel: 8px;
-  --qask-font: 13px/20px system-ui, sans-serif;
-  --qask-font-small: 12px/18px system-ui, sans-serif;
+  --qask-radius-menu: var(--qask-radius-large);
+  --qask-font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --qask-font-mono: 'SF Mono', 'JetBrains Mono', 'Fira Code', Consolas, Menlo, monospace;
+  --qask-font: 13px/20px var(--qask-font-family);
+  --qask-font-small: 12px/18px var(--qask-font-family);
+  --qask-font-title: 500 16px/24px var(--qask-font-family);
+  --qask-font-body: 14px/22px var(--qask-font-family);
+  --qask-font-body-strong: 500 14px/22px var(--qask-font-family);
+  --qask-composer-line-height: 22px;
   --qask-button-primary: var(--qask-accent);
   --qask-on-primary: var(--qask-on-accent);
   --qask-button-primary-hover: color-mix(in srgb, var(--qask-accent) 90%, var(--qask-on-accent));
@@ -28,7 +35,11 @@
   --qask-shadow: 0 6px 22px #0003;
   --qask-platform-surface: var(--qask-hover);
   --pi-default-error: #a92633;
+  --pi-default-success: #16834a;
+  --pi-default-warn: #a45a00;
   --qask-danger: var(--pi-error, var(--pi-default-error));
+  --qask-success: var(--pi-success, var(--pi-default-success));
+  --qask-warn: var(--pi-warning, var(--pi-default-warn));
   --qask-shadow-soft: none;
   --qask-shadow-prominent: 0 12px 48px #0003;
   --qask-backdrop: #0005;
@@ -44,9 +55,17 @@
   --qask-radius-small: 4px;
 }
 
-:root[data-pi-scheme='dark'] { --pi-default-error: #f2929b; }
+:root[data-pi-scheme='dark'] {
+  --pi-default-error: #f2929b;
+  --pi-default-success: #5cd48e;
+  --pi-default-warn: #f2b45a;
+}
 @media (prefers-color-scheme: dark) {
-  :root:not([data-pi-scheme='light']) { --pi-default-error: #f2929b; }
+  :root:not([data-pi-scheme='light']) {
+    --pi-default-error: #f2929b;
+    --pi-default-success: #5cd48e;
+    --pi-default-warn: #f2b45a;
+  }
 }
 
 ::selection { color: var(--qask-on-accent); background: var(--qask-accent); }

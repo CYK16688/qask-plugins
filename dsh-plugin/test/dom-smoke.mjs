@@ -39,7 +39,8 @@ function evaluate(node, path) {
     activeHooks = hooks.get(key) ?? []
     hooks.set(key, activeHooks)
     cursor = 0
-    return evaluate(node.type(node.props), key)
+    const children = node.children.length === 1 ? node.children[0] : node.children
+    return evaluate(node.type({...node.props, ...(node.children.length && {children})}), key)
   }
   return { ...node, children: node.children.map((child, i) => evaluate(child, path + '.' + (child?.props?.key ?? i))) }
 }
@@ -107,26 +108,46 @@ let timerId = 0
 const storedSettings = new Map()
 let workbench
 let selectedPanel = null
+let missingStorage = false
 const layoutService = { selectPanel(id) { selectedPanel = id } }
 const { panels, panelId } = await loadClient(React, {
   AbortController, AbortSignal, Error, setTimeout, clearTimeout,
-  __DSH_DIRECTORY_PICKER__: { pick: async () => pickedDirectory },
   localStorage: { getItem: key => storedSettings.get(key), setItem: (key, value) => { storedSettings.set(key, value) } },
   setInterval(callback) { timers.set(++timerId, callback); return timerId },
   clearInterval(id) { timers.delete(id) },
   async fetch(route, init) {
-    const method = route.split('/').at(-1)
+    const action = route.split('/').at(-1)
+    const method = route.startsWith('/qask/api/') && !action.startsWith('native.') ? 'comparison.' + action : action
     const payload = JSON.parse(init.body)
     requests.push({ method, payload })
     let value
     switch (method) {
       case 'comparison.standalone.prepare':
+        if (missingStorage) return {status: 503, text: async () => JSON.stringify({
+          ok: false, error: {code: 'state-recovery-required', message: '请先恢复工作台存储。'},
+        })}
         value = { source: { sessionId: '', cwd: payload.cwd ?? '', active: false }, workspaceRequired: !payload.cwd, models: [],
           capabilities: { plan: true, trial: false },
           settings: { automatic: 'explicit', defaultPresetId: '', presets: [], stopOthersOnSelect: false } }
         break
+      case 'comparison.state.backups':
+        value = {revision: 'lost-domain', ...(missingStorage && {recovery: 'missing'}), backups: [
+          {id: 'state-old.json', digest: 'old', size: 100, runs: 1, createdAt: '2026-12-01T00:00:00.000Z'},
+          {id: 'state-complete.json', digest: 'complete', size: 200, runs: 2, createdAt: '2026-12-02T00:00:00.000Z',
+            includesHostRecords: true},
+        ]}
+        break
+      case 'comparison.state.restore':
+        value = {restored: true, restartRequired: true, runs: 2}
+        break
       case 'comparison.list': value = { runs: [] }; break
       case 'comparison.workbenches': value = []; break
+      case 'comparison.workbench.recovered':
+        value = [{id: 'recovered', sourceCwd: '/registered-project', members: [{sessionId:'hub', createdAt:0}]}]
+        break
+      case 'comparison.settings.get':
+        value = {automatic: 'explicit', defaultPresetId: '', presets: [], stopOthersOnSelect: false}
+        break
       case 'comparison.projects': value = registeredProjects; break
       case 'comparison.standalone.open': {
         const preset = LAYOUT_PRESET_LIST.find(({ id }) => id === payload.layout)
@@ -147,7 +168,7 @@ const { panels, panelId } = await loadClient(React, {
     }
     return { status: 200, text: async () => JSON.stringify({ ok: true, value }) }
   },
-}, layoutService, { workspaces, get: name => name === 'workspaces' ? workspaces : undefined })
+}, layoutService, { workspaces, get: name => name === 'workspaces' ? workspaces : name === 'uiWorkspace' ? {pickDirectory: async () => pickedDirectory} : undefined })
 
 render()
 assert.equal(workbench, null)
@@ -226,7 +247,31 @@ assert.equal(byName('选择项目'), undefined)
 assert.equal(requests.some(({ payload }) => payload.cwd === '/typed-project-link'), false)
 assert.deepEqual(requests.filter(({ method }) => method === 'comparison.standalone.open').map(({ payload }) => [payload.cwd, payload.layout]),
   [['/picked-project', 'dual'], ['/registered-project', 'dual'], ['/typed-project', 'dual']])
+byName('历史记录').props.onClick()
+await settle()
+assert.ok(byName('从原生会话恢复'))
+byText('查看数据备份', 'button').props.onClick()
+await settle()
+assert.ok(byName('数据备份'))
 layoutService.selectPanel(null)
 render()
 assert.equal(timers.size, 0)
+missingStorage = true
+const startRecovery = requests.length
+layoutService.selectPanel(panelId)
+await settle()
+assert.ok(byText('恢复工作台存储', 'h1'))
+assert.equal(byName('广播消息'), undefined)
+assert.equal(byName('窗口 1'), undefined)
+assert.equal(byText('恢复所选备份', 'button').props.disabled, false)
+byText('恢复所选备份', 'button').props.onClick()
+await settle()
+byText('确认恢复', 'button').props.onClick()
+await settle()
+assert.ok(byText('已恢复工作台存储。请重启宿主以继续。', 'p'))
+assert.deepEqual(requests.slice(startRecovery).find(({method}) => method === 'comparison.state.restore').payload,
+  {backupId: 'state-complete.json', expectedRevision: 'lost-domain', digest: 'complete'})
+assert.equal(requests.slice(startRecovery).some(({method}) => method === 'comparison.standalone.open'), false)
+layoutService.selectPanel(null)
+render()
 console.log('client navigation, native project registration and initial workbench layout OK')

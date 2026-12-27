@@ -21,7 +21,9 @@ async function waitFor(read, accept) {
 }
 
 test('Pi runs the shared trial, apply, verification and cleanup lifecycle against real worktrees', {
-  skip: !await probeWorkspaceSandbox(), timeout: 75000,
+  // Covers both trial adoption and a two-source merge with several real sandboxed
+  // retests. Keep the per-state waits bounded independently of the whole workflow.
+  skip: !await probeWorkspaceSandbox(), timeout: 180_000,
 }, async (t) => {
   // A native shell exercising a project's node --test must launch a new runner.
   const testContext = process.env.NODE_TEST_CONTEXT

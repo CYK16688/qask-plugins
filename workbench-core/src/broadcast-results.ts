@@ -2,7 +2,7 @@ import { isAbsolute, relative, resolve, sep } from 'node:path'
 import type { BroadcastMode, PaneTurnStatus } from './broadcast-types.js'
 import { platformName } from './platform.js'
 import { runGitText } from './safe-git.js'
-import { TEST_CHECKOUT_RECORD, type TestEvidence, type TestCheckoutVersion } from './test-evidence.js'
+import { optionalTestScript, skipsTestExecution, TEST_CHECKOUT_RECORD, type TestEvidence, type TestCheckoutVersion, type TestCheckoutWitness } from './test-evidence.js'
 
 export interface WorktreeBaseline { path: string; cwd: string; commit: string; dirty: boolean }
 type RoundFileStat = { path: string; added: number; removed: number } | { path: string; binary: true }
@@ -42,6 +42,7 @@ export interface TestEvidenceOptions {
   sessionId?: string
   initialCwd?: string
   wholeTurn?: boolean
+  checkoutWitnesses?: readonly TestCheckoutWitness[]
 }
 export interface BroadcastExecution {
   status: 'running' | 'completed' | 'failed' | 'interrupted'
@@ -52,20 +53,6 @@ export interface BroadcastExecution {
   effectiveText?: string
   changeSeq?: number
 }
-export interface BroadcastResultTarget extends BroadcastTarget {
-  execution?: BroadcastExecution
-  evidenceUnavailable?: boolean
-  canContinue: boolean
-  effectiveText?: string
-  retry?: 'ready' | 'attachments'
-  retryTextOnly?: boolean
-  attachments?: BroadcastAttachment[]
-}
-export interface BroadcastResults {
-  batches: Pick<BroadcastBatch, 'id' | 'createdAt' | 'text'>[]
-  batch?: Omit<BroadcastBatch, 'targets'> & { targets: BroadcastResultTarget[] }
-}
-
 interface PersistedMessage {
   id?: string
   content?: unknown
@@ -113,7 +100,7 @@ export function contentText(content: unknown): string | null {
 }
 
 const shellTools = new Set(['bash', 'pwsh', 'powershell', 'shell', 'terminal'])
-const testInvocation = '(?:pytest|vitest|jest|ctest|rspec|node\\s+--test|(?:npm|pnpm|yarn|bun)\\s+(?:run\\s+)?test|(?:go|cargo|swift|dotnet)\\s+test|python\\d*\\s+-m\\s+(?:pytest|unittest)|make\\s+test)(?=$|[\\s;&|<>])'
+const testInvocation = '(?:pytest|(?:npx\\s+)?(?:vitest|jest)|ctest|rspec|node\\s+--test|flutter\\s+test|xcodebuild\\s+test|(?:mvn|gradle|\\./gradlew)\\s+test|(?:npm|pnpm|yarn|bun)\\s+(?:run\\s+)?test(?::[\\w.-]+)?|(?:go|cargo|swift|dotnet)\\s+test|python\\d*\\s+-m\\s+(?:pytest|unittest)|make\\s+test)(?=$|[\\s;&|<>])'
 const knownTest = new RegExp('(?:^|[\\s;&|])' + testInvocation)
 const directTest = new RegExp('^' + testInvocation)
 
@@ -122,6 +109,7 @@ export function testCommand(data: NonNullable<PersistedEvent['data']>, expected?
   try {
     const args = typeof data.arguments === 'string' ? JSON.parse(data.arguments) : data.arguments
     const command = typeof args?.command === 'string' ? args.command.trim() : ''
+    if (skipsTestExecution(command)) return
     const configured = Boolean(command) && command === expected?.trim()
     if (!configured && !knownTest.test(command)) return
     // Shell operators or substitution make one exit status ambiguous, including inside a wrapper command.
@@ -144,23 +132,32 @@ function processExitCode(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 255 ? value : undefined
 }
 
-function finishTest(test: RecordedTest, jobExit?: number | null): TestEvidence {
+function finishTest(test: RecordedTest, jobExit?: number | null, sidecar?: TestCheckoutWitness | null): TestEvidence {
   const { evidence, result } = test
   if (!result) return evidence
   const { message, seq, meta } = result
   const output = contentText(message.content) ?? ''
-  const witnessed = test.witnessed?.cwd === nativeCwd(meta?.cwd) ? test.witnessed : undefined
-  const toolExit = processExitCode(meta?.exitCode) ?? witnessed?.exitCode
-  const conflicting = (witnessed && toolExit !== witnessed.exitCode) || jobExit === null || (jobExit !== undefined && toolExit !== undefined && jobExit !== toolExit)
+  const resultCwd = nativeCwd(meta?.cwd)
+  const nativeExit = processExitCode(meta?.exitCode)
+  const legacy = sidecar === undefined && test.witnessed?.cwd === resultCwd ? test.witnessed : undefined
+  // A sidecar describes the checkout, while the native history still has to prove the tool finished and exited.
+  const sidecarMatches = sidecar && resultCwd && sidecar.cwd === resultCwd && sidecar.command === evidence.command &&
+    sidecar.exitCode === (nativeExit ?? jobExit) && typeof seq === 'number' &&
+    typeof evidence.provenance.callSeq === 'number' && seq > evidence.provenance.callSeq
+  const witnessed = sidecarMatches ? sidecar : legacy
+  const toolExit = nativeExit ?? legacy?.exitCode
+  const conflicting = (legacy && toolExit !== legacy.exitCode) || jobExit === null || (jobExit !== undefined && toolExit !== undefined && jobExit !== toolExit)
   const exitCode = conflicting ? undefined : toolExit ?? jobExit ?? undefined
-  const status = !evidence.provenance.standalone || exitCode === undefined || (exitCode === 0 && message.isError)
+  const optional = exitCode === 0 && optionalTestScript(evidence.command)
+  const status = optional || !evidence.provenance.standalone || exitCode === undefined || (exitCode === 0 && message.isError)
     ? 'reported' : exitCode === 0 ? 'passed' : 'failed'
   const note = !evidence.provenance.standalone ? '命令包含组合、包装或其他操作，无法单独确认测试退出状态。'
     : conflicting || (exitCode === 0 && message.isError) ? '原生退出记录不一致。'
+    : optional ? '该命令允许跳过测试，退出码为 0 也无法确认已执行测试。'
     : exitCode === undefined ? platformName() + ' 未记录该命令的进程退出码。' : undefined
   return { ...evidence, status, output: output.length > 12000 ? `${output.slice(0, 12000)}\n…（输出已截断）` : output,
-    provenance: { ...evidence.provenance, cwd: nativeCwd(meta?.cwd) ?? evidence.provenance.cwd, resultSeq: seq, exitCode,
-      ...(witnessed && !conflicting ? {checkout: witnessed.checkout} : {}) },
+    provenance: { ...evidence.provenance, cwd: resultCwd ?? evidence.provenance.cwd, resultSeq: seq, exitCode,
+      ...(witnessed && !conflicting && status !== 'reported' ? {checkout: witnessed.checkout} : {}) },
     ...(note ? { note } : {}) }
 }
 
@@ -275,7 +272,12 @@ export function readBroadcastProgress(events: readonly (PersistedEvent | null)[]
   }
   if (targetTurn !== undefined) {
     if (laterTurn && status === 'running') status = 'interrupted'
-    return { execution: { status, replies, tests: [...tests].map(([id, test]) => finishTest(test, jobExits.get(id))),
+    const checkoutWitnesses = new Map<string, TestCheckoutWitness | null>()
+    for (const witness of options.checkoutWitnesses ?? []) {
+      if (witness.sessionId !== options.sessionId || !tests.has(witness.callId)) continue
+      checkoutWitnesses.set(witness.callId, checkoutWitnesses.has(witness.callId) ? null : witness)
+    }
+    return { execution: { status, replies, tests: [...tests].map(([id, test]) => finishTest(test, jobExits.get(id), checkoutWitnesses.get(id))),
       model, sharedTurn, effectiveText, changeSeq }, cancelled: false }
   }
   const queued = inbox['next-turn'].find(matches)
@@ -285,23 +287,12 @@ export function readBroadcastProgress(events: readonly (PersistedEvent | null)[]
   return { cancelled }
 }
 
-const visiblePaths = ['--', '.', ':(exclude,top).dsh/multipane', ':(exclude,top).worktrees']
 const maxPatch = 64_000
 
 // A pane's checkout is user-controlled, so every git call goes through the
 // shared hardened runner; keep the tight limits this read path always used.
 function git(cwd: string, args: string[]): Promise<string> {
   return runGitText(cwd, args, { timeout: 4000, maxBytes: 256_000 })
-}
-
-export async function worktreeBaseline(cwd: string): Promise<WorktreeBaseline | undefined> {
-  const path = await worktreeRoot(cwd)
-  if (!path) return
-  try {
-    const commit = (await git(path, ['rev-parse', '--verify', 'HEAD'])).trim()
-    const dirty = Boolean(await git(path, ['status', '--porcelain=v1', ...visiblePaths]))
-    return { path, cwd, commit, dirty }
-  } catch { return undefined }
 }
 
 export async function worktreeRoot(cwd: string): Promise<string | undefined> {
@@ -323,7 +314,11 @@ export async function readNativeWorktreeDiff(service: NativeWorkspaceChanges, se
   if (summary.cwd !== baseline.cwd) return { source: 'dsh-turn', note: '工作目录已切换，无法确认该差异属于发送时的工作树。' }
   let patch = ''
   const files = new Set<string>()
-  const stats: RoundFileStat[] = []
+  const stats = new Map<string, RoundFileStat>()
+  if (!Number.isSafeInteger(summary.total) || summary.total < summary.files.length) throw new Error('Invalid change summary')
+  if (summary.total === 0 && !summary.note) return {source: 'dsh-turn', files: [], stats: [], patch: '', truncated: false,
+    note: '宿主已确认本轮没有文件改动。'}
+  let failed = false
   let truncated = summary.files.length < summary.total
   const signal = AbortSignal.timeout(8000)
   for (const [index, file] of summary.files.entries()) {
@@ -335,15 +330,15 @@ export async function readNativeWorktreeDiff(service: NativeWorkspaceChanges, se
     const { added, deleted } = file
     const hasCounts = typeof added === 'number' && Number.isSafeInteger(added) && added >= 0 &&
       typeof deleted === 'number' && Number.isSafeInteger(deleted) && deleted >= 0
-    if (file.binary) stats.push({ path, binary: true })
-    else if (!file.oversized && hasCounts) stats.push({ path, added, removed: deleted })
+    if (file.binary) stats.set(path, { path, binary: true })
+    else if (!file.oversized && hasCounts) stats.set(path, { path, added, removed: deleted })
     if (patch.length >= maxPatch || signal.aborted) { truncated = true; continue }
     const display = /[\r\n\t]/.test(path) ? JSON.stringify(path) : path
     const diff = await service.diff(sessionId, seq, index, signal).catch(() => undefined)
-    if (!diff) { truncated = true; continue }
+    if (!diff) { failed = true; truncated = true; continue }
     patch += `diff --git a/${display} b/${display}\n`
     if (diff.kind !== 'text') {
-      if (diff.kind === 'binary' && !file.binary && !hasCounts) stats.push({ path, binary: true })
+      if (diff.kind === 'binary' && !file.binary && !hasCounts) stats.set(path, { path, binary: true })
       patch += diff.kind === 'binary' ? '二进制文件已更改\n' : '文件过大，无法展示文本差异\n'
       continue
     }
@@ -356,13 +351,32 @@ export async function readNativeWorktreeDiff(service: NativeWorkspaceChanges, se
         if (line.startsWith('+')) added++
         else if (line.startsWith('-')) removed++
       }
-      stats.push({ path, added, removed })
+      stats.set(path, { path, added, removed })
     }
     for (const hunk of diff.hunks) {
       patch += `@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@\n${hunk.lines.join('\n')}\n`
       if (patch.length >= maxPatch) break
     }
   }
-  return { source: 'dsh-turn', patch: patch.slice(0, maxPatch), files: [...files], stats, truncated: truncated || patch.length > maxPatch,
-    ...(summary.note ? { note: summary.note } : {}) }
+  return { source: 'dsh-turn', patch: patch.slice(0, maxPatch), files: [...files], stats: [...stats.values()], truncated: truncated || patch.length > maxPatch,
+    ...(failed ? {note: [summary.note, '部分文件差异读取失败。'].filter(Boolean).join(' ')} : summary.note ? {note: summary.note} : {}) }
+}
+
+export async function captureRoundDiff(host: {readonly workspaceChanges?: NativeWorkspaceChanges}, sessionId: string,
+  cwd: string, root: string | undefined, execution: Pick<BroadcastExecution, 'sharedTurn' | 'changeSeq'>,
+  sharedCheckout: boolean, hasTeamWork: boolean): Promise<WorktreeDiff> {
+  const unavailable = (note: string): WorktreeDiff => ({source: 'dsh-turn', note})
+  if (execution.sharedTurn) return unavailable('此轮包含其他消息，无法将文件改动单独归属给这次投递。')
+  if (sharedCheckout) return unavailable('此窗口共用工作目录，无法单独归属本轮改动。')
+  if (hasTeamWork) return unavailable('此结果包含子任务，单个轮次无法代表完整改动。')
+  if (!root) return unavailable('缺少工作树根目录，无法核对本轮改动。')
+  if (execution.changeSeq === undefined) return unavailable('宿主未提供本轮差异记录，无法确认是否有改动。')
+  try {
+    const service = host.workspaceChanges
+    if (!service) return unavailable('宿主未提供文件差异服务。')
+    return await readNativeWorktreeDiff(service, sessionId, execution.changeSeq, {path: root, cwd})
+      ?? unavailable('本轮差异记录已不可用。')
+  } catch {
+    return unavailable('本轮差异读取失败。')
+  }
 }

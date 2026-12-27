@@ -1,55 +1,55 @@
+import {createAdoptionCleanupStatus} from './adoption-cleanup-status.js'
+import { createAnalysisDialog, reviewPrompt, type Analysis, type ReviewDiff, type ReviewFiles } from './analysis-dialog.js'
+import { dialogHeading } from './dialog-heading.js'
 import { browserStorage } from './browser-storage.js'
 import { loadAdoptionCleanup, remainingAdoptionCleanup, endCleanupItemKey, canSelectEndCleanup, canSelectWindowBranch,
+  adoptionCleanupChoices, canSelectAdoptionCleanup, pairedAdoptionCleanup,
   selectedWindowCleanupItems, chooseWindowCleanupItems, approvedWindowCleanupItems, hasWindowCleanupSelection,
   cleanupItemId, isProjectCleanupEntry, type AdoptionCleanupPlan, type EndComparisonReview, type WindowCleanupReview,
 } from './comparison-cleanup-review.js'
 import { loadBroadcastAttachments, saveBroadcastAttachments } from './broadcast-attachment-cache.js'
 import { prepareBroadcastAttachments, type BroadcastComposerProps, type BroadcastFile } from './broadcast-composer.js'
 import type { BroadcastMode } from './host-contract.js'
-import { adoptionRoundCandidates, adoptionRoundReady, canCancelComparisonDispatch, comparisonAdoptionEligibility, comparisonAdoptionRoundProgress, hasPreparedRoundBinding, hasRetainedWorktrees, hasWorkbenchCleanupRecovery, hasWorkbenchConversation,
-  inheritedWorkspaceReplyEnds, orderedWorkbenchWindowIds, unfinishedComparisonPhases, worktreeDeletionNotice } from '../../workbench-core/src/comparison-types.js'
+import { MAX_BROADCAST_CHARS, adoptionRoundCandidates, adoptionRoundMergeReceipt, adoptionRoundReady, canCancelComparisonDispatch, comparisonAdoptionEligibility, comparisonAdoptionRoundProgress, hasPreparedRoundBinding, hasRetainedWorktrees, hasWorkbenchCleanupRecovery, hasWorkbenchConversation,
+  inheritedWorkspaceReplyEnds, orderedWorkbenchWindowIds, reviewWindow, worktreeDeletionNotice } from '../../workbench-core/src/comparison-types.js'
 import type {
-  ComparisonMergeRecord, ComparisonIntegrationRecord, ComparisonMergeIntegration, ComparisonChild, ComparisonCleanupItem, ComparisonCleanupPreview, ComparisonDispatch,
+  AdoptionCleanupJob, AssignmentPreview, ComparisonModel, ComparisonMergeRecord, ComparisonIntegrationRecord, ComparisonMergeIntegration, ComparisonChild, ComparisonCleanupItem, ComparisonCleanupPreview, ComparisonDispatch,
   ComparisonAdoptionRoundProgress, ComparisonDismissCleanupItem, ComparisonDismissCleanupResult, ComparisonWindowCleanupProgress,
-  ComparisonModel, ComparisonPrepare, ComparisonPreset, ComparisonProject, ComparisonResult,
-  ComparisonRoute, ComparisonRun, ComparisonSettings, ComparisonSlot, ComparisonStandaloneStart, ComparisonSummary,
-  ComparisonWorkspaceChoice, ProjectCleanupPreview, WorkbenchArchiveFilter, WorkbenchGroup,
+  ComparisonPrepare, ComparisonProject, ComparisonResult,
+  ComparisonRoute, ComparisonRun, ComparisonSettings, ComparisonStandaloneStart, ComparisonStart, ComparisonSummary,
+  ComparisonLaunchDirty, ComparisonWorkspaceChoice, ProjectCleanupPreview, WorkbenchArchiveFilter, WorkbenchGroup,
 } from '../../workbench-core/src/comparison-types.js'
 import { layoutIcon } from './layout-icons.js'
+import { compactLayouts, useHeaderSize } from './workbench-header.js'
 import { layoutForPaneCount, PRESETS } from './layout-ui.js'
-import { TASK_LAYOUT_CHOICES, type LayoutPresetId, type TaskLayoutChoice } from '../../workbench-core/src/layout.js'
+import { TASK_LAYOUT_CHOICES, type TaskLayoutChoice } from '../../workbench-core/src/layout.js'
 import type { ComparisonGitStatus, ScopedComparisonGitStatus } from '../../workbench-core/src/comparison-git-status.js'
 import type { WindowCommitPreview } from '../../workbench-core/src/comparison-window-commit.js'
+import { LAUNCH_COMMIT_MESSAGE } from '../../workbench-core/src/comparison-launch-message.js'
 import type { InitialGitPreview, WorkbenchGitState } from '../../workbench-core/src/comparison-git-setup.js'
 import type { IntegrationApplyResult, IntegrationPreview, IntegrationStep } from '../../workbench-core/src/comparison-git-merge.js'
 import { BRAND_NAME } from '../../workbench-core/src/brand.js'
-import { comparisonPreferences, defaultWorktreePreferences } from '../../workbench-core/src/comparison-settings.js'
+import { comparisonPreferences } from '../../workbench-core/src/comparison-settings.js'
 import { createComparisonWorktreeControl, type ComparisonWorktreeOptions, type WorktreeDeleteRequest } from './comparison-worktree.js'
 import type { PaneLayout } from '../../workbench-core/src/store.js'
 import { verifiedTestStatus } from '../../workbench-core/src/test-evidence.js'
 import { canForgetWorkbench, createWorkbenchGroupList, lastViewedWorkbench, rememberWorkbench, WORKBENCHES_CHANGED_EVENT } from './workbench-groups.js'
-import { createSettingsOverlay } from './settings-overlay.js'
-import { createWebChatSitesEditor, readWebChatSettings, saveWebChatSites, type WebChatSite } from './web-chat-settings.js'
-import { subscribeToForeground } from './foreground.js'
+import { createWorkbenchSettings } from './workbench-settings.js'
+import { ACTIVE_REFRESH_MS, IDLE_REFRESH_MS, GIT_REFRESH_MS, REFRESH_TIMEOUT_MS, UNCERTAIN_FAST_REFRESH_MS, PREPARING_FAST_REFRESH_MS,
+  createVisibleRefresh, sameSnapshotValue, withRequestDeadline, workbenchFastRefreshUntil } from './comparison-refresh.js'
+import { createGitCommitDialogs } from './git-commit-dialogs.js'
 
 // Pure helpers, labels and view-model types now live in comparison-client-helpers.ts.
 import {
-  G, cls, mp, cacheId, broadcastCacheId, modelKey, modelLabel, permissionLabel, routeLabel, runLabel, plainLabels, plainRoutePhase, plainRunPhase, mainlineId, mainlineLabel, mainlineStatus, childStatus, testLabel, resultTestSummary, resultChangeSummary, adoptionLabel, continueHere, bringBackToMainline, mergeThisWindow, mergeWindows, retryable, busyRoutes, resendableBroadcast, cancellableBroadcast, emptyDraft, startupLayout, lastLayoutKey, lastLayout, presentationKey, savedPresentation, clearWorkbenchLocalState, comparisonSections, hasApplicableChanges, nativeCleanupCandidate, shouldRemindCleanup, broadcastBatches, frozenVersions, comparisonRecipients, comparisonAttachmentManifest, matchComparisonAttachments, windowTitles, blankSlot, directorySize, roundChangeCell, nextStepHint,
+  G, cls, mp, cacheId, broadcastCacheId, modelKey, modelLabel, permissionLabel, routeLabel, runLabel, plainLabels, plainRoutePhase, plainRunPhase, mainlineId, mainlineLabel, mainlineStatus, childStatus, testLabel, resultTestSummary, resultChangeSummary, adoptionLabel, continueHere, bringBackToMainline, retryable, busyRoutes, resendableBroadcast, cancellableBroadcast, emptyDraft, startupLayout, lastLayoutKey, lastLayout, presentationKey, savedPresentation, clearWorkbenchLocalState, comparisonSections, hasApplicableChanges, nativeCleanupCandidate, shouldRemindCleanup, createRunView, frozenVersions, comparisonRecipients, comparisonAttachmentManifest, matchComparisonAttachments, directorySize, roundChangeCell, roundDiffHasFile, nextStepHint, splitBroadcastText, comparisonBaselineNotice, formatComparisonForLlm, overlappingWorktreeFiles,
 } from './comparison-client-helpers.js'
 import type {
-  ReactHost, WorkbenchProps, Services, PaneMenuAction, ToolsMenuAction, AttemptIdentity, ResultTarget, BroadcastAttempt, ApplicationDestination, ApplicationPreview, ApplicationReview, TaskAdoptionPreview, TaskAdoptionReview, SelectionReply, StandaloneStart, WorktreePreparationRequest, GitSetupReview, MergeContinuation, ResizeGitPreview, ResizeReview, DefaultLayout, SettingsPage, ComparisonPresentation, GroupListState,
+  ReactHost, WorkbenchProps, Services, WebProjectMaterial, PaneMenuAction, ToolsMenuAction, AttemptIdentity, ResultTarget, BroadcastAttempt, ApplicationDestination, ApplicationPreview, ApplicationReview, TaskAdoptionPreview, TaskAdoptionReview, SelectionReply, StandaloneStart, WorktreePreparationRequest, GitSetupReview, MergeContinuation, ResizeGitPreview, ResizeReview, DefaultLayout, ComparisonPresentation, GroupListState, LaunchDirtyReview,
 } from './comparison-client-helpers.js'
 import { ComparisonRequestError } from './comparison-client-helpers.js'
-import { comparisonWindowTitle, currentWindowRound, hasComparableResult, resultVersions, windowReplyLabel } from './comparison-client-helpers.js'
+import { comparisonWindowTitle, broadcastAnswers, hasComparableResult, resultVersions, windowReplyLabel } from './comparison-client-helpers.js'
 import type { TaskAdoptionRecovery } from './comparison-client-helpers.js'
 
-const ACTIVE_REFRESH_MS = 2_000
-const IDLE_REFRESH_MS = 10_000
-const GIT_REFRESH_MS = 12_000
-const REFRESH_TIMEOUT_MS = 12_000
-const UNCERTAIN_FAST_REFRESH_MS = 90_000
-const PREPARING_REFRESH_MS = 300
-const PREPARING_FAST_REFRESH_MS = 8_000
 const ROUND_PROGRESS_DELAY_MS = 350
 const ROUND_PROGRESS_INTERVAL_MS = 600
 
@@ -61,150 +61,23 @@ function confirmedRound(run: ComparisonRun, attempt: RoundPreparation) {
     round?.decisionId === attempt.decisionId ? round : undefined
 }
 
-// Polls decode fresh JSON objects even when the workbench has not changed.
-function sameSnapshotValue(previous: unknown, next: unknown): boolean {
-  if (Object.is(previous, next)) return true
-  if (!previous || !next || typeof previous !== 'object' || typeof next !== 'object' ||
-      Array.isArray(previous) !== Array.isArray(next)) return false
-  const before = previous as Record<string, unknown>
-  const after = next as Record<string, unknown>
-  const keys = Object.keys(before)
-  return keys.length === Object.keys(after).length &&
-    keys.every(key => Object.hasOwn(after, key) && sameSnapshotValue(before[key], after[key]))
-}
-
-function createVisibleRefresh(read: (signal: AbortSignal) => Promise<void>, blocked: () => boolean,
-  intervalMs: number, fastIntervalMs = intervalMs) {
-  const controller = new AbortController()
-  let reading = false
-  let requested = false
-  let initialRead = false
-  let fastUntil = 0
-  let preparingUntil = 0
-  let timer: ReturnType<typeof setInterval> | undefined
-  let downgrade: ReturnType<typeof setTimeout> | undefined
-
-  async function poll(): Promise<void> {
-    if (controller.signal.aborted || reading || blocked() || (!initialRead && !foreground.isActive())) return
-    reading = true
-    initialRead = false
-    requested = false
-    const signal = AbortSignal.any
-      ? AbortSignal.any([controller.signal, AbortSignal.timeout(REFRESH_TIMEOUT_MS)]) : controller.signal
-    try { await read(signal) }
-    finally { reading = false; resume() }
-  }
-
-  function resume(): void {
-    if (requested) void poll()
-  }
-
-  function request(initial = false): void {
-    // Keep one explicit refresh if a read or a mutation is already in progress.
-    initialRead ||= initial
-    requested = true
-    resume()
-  }
-
-  function stopTimers(): void {
-    if (timer !== undefined) G.clearInterval(timer)
-    if (downgrade !== undefined) G.clearTimeout(downgrade)
-    timer = undefined
-    downgrade = undefined
-  }
-
-  function schedule(): void {
-    stopTimers()
-    if (controller.signal.aborted || !foreground.isActive()) return
-    const time = Date.now()
-    const preparing = preparingUntil > time
-    const remaining = (preparing ? preparingUntil : fastUntil) - time
-    timer = G.setInterval(poll, preparing ? PREPARING_REFRESH_MS : remaining > 0 ? fastIntervalMs : intervalMs)
-    if (remaining > 0 && Number.isFinite(remaining)) {
-      downgrade = G.setTimeout(schedule, Math.min(remaining, UNCERTAIN_FAST_REFRESH_MS))
-    }
-  }
-
-  const foreground = subscribeToForeground(() => {
-    schedule()
-    request()
-  }, stopTimers)
-  schedule()
-  return {
-    request, resume, signal: controller.signal,
-    setFastUntil(deadline: number, preparationDeadline = 0) {
-      if (deadline === fastUntil && preparationDeadline === preparingUntil) return
-      fastUntil = deadline
-      preparingUntil = preparationDeadline
-      schedule()
-    },
-    dispose() {
-      controller.abort()
-      foreground.dispose()
-      stopTimers()
-    },
-  }
-}
-
-function workbenchFastRefreshUntil(run: ComparisonRun, unconfirmedRoutes: Map<string, number>): number {
-  if (run.archivedAt || run.dismissedAt || run.phase === 'cancelled') {
-    unconfirmedRoutes.clear()
-    return 0
-  }
-  const mainline = run.mainline
-  let active = Boolean((!run.gitSetupRequired && (run.phase === 'preparing' || run.phase === 'waiting_source')) ||
-    mainline?.phase === 'running' || mainline?.phase === 'queued' || mainline?.children.some(child => child.active))
-  const observedRoutes = new Set<string>()
-  let deadline = 0
-  for (const route of run.routes) {
-    if (route.cleanedAt || route.releasedWorktree) continue
-    if (!route.detachedAt && route.phase !== 'uncertain' && route.phase !== 'needs-attachments' &&
-        unfinishedComparisonPhases.has(route.phase)) active = true
-    let hasUnconfirmedDispatch = false
-    for (const dispatch of route.dispatches) {
-      if (dispatch.result || !unfinishedComparisonPhases.has(dispatch.phase) || dispatch.phase === 'needs-attachments') continue
-      if (dispatch.phase === 'uncertain') {
-        hasUnconfirmedDispatch = true
-        const since = Date.parse(dispatch.uncertainSince ?? dispatch.createdAt)
-        if (Number.isFinite(since)) deadline = Math.max(deadline, since + UNCERTAIN_FAST_REFRESH_MS)
-      } else active = true
-    }
-    if (!route.detachedAt && route.phase === 'uncertain' && !hasUnconfirmedDispatch) {
-      // An incomplete record gets one bounded window to recover its dispatch.
-      const key = JSON.stringify([run.id, route.id, route.sessionId, route.attempt])
-      const since = unconfirmedRoutes.get(key) ?? Date.now()
-      observedRoutes.add(key)
-      unconfirmedRoutes.set(key, since)
-      deadline = Math.max(deadline, since + UNCERTAIN_FAST_REFRESH_MS)
-    }
-  }
-  for (const key of unconfirmedRoutes.keys()) {
-    if (!observedRoutes.has(key)) unconfirmedRoutes.delete(key)
-  }
-  return active ? Infinity : deadline
-}
-
 type IntegrationRequest = { ids: string[]; only?: string; merge?: ComparisonMergeIntegration;
   continuationResultId?: string; continueInTarget?: true; adoptionDecisionId?: string }
-type IntegrationOpening = { route?: ComparisonRoute; mainlineOnly: boolean }
-type MergedWorktreeCleanup = { removed: string[]; kept: { routeId: string; reason: string }[] }
-type IntegrationReview = IntegrationRequest & { resolver?: string; requestId?: string; preview?: IntegrationPreview; conflictModel?: string;
+type IntegrationOpening = { route?: ComparisonRoute; mainlineOnly: boolean; preserveSelection?: boolean }
+type MergedWorktreeCleanup = { removed: string[]; kept: { routeId: string; reason: string }[]; branchesDeleted?: string[] }
+type IntegrationReview = IntegrationRequest & { checkoutBranch?: string; committedOnly?: boolean; resolver?: string; requestId?: string; preview?: IntegrationPreview; conflictModel?: string;
   result?: IntegrationApplyResult; legacyReceipt?: ComparisonMergeRecord; error?: string; continuationError?: string; continuationHead?: string;
-  continuationCompleted?: boolean; deleteMergedWorktrees?: boolean; cleanup?: MergedWorktreeCleanup;
+  continuationHeadMatched?: boolean; keepWorktreesOnRetry?: boolean;
+  continuationCompleted?: boolean; deleteMergedWorktrees?: boolean; deleteMergedBranch?: boolean; cleanup?: MergedWorktreeCleanup;
   pushCopyStatus?: 'copying' | 'copied' | 'failed';
   alternatives?: WindowCleanupReview; optionsOpen?: boolean; cleanupToRecheck?: WindowCleanupReview; opening?: IntegrationOpening;
-  empty?: boolean }
+  empty?: boolean; showFullReceipt?: boolean }
 type ConflictHandoff = IntegrationRequest & { runId: string; sessionId: string; prompt?: string }
 type PaneOrderTarget = { id: string; after: boolean; inline: boolean }
 type PaneOrderGesture = { runId: string; id: string; pointerId: number; x: number; y: number; moving: boolean; windowIds: string[] }
 type PanePointerEvent = PointerEvent & { currentTarget: HTMLElement }
 
 const PREVIEW_REQUEST_TIMEOUT_MS = 35_000
-
-function withRequestDeadline(signal: AbortSignal, timeout: number): AbortSignal {
-  return typeof AbortSignal.any === 'function' && typeof AbortSignal.timeout === 'function'
-    ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : signal
-}
 
 function paneOrderAfterDrop(windowIds: string[], source: string, target: string, after: boolean): string[] {
   const next = windowIds.filter(id => id !== source)
@@ -229,7 +102,11 @@ type PaneAdoptionReview = {
   resultId?: string
   expectedDecisionId?: string | null
   merge: boolean
+  managedMerge?: boolean
+  commitPreview?: WindowCommitPreview
+  committing?: boolean
   checkingMerge?: boolean
+  checkingAlternatives?: boolean
   mergePreviewKey?: number
   preview?: IntegrationPreview
   mergeError?: string
@@ -240,8 +117,8 @@ type PaneAdoptionReview = {
   error?: string
 }
 // Keep the public surface unchanged for importers of this module.
-export { comparisonSections, frozenVersions, comparisonRecipients, comparisonWindowTitle, comparisonAttachmentManifest, matchComparisonAttachments, roundChangeCell, nextStepHint } from './comparison-client-helpers.js'
-export type { ComparisonOpenIntent, ComparisonWebReturnView, PaneMenuAction, ToolsMenuAction } from './comparison-client-helpers.js'
+export { comparisonSections, frozenVersions, comparisonRecipients, comparisonWindowTitle, comparisonAttachmentManifest, matchComparisonAttachments, roundChangeCell, nextStepHint, formatComparisonForLlm, overlappingWorktreeFiles } from './comparison-client-helpers.js'
+export type { ComparisonOpenIntent, ComparisonWebReturnView, WebProjectMaterial, PaneMenuAction, ToolsMenuAction } from './comparison-client-helpers.js'
 
 /**
  * Whether a history entry may be offered for permanent deletion. Only settled,
@@ -251,6 +128,7 @@ export type { ComparisonOpenIntent, ComparisonWebReturnView, PaneMenuAction, Too
 export const canForgetEntry = canForgetWorkbench
 
 interface BroadcastDraftState {
+  parts?: string[]
   draft: typeof emptyDraft
   recipients: string[] | null
   attempt?: BroadcastAttempt
@@ -264,8 +142,14 @@ interface BroadcastView {
   publish(run: ComparisonRun): void
 }
 
-function broadcastHasDraft({ draft }: BroadcastDraftState): boolean {
-  return Boolean(draft.text || draft.files.length)
+function cancelPreview(read: { current: AbortController | null }): void {
+  const controller = read.current
+  read.current = null
+  controller?.abort()
+}
+
+function broadcastHasDraft({ draft, parts }: BroadcastDraftState): boolean {
+  return Boolean(draft.text || draft.files.length || parts?.length)
 }
 
 function broadcastDraftLocked({ sending, attempt }: BroadcastDraftState): boolean {
@@ -273,24 +157,28 @@ function broadcastDraftLocked({ sending, attempt }: BroadcastDraftState): boolea
 }
 
 function keyForBroadcast({ entry, sourceSessionId, id }: { entry?: 'standalone' | 'task'; sourceSessionId?: string; id: string }): string {
-  return JSON.stringify([entry ?? 'task', entry === 'standalone' ? '' : sourceSessionId, id])
+  return id ? 'run:' + id : JSON.stringify([entry ?? 'task', entry === 'standalone' ? '' : sourceSessionId])
 }
 
 export function createComparisonWorkbench(React: ReactHost, {
-  request, NativeConversation, BroadcastComposer, MarkdownText, Modal, Button, fileUpload, directoryPicker, registerProjectDirectory,
-  appendNativeDraft, readNativeDraft, preserveNativeDraft, captureRoundDrafts, restoreRoundDrafts, clearRoundDrafts, discardNativeDraft, openWorkspaceDirectory, canReviewWorkspaceChanges,
-  reviewWorkspaceChanges, workbenchArchiving, requireWorkbenchWorktrees, directWorktreeCleanupOnly, workbenchCleanupActions,
-  explicitWorkbenchActions, keepOtherWindowsOnAdoption, adoption, prepareConflictsWithGit, webSettingsInWorkbench = true,
-  localizeLabel = label => label,
-  openSessionMenu, canOpenGroupMenu, openGroupMenu, openPaneMenu, dissolveGroup, onWorkbenchArchived,
+  request, HostDiagnostics, NativeConversation, BroadcastComposer, MarkdownText, Modal, Button, fileUpload, directoryPicker, registerProjectDirectory,
+  appendNativeDraft, readNativeDraft, preserveNativeDraft, captureRoundDrafts, restoreRoundDrafts, clearRoundDrafts, discardNativeDraft, openRetestDraft, openWorkspaceDirectory, canOpenWorkspaceDirectory = () => true, canReviewWorkspaceChanges,
+  reviewWorkspaceChanges, policy, reviewBeforeAdoption,
+  explicitWorkbenchActions, windowAssignments, worktreeReviewOnly = false, broadcastAnalysisOnly = false, prepareConflictsWithGit, webSettingsInWorkbench = true,
+  localizeLabel = label => label, showGroupTitleInHeader = true,
+  openSessionMenu, canOpenGroupMenu, openGroupMenu, openPaneMenu, paneActions, dissolveGroup, onWorkbenchArchived, onWorkbenchForgotten, hasWebDraft,
 }: Services) {
+  const runView = createRunView()
   const h = React.createElement
-  const supportsWorkbenchCleanup = Boolean(directWorktreeCleanupOnly || workbenchCleanupActions)
+  const {worktrees, archive: workbenchArchiving, keepOtherWindowsOnAdoption} = policy
+  const directWorktreeCleanupOnly = worktrees.cleanup === 'direct'
+  const supportsWorkbenchCleanup = worktrees.cleanup !== 'legacy'
+  const requireWorkbenchWorktrees = worktrees.launch === 'required'
+  const adoption = {...policy.adoption, reviewBeforeAdoption}
   const ComparisonWorktreeControl = createComparisonWorktreeControl(React, {
-    directWorktreeCleanupOnly, createWithDefaults: requireWorkbenchWorktrees,
+    directWorktreeCleanupOnly, createWithDefaults: requireWorkbenchWorktrees, worktreeReviewOnly,
   })
   const WorkbenchGroupList = createWorkbenchGroupList(React)
-  const SettingsOverlay = createSettingsOverlay(React, Modal)
   function SelectionDialog({ children, onClose, title = '采纳窗口', wide = false }: {
     children: any; onClose(): void; title?: string; wide?: boolean
   }): any {
@@ -315,9 +203,8 @@ export function createComparisonWorkbench(React: ReactHost, {
     const shared = cls('dialog-button') + ' ' + cls('button-danger') + (className ? ' ' + className : '')
     return Button
       ? h(Button, { type: 'button', variant: 'outline', size: 'sm', onClick, disabled, className: shared }, label)
-      : button(label, onClick, { className: mp('button') + ' ' + cls('button-danger') + (className ? ' ' + className : ''), disabled })
+      : button(label, onClick, { className: mp('button') + ' ' + shared, disabled })
   }
-  const WebChatSitesEditor = createWebChatSitesEditor(React)
   let fileSequence = 0
   let startSequence = 0
   let standaloneAttempt: { payload: string; id: string; request?: Promise<ComparisonRun>; run?: ComparisonRun } | undefined
@@ -331,13 +218,13 @@ export function createComparisonWorkbench(React: ReactHost, {
     const previous = broadcastDrafts.get(key) ?? emptyBroadcast
     const next = change(previous)
     if (previous === next) return
-    if (next.draft.text || next.draft.files.length || next.recipients !== null || next.attempt || next.sending) broadcastDrafts.set(key, next)
+    if (broadcastHasDraft(next) || next.recipients !== null || next.attempt || next.sending) broadcastDrafts.set(key, next)
     else broadcastDrafts.delete(key)
     for (const listener of broadcastListeners) listener(key)
   }
 
   function WorkbenchBroadcastComposer({ draftKey, ...props }: Omit<BroadcastComposerProps, 'text' | 'files'> & { draftKey: string }) {
-    const readDraft = () => broadcastDrafts.get(draftKey)?.draft ?? emptyDraft
+    const readDraft = () => broadcastDrafts.get(draftKey) ?? emptyBroadcast
     const [draft, setDraft] = React.useState(readDraft)
     React.useEffect(() => {
       const refresh = (key: string) => {
@@ -347,7 +234,29 @@ export function createComparisonWorkbench(React: ReactHost, {
       refresh(draftKey)
       return () => { broadcastListeners.delete(refresh) }
     }, [draftKey])
-    return h(BroadcastComposer, { ...props, ...draft })
+    const {parts = [], draft:message} = draft
+    const overLimit = message.text.length > MAX_BROADCAST_CHARS
+    const split = () => updateBroadcast(draftKey, previous => {
+      if (broadcastDraftLocked(previous)) return previous
+      const [first, ...rest] = splitBroadcastText(previous.draft.text)
+      if (!first || !rest.length) return previous
+      return {...previous, draft:{...previous.draft, text:first}, parts:[...rest, ...previous.parts ?? []]}
+    })
+    const nextPart = () => updateBroadcast(draftKey, previous => {
+      if (broadcastDraftLocked(previous) || previous.draft.text || previous.draft.files.length || !previous.parts?.length) return previous
+      return {...previous, draft:{...previous.draft, text:previous.parts[0]}, parts:previous.parts.slice(1)}
+    })
+    const join = () => updateBroadcast(draftKey, previous => broadcastDraftLocked(previous) ? previous : {
+      ...previous, draft:{...previous.draft, text:previous.draft.text + (previous.parts ?? []).join('')}, parts:undefined,
+    })
+    return h('div', {className:cls('draft-composer')},
+      (overLimit || parts.length > 0) && h('div', {className:cls('draft-parts')},
+        overLimit ? h('span',{role:'status'}, `共 ${message.text.length} 字，每次最多 40000 字。分段后需逐段确认发送。`)
+          : h('span',{role:'status'}, `还有 ${parts.length} 段未填入。发送或清空当前草稿后可继续。`),
+        overLimit ? button('分段整理', split, {disabled:props.busy}) :
+          button('填入下一段', nextPart, {disabled:props.busy || Boolean(message.text || message.files.length)}),
+        parts.length > 0 && button('合回剩余文字', join, {disabled:props.busy})),
+      h(BroadcastComposer, { ...props, ...message, sendBlocked:overLimit ? '请先分段或精简广播内容' : props.sendBlocked }))
   }
 
   function clientRequestId(): string {
@@ -364,74 +273,17 @@ export function createComparisonWorkbench(React: ReactHost, {
     return button(label, onClick, { className: mp('button') + ' ' + mp('button--icon'), title: label, 'aria-label': label, ...props }, content)
   }
 
-  function dialogButton(label: string, onClick: () => void, disabled: boolean, primary = false, outline = false): any {
-    const className = mp('button') + (primary ? ' ' + mp('button--primary') : '')
-    return Button ? h(Button, { type: 'button', variant: primary ? 'primary' : outline ? 'outline' : 'ghost', size: 'sm', onClick, disabled,
+  function dialogButton(label: string, onClick: () => void, disabled: boolean, primary = false, _outline = false): any {
+    const className = mp('button') + ' ' + cls('dialog-button') + (primary ? ' ' + mp('button--primary') : '')
+    // Every non-primary dialog action shares one outlined weight so footer and
+    // inline buttons keep the same height and border regardless of its label.
+    return Button ? h(Button, { type: 'button', variant: primary ? 'primary' : 'outline', size: 'sm', onClick, disabled,
       className: cls('dialog-button') }, label) : button(label, onClick, { className, disabled })
   }
 
-  function WindowCommitDialog({runId, route, close, completed}: {
-    runId: string; route: ComparisonRoute; close(): void; completed(): void
-  }): any {
-    const [preview, setPreview] = React.useState<WindowCommitPreview | undefined>(undefined)
-    const [paths, setPaths] = React.useState<string[]>([])
-    const [message, setMessage] = React.useState('')
-    const [error, setError] = React.useState('')
-    const [revision, setRevision] = React.useState(0)
-    const [saving, setSaving] = React.useState(false)
-    const submitting = React.useRef(false)
-    React.useEffect(() => {
-      const controller = new AbortController()
-      setPreview(undefined)
-      setError('')
-      void call<WindowCommitPreview>('git.commit.preview', {runId, routeId: route.id}, controller.signal)
-        .then(value => {
-          if (!controller.signal.aborted) {
-            setPreview(value)
-            setPaths(value.files.filter(file => file.staged).map(file => file.path))
-          }
-        }).catch(failure => {
-          if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : String(failure))
-        })
-      return () => controller.abort()
-    }, [runId, route.id, route.sessionId, revision])
-    const apply = async () => {
-      if (submitting.current || !preview || !paths.length || !message.trim()) return
-      submitting.current = true
-      setSaving(true)
-      setError('')
-      try {
-        await call('git.commit.apply', {runId, routeId: route.id, fingerprint: preview.fingerprint, paths, message})
-        completed()
-      } catch (failure) {
-        setError(failure instanceof Error ? failure.message : String(failure))
-        submitting.current = false
-        setSaving(false)
-      }
-    }
-    const title = '选择文件并提交'
-    const selected = new Set(paths)
-    return h(SelectionDialog, {title, onClose: () => { if (!submitting.current) close() }},
-      h('div', {className: cls('dialog-frame')},
-        h('header', {className: cls('dialog-header')}, h('h2', null, title)),
-        h('div', {className: cls('dialog-body')},
-          h('p', null, route.title, ' · ', h('code', null, preview?.branch ?? route.branch), preview && ' · ' + preview.head.slice(0, 8)),
-          !preview && !error && h('p', {role: 'status'}, '正在检查 Git 改动…'),
-          preview && (preview.files.length ? h('ul', {className: cls('selection-list') + ' ' + cls('git-file-list')},
-            ...preview.files.map(file => h('li', {key: file.path}, h('label', null,
-              h('input', {type: 'checkbox', checked: selected.has(file.path), disabled: saving,
-                onChange: (e: any) => setPaths(e.currentTarget.checked ? [...paths, file.path] : paths.filter(p => p !== file.path))}),
-              h('code', null, file.path), h('span', {className: cls('muted')}, file.deleted ? '删除' : file.staged ? '暂存版本' : '工作树版本')))))
-            : h('p', null, '工作树没有待提交的文件。')),
-          !!preview?.files.length && h('label', null, '提交说明', h('input', {type: 'text', value: message, maxLength: 4096,
-            disabled: saving, onChange: (e: any) => setMessage(e.currentTarget.value)})),
-          error && h('p', {role: 'alert', className: mp('alert')}, error)),
-        h('footer', {className: cls('dialog-footer')},
-          dialogButton('取消', close, saving),
-          error && dialogButton('重新预览', () => setRevision(n => n + 1), saving),
-          dialogButton(saving ? '正在提交…' : '提交所选文件', () => { void apply() },
-            saving || !preview || !paths.length || !message.trim(), true))))
-  }
+  const AdoptionCleanupStatus = createAdoptionCleanupStatus(React, {call, SelectionDialog, button, dialogButton, openWorkspaceDirectory, canOpenWorkspaceDirectory})
+  const {WindowCommitDialog, LaunchDirtyDialog} = createGitCommitDialogs(React, {call, SelectionDialog, dialogButton})
+  const AssignmentDialog = windowAssignments?.createAssignmentDialog(React, SelectionDialog, dialogButton)
 
   function canCommitWindow(route: ComparisonRoute): boolean {
     const allocation = route.allocatedWorktree
@@ -467,11 +319,26 @@ export function createComparisonWorkbench(React: ReactHost, {
 
   const option = (value: string, title: string, disabled = false) => h('option', { key: value, value, disabled }, title)
 
+  const {analysisDialog, reviewFileFields, sendAnalysis} = createAnalysisDialog(React, SelectionDialog, {call, clientRequestId, dialogButton, select, option})
+
   async function call<T>(operation: string, payload: object, signal?: AbortSignal): Promise<T> {
     const reply = await request('comparison.' + operation, payload, signal)
     if (!reply.ok) throw new ComparisonRequestError(reply.error.code, reply.error.message)
     return reply.value as T
   }
+
+  function pickDirectory(update: (path: string) => void, onError: (failure: unknown) => void): void {
+    const pick = directoryPicker?.()
+    if (!pick) return
+    // Validate any selection after the picker closes.
+    void pick().then(path => { if (path) update(path) }, onError)
+  }
+
+  const useWorkbenchSettings = createWorkbenchSettings(React, {
+    call, clientRequestId, directoryPicker, pickDirectory, input, select, option, iconButton, toolIcon, dialogButton,
+    Button, Modal, HostDiagnostics, explicitWorkbenchActions, webSettingsInWorkbench, keepOtherWindowsOnAdoption,
+    proactiveByDefault: policy.proactiveByDefault, directAgentLayout: policy.directAgentLayout, agentModelFallback: policy.agentModelFallback,
+  })
 
   function openStandaloneWorkspace(payload: Omit<ComparisonStandaloneStart, 'clientRequestId'>): Promise<ComparisonRun> {
     const key = JSON.stringify(payload)
@@ -482,7 +349,7 @@ export function createComparisonWorkbench(React: ReactHost, {
     if (attempt.run) return Promise.resolve(attempt.run)
     attempt.request ??= call<ComparisonRun>('standalone.open', { ...payload, clientRequestId: attempt.id })
       .then((value) => {
-        if (value.entry !== 'standalone' || !value.id || value.mainline) throw new Error('宿主未返回独立对比。')
+        if (value.entry !== 'standalone' || !value.id || value.mainline) throw new Error('应用未返回独立对比。')
         attempt.run = value
         return value
       })
@@ -524,7 +391,7 @@ export function createComparisonWorkbench(React: ReactHost, {
         footnotes: '脚注',
       } }) : text)
     const raw = result.replies.length ? result.replies.map((reply, index) => markdown(reply, index))
-      : h('p', { className: cls('muted') }, '此版本没有回复')
+      : h('p', { className: cls('muted') }, '这一版没有回复')
     const round = result.roundDiff
     const files = (paths: string[]) => h('ul', null, ...paths.map((path) => h('li', { key: path }, h('code', null, path))))
     return h('div', { className: cls('evidence') },
@@ -562,17 +429,29 @@ export function createComparisonWorkbench(React: ReactHost, {
     )
   }
 
-  return function ComparisonWorkbench({
+  function forgetLocal(runId: string) {
+    if (!runId) return
+    clearWorkbenchLocalState(runId)
+    clearRoundDrafts?.(runId)
+    if (standaloneAttempt?.run?.id === runId) standaloneAttempt = undefined
+    const key = keyForBroadcast({id: runId})
+    if (broadcastDrafts.has(key)) updateBroadcast(key, () => emptyBroadcast)
+    onWorkbenchForgotten?.(runId)
+  }
+
+  function ComparisonWorkbench({
     intent, sourceTitle, onOpen, onExit, onVisibleSession, onVisibleRun, onOpenGroup, onOpenSession,
-    onStandaloneRun, onStandalone, onOrdinary, onWeb, onWebSitesSaved,
-    SessionProvider, renderFactorySlot, renderToolsTrigger, nativeLinkSidebar,
+    onStandaloneRun, onStandalone, onReadOnlyRun, onReturnReview, onOrdinary, onWeb, onWebSitesSaved, onReviewDraftHandled,
+    SessionProvider, renderFactorySlot, renderToolsTrigger, nativeLinkSidebar, renderRecoveredWorkbenches,
   }: WorkbenchProps): any {
-    const continueHereHint = '沿用原工作目录'
+    const continueHereHint = '使用原工作目录'
     const bringBackHint = '回原会话，按预览带回回复和未提交改动'
+    const mergeLabel = '合入代码'
+    const mergeHint = '选择目标分支和来源窗口，预览可合入的提交'
     const mergeOnlyHint = '合入已提交改动，对话留在原处。'
     const continueInMergeTargetLabel = '合入后在目标目录继续'
-    const deleteMergedWorktreesLabel = '合入成功后删除已合入的工作树'
-    const deleteMergedWorktreesHint = '永久删除通过检查的工作树目录，保留 Git 分支、聊天记录和原项目目录。继续会话时会从原分支重建。'
+    const deleteMergedWorktreesLabel = '合入成功后删除已合入的工作树目录'
+    const deleteMergedWorktreesHint = '永久删除通过检查的工作树目录，保留 Git 分支、聊天记录和项目目录。继续会话时会从原分支重建。'
     const unavailableWorktree = directWorktreeCleanupOnly ? '原工作树不可用' : '工作树已回收'
     const bringBackLabel = '带回原对话'
     const standalone = intent.entry === 'standalone'
@@ -580,23 +459,6 @@ export function createComparisonWorkbench(React: ReactHost, {
     const contextSessionId = intent.entry === 'standalone' ? intent.contextSessionId : undefined
     const [prepare, setPrepare] = React.useState<ComparisonPrepare | null>(null)
     const [settings, setSettings] = React.useState<ComparisonSettings | null>(null)
-    const [settingsDraft, setSettingsDraft] = React.useState<ComparisonSettings | null>(null)
-    const [settingsSites, setSettingsSites] = React.useState<WebChatSite[]>([])
-    const settingsBaseline = React.useRef('')
-    const sitesBaseline = React.useRef('')
-    const [discardSettings, setDiscardSettings] = React.useState(false)
-    const [worktreeNamingOpen, setWorktreeNamingOpen] = React.useState(false)
-    const [editingTaskPreset, setEditingTaskPreset] = React.useState(false)
-    const presetSettingsSection = React.useRef<HTMLElement | null>(null)
-    const [settingsPage, setSettingsPage] = React.useState<SettingsPage>('workbench')
-    const [settingsLayout, setSettingsLayout] = React.useState<LayoutPresetId>('dual')
-    const [editedPresetId, setEditedPresetId] = React.useState('')
-    const [settingsError, setSettingsError] = React.useState('')
-    const [websiteError, setWebsiteError] = React.useState('')
-    const [directoryCheck, setDirectoryCheck] = React.useState<{ label: string; path: string } | null>(null)
-    React.useEffect(() => {
-      if (settingsPage === 'workbench' && editingTaskPreset) presetSettingsSection.current?.scrollIntoView?.({ block: 'start' })
-    }, [settingsPage, editingTaskPreset])
     const [run, setRun] = React.useState<ComparisonRun | null>(null)
     const [runId, setRunId] = React.useState(intent.runId ?? '')
     const runNavigation = React.useRef(0)
@@ -604,18 +466,18 @@ export function createComparisonWorkbench(React: ReactHost, {
     const [gitLaunchNoticeId, setGitLaunchNoticeId] = React.useState<string | undefined>(undefined)
     const gitLaunchNoticeClose = React.useRef<HTMLButtonElement | null>(null)
     const showGitLaunchNotice = gitLaunchNoticeId === runId
-    const [history, setHistory] = React.useState<ComparisonSummary[]>([])
-    const [historyLoaded, setHistoryLoaded] = React.useState(false)
+    const [history, setHistory] = React.useState<ComparisonSummary[] | null>(null)
     const [historyRevision, setHistoryRevision] = React.useState(0)
-    const [historyOpen, setHistoryOpen] = React.useState(false)
-    const [forgetTarget, setForgetTarget] = React.useState<{ id: string; label: string; broadcastKey: string; error?: string } | null>(null)
+    const startInHistory = intent.entry === 'standalone' && intent.startInHistory === true
+    const [historyOpen, setHistoryOpen] = React.useState(startInHistory)
+    const [forgetTarget, setForgetTarget] = React.useState<{ id: string; label: string; error?: string } | null>(null)
     const [windowCleanup, setWindowCleanup] = React.useState<ComparisonWindowCleanupProgress | null>(null)
     const windowCleanupRead = React.useRef<AbortController | null>(null)
     const [endReview, setEndReview] = React.useState<EndComparisonReview | null>(null)
+    const [releaseNotice, setReleaseNotice] = React.useState<{path:string; message:string} | null>(null)
     const [paneAdoption, setPaneAdoption] = React.useState<PaneAdoptionReview | null>(null)
     const paneAdoptionKey = React.useRef(0)
     const adoptionAlternativesRead = React.useRef<AbortController | null>(null)
-    React.useEffect(() => () => { adoptionAlternativesRead.current?.abort() }, [runId])
     const adoptionCleanupByRun = React.useRef(new Map<string, AdoptionCleanupPlan | null>())
     const [, refreshAdoptionCleanup] = React.useState(0)
     const [closeDraftReview, setCloseDraftReview] = React.useState(false)
@@ -624,9 +486,8 @@ export function createComparisonWorkbench(React: ReactHost, {
     const [layoutChoiceOverride, setLayoutChoiceOverride] = React.useState<{ runId: string; layout: TaskLayoutChoice } | null>(null)
     const [integration, setIntegration] = React.useState<IntegrationReview | null>(null)
     const [applyingIntegration, setApplyingIntegration] = React.useState(false)
-    const [integrationReading, setIntegrationReading] = React.useState(false)
     const integrationRead = React.useRef<AbortController | null>(null)
-    const continuationCleanup = React.useRef(new Set<string>())
+    const continuationCleanup = React.useRef(new Map<string, boolean>())
     const integrationHeading = React.useRef<any>(null)
     const integrationTrigger = React.useRef<any>(null)
     const [groupLists, setGroupLists] = React.useState<Partial<Record<WorkbenchArchiveFilter, GroupListState>>>({})
@@ -641,18 +502,23 @@ export function createComparisonWorkbench(React: ReactHost, {
     const projectTrigger = React.useRef<any>(null)
     const projectPopup = React.useRef<any>(null)
     const projectMounted = React.useRef(true)
+    const activeRunId = React.useRef(runId)
+    activeRunId.current = runId
+    function applyRunIfCurrent(targetRunId: string, next: ComparisonRun): void {
+      if (projectMounted.current && activeRunId.current === targetRunId) setRun(next)
+    }
     React.useEffect(() => {
       projectMounted.current = true
       return () => {
         projectMounted.current = false
         windowCleanupRead.current?.abort()
-        const previous = integrationRead.current
-        integrationRead.current = null
-        previous?.abort()
+        cancelPreview(integrationRead)
       }
     }, [])
     const [checkingWorkspace, setCheckingWorkspace] = React.useState(false)
-    const autoOpen = React.useRef(standalone && !intent.runId && !intent.cleanupOnly)
+    const [storageRecovery, setStorageRecovery] = React.useState(false)
+    const header = useHeaderSize(React, !storageRecovery)
+    const autoOpen = React.useRef(standalone && !intent.runId && !intent.cleanupOnly && !startInHistory)
     const autoTask = React.useRef<'resume' | 'new' | null>(!standalone && intent.nativeWorkbench && !intent.runId ? 'resume' : null)
     const retryTaskStart = React.useRef<'resume' | 'new'>('resume')
     const skipResume = React.useRef(intent.entry === 'standalone' && Boolean(intent.fresh))
@@ -661,7 +527,7 @@ export function createComparisonWorkbench(React: ReactHost, {
     const [layout, setLayout] = React.useState<ComparisonPresentation['layout']>(intent.focusRouteId ? 'single' : initialPresentation?.layout ?? 'multiple')
     const [layoutChoice, setLayoutChoice] = React.useState<PaneLayout | undefined>(initialPresentation?.choice)
     const [defaultLayout, setDefaultLayout] = React.useState<DefaultLayout>(initialPresentation?.defaultLayout ?? 'auto')
-    const [focused, setFocused] = React.useState(intent.focusRouteId ?? initialPresentation?.focused ?? '')
+    const [focused, setFocused] = React.useState(intent.webReturnView?.focused ?? intent.reviewFeedback?.routeId ?? intent.focusRouteId ?? initialPresentation?.focused ?? '')
     const [highlighted, setHighlighted] = React.useState('')
     const tabNavigation = React.useRef(false)
     const [historicalPane, setHistoricalPane] = React.useState<(AttemptIdentity & { routeId: string }) | null>(intent.webReturnView?.historicalPane ?? null)
@@ -671,7 +537,8 @@ export function createComparisonWorkbench(React: ReactHost, {
     const [roundRead, setRoundRead] = React.useState<{ attempt: RoundPreparation; progress?: ComparisonAdoptionRoundProgress } | null>(null)
     const [focusRequest, setFocusRequest] = React.useState<{ id: string } | null>(null)
     const [maximized, setMaximized] = React.useState(intent.webReturnView?.maximized ?? false)
-    const [tab, setCurrentTab] = React.useState<'conversation' | 'results'>(intent.webReturnView?.tab ?? 'conversation')
+    const [tab, setCurrentTab] = React.useState<'conversation' | 'results'>(intent.webReturnView?.tab ??
+      (intent.startInResults ? 'results' : 'conversation'))
     const resultNavigation = React.useRef(0)
     const [broadcastAttention, setBroadcastAttention] = React.useState<string | undefined>(undefined)
     function setTab(next: typeof tab): void {
@@ -715,6 +582,7 @@ export function createComparisonWorkbench(React: ReactHost, {
     const [gitStatus, setGitStatus] = React.useState<{ runId: string; sessions: Record<string, ComparisonGitStatus> } | null>(null)
     const gitReads = React.useRef({ sequence: 0, full: 0, scoped: new Map<string, number>() })
     const [gitStatusRevision, setGitStatusRevision] = React.useState(0)
+    const [roundConfirm, setRoundConfirm] = React.useState<{key: string, preset?: ResizeReview['preset']} | null>(null)
     const [resizeReview, setResizeReview] = React.useState<ResizeReview | null>(null)
     const [versions, setVersions] = React.useState<Record<string, string>>(intent.webReturnView?.versions ?? {})
     const [broadcastId, setBroadcastId] = React.useState<string | null>(intent.webReturnView?.broadcastId ?? null)
@@ -723,24 +591,32 @@ export function createComparisonWorkbench(React: ReactHost, {
     const applicationPreviewRead = React.useRef<AbortController | null>(null)
     React.useEffect(() => {
       setApplication(null)
-      return cancelApplicationPreviewRead
+      return () => cancelPreview(applicationPreviewRead)
     }, [runId, tab])
     const applicationDraft = React.useRef<{ runId: string; sessionId: string; text: string; verification?: boolean; conflict?: boolean; destination?: string } | null>(null)
     const [cleanup, setCleanup] = React.useState<CleanupReviewState | null>(null)
     const cleanupPreviewRead = React.useRef<AbortController | null>(null)
-    React.useEffect(() => () => { cleanupPreviewRead.current?.abort() }, [runId])
     const [purging, setPurging] = React.useState<{ item: ComparisonCleanupItem; deleteBranch: boolean } | null>(null)
     const [resultNotice, setResultNotice] = React.useState<{ text: string; temporary?: boolean } | null>(null)
     const resultStatus = resultNotice?.text ?? ''
     const setResultStatus = (text: string) => setResultNotice(text ? { text } : null)
     const [taskAdoption, setTaskAdoption] = React.useState<TaskAdoptionReview | null>(null)
     const taskAdoptionRead = React.useRef<AbortController | null>(null)
-    React.useEffect(() => () => { taskAdoptionRead.current?.abort() }, [runId])
+    React.useEffect(() => () => {
+      adoptionAlternativesRead.current?.abort()
+      cleanupPreviewRead.current?.abort()
+      taskAdoptionRead.current?.abort()
+    }, [runId])
     const [adopting, setAdopting] = React.useState<{ routeId: string; resultId?: string } | null>(null)
-    const [commitWindow, setCommitWindow] = React.useState<{runId: string; route: ComparisonRoute} | null>(null)
+    // `returnsToAdoption` marks a commit started from the adoption dialog: it reopens that
+    // dialog and re-runs its Git preview once the commit lands.
+    const [commitWindow, setCommitWindow] = React.useState<{runId: string; route: ComparisonRoute
+      defaultMessage?: string; returnsToAdoption?: boolean} | null>(null)
     const [gitSetup, setGitSetup] = React.useState<GitSetupReview | null>(null)
     const gitSetupVersion = React.useRef(0)
     React.useEffect(() => () => { gitSetupVersion.current++ }, [])
+    const [launchDirty, setLaunchDirty] = React.useState<LaunchDirtyReview | null>(null)
+    const [taskLaunchCancelled, setTaskLaunchCancelled] = React.useState(false)
 
     const [conflictHandoff, setConflictHandoff] = React.useState<ConflictHandoff | null>(null)
     React.useEffect(() => {
@@ -759,7 +635,8 @@ export function createComparisonWorkbench(React: ReactHost, {
     const [error, setError] = React.useState('')
     const [pollError, setPollError] = React.useState('')
     const [draftRecovery, setDraftRecovery] = React.useState<{ runId: string; sessionId: string; message: string } | null>(null)
-    const [working, setWorking] = React.useState(false)
+    const [operationKind, setOperationKind] = React.useState<'integration-preview' | 'action' | null>(null)
+    const working = operationKind !== null
     const [reload, setReload] = React.useState(0)
     const busy = React.useRef(false)
     const cleanupPreview = integration?.preview
@@ -780,7 +657,7 @@ export function createComparisonWorkbench(React: ReactHost, {
         { runId, routeId: cleanupRoute, targetHead: cleanupPreview.target.head },
         withRequestDeadline(controller.signal, PREVIEW_REQUEST_TIMEOUT_MS)).then(({ items }) => {
         if (!Array.isArray(items) || items.some(item => item.routeId === cleanupRoute)) {
-          throw new Error('宿主未返回有效的其他窗口清单。')
+          throw new Error('未读取到其他窗口清单，请重试。')
         }
         const approvals = new Map(cleanupToRecheck ? selectedWindowCleanupItems(cleanupToRecheck)
           .map(item => [endCleanupItemKey(item), item]) : [])
@@ -828,16 +705,21 @@ export function createComparisonWorkbench(React: ReactHost, {
           }
         }
       }
-      owner.addEventListener('pointerdown', dismiss, true)
-      owner.addEventListener('keydown', dismiss, true)
-      return () => { owner.removeEventListener('pointerdown', dismiss, true); owner.removeEventListener('keydown', dismiss, true) }
+      const capture = { capture: true }
+      owner.addEventListener('pointerdown', dismiss, capture)
+      owner.addEventListener('keydown', dismiss, capture)
+      return () => {
+        owner.removeEventListener('pointerdown', dismiss, capture)
+        owner.removeEventListener('keydown', dismiss, capture)
+      }
     }, [])
     const seenUploads = React.useRef(new Set<string>())
     const panes = React.useRef(new Map<string, any>())
-    const currentRun = run?.id === runId ? { ...run, routes: windowTitles(run.routes) } : null
-    const batches = currentRun ? broadcastBatches(currentRun) : []
+    const view = run && run.id === runId ? runView(run) : undefined
+    const currentRun = view?.currentRun ?? null
+    const batches = view?.batches ?? []
     const recentBatch = batches[0]
-    const replyRound = currentRun && currentWindowRound(currentRun, recentBatch)
+    const replyRound = view?.replyRound
     const pendingTaskAdoption = currentRun?.taskAdoption
     const taskCleanupRetry: TaskAdoptionReview | null = currentRun && pendingTaskAdoption?.confirmedAt &&
       pendingTaskAdoption.cleanup && !pendingTaskAdoption.cleanup.completedAt ? {
@@ -847,7 +729,8 @@ export function createComparisonWorkbench(React: ReactHost, {
           cleanup: pendingTaskAdoption.cleanup },
       } : null
     const supportsGroups = Boolean(onOpenGroup && onOpenSession)
-    const groupScope = currentRun?.sourceCwd ?? (prepare?.workspaceRequired ? '' : prepare?.source.cwd ?? '')
+    const groupScope = currentRun?.sourceCwd ?? (prepare?.workspaceRequired ? '' : prepare?.source.cwd) ??
+      (intent.entry === 'standalone' && startInHistory ? intent.cwd ?? '' : '')
     const groups = groupLists.active?.scope === groupScope ? groupLists.active : null
     const visibleGroups = groupLists[archiveFilter]?.scope === groupScope ? groupLists[archiveFilter] : null
     const groupedHistory = supportsGroups && groups?.status !== 'unsupported'
@@ -857,12 +740,12 @@ export function createComparisonWorkbench(React: ReactHost, {
     const currentGroup = (groups?.status === 'ready' ? groups.groups.find(group => group.id === runId) : undefined)
       ?? (visibleGroups?.status === 'ready' ? visibleGroups.groups.find(group => group.id === runId) : undefined)
     const currentProjectPath = currentRun?.sourceCwd ?? currentGroup?.sourceCwd ??
-      (runId ? history.find(entry => entry.id === runId)?.sourceCwd ?? (standalone ? workspace || undefined : undefined) : undefined)
+      (runId ? history?.find(entry => entry.id === runId)?.sourceCwd ?? (standalone ? workspace || undefined : undefined) : undefined)
     const conversationStarted = currentRun ? hasWorkbenchConversation(currentRun) : false
     const mainline = currentRun?.mainline
     const unconfirmedRoutes = React.useRef(new Map<string, number>())
     const unconfirmedBroadcastSince = unconfirmedBroadcast?.uncertainSince
-    const gitScope = currentRun && (tab === 'conversation' || currentRun.mergeTarget) ? JSON.stringify([
+    const gitScope = currentRun && !(standalone && currentRun.phase === 'preparing' && !currentRun.routes.some(route => route.cwd)) && (tab === 'conversation' || currentRun.mergeTarget) ? JSON.stringify([
       currentRun.mergeTarget?.cwd, currentRun.mergeTarget?.branch, currentRun.integrations?.length,
       mainline?.sessionId, mainline?.cwd, mainline?.phase === 'unavailable', mainline?.result?.id,
       currentRun.routes.filter(route => !route.detachedAt).map(route => [
@@ -953,6 +836,27 @@ export function createComparisonWorkbench(React: ReactHost, {
     const storedAdoptionCleanup = currentAdoptionCleanup()
     const pendingAdoptionCleanup = storedAdoptionCleanup?.routeId === adopted?.id &&
       storedAdoptionCleanup?.decisionId === implementationDecisionId ? storedAdoptionCleanup : undefined
+    const pendingAdoptionReceipt = pendingAdoptionCleanup && adoptionRecoveryReceipt(pendingAdoptionCleanup)
+    React.useEffect(() => {
+      if (pendingAdoptionCleanup?.deleteSourceBranch && pendingAdoptionReceipt &&
+          currentRun?.adoptionCleanups?.some(job => job.integrationId === pendingAdoptionReceipt.id)) {
+        rememberAdoptionCleanup({...pendingAdoptionCleanup, awaitingMerge:undefined, deleteSourceBranch:undefined})
+      } else if (pendingAdoptionCleanup?.awaitingMerge && pendingAdoptionReceipt) {
+        rememberAdoptionCleanup({ ...pendingAdoptionCleanup, awaitingMerge: undefined, integrationId: pendingAdoptionReceipt.id })
+      }
+    }, [runId, pendingAdoptionCleanup?.decisionId, pendingAdoptionCleanup?.awaitingMerge, pendingAdoptionReceipt?.id, currentRun?.adoptionCleanups, pendingAdoptionCleanup?.deleteSourceBranch])
+    const roundSelection = roundDecisionId ? currentRun?.selection : undefined
+    const roundReceipt = currentRun && roundSelection ? adoptionRoundMergeReceipt(currentRun, roundSelection) : undefined
+    const roundBaseCommit = currentRound?.baseCommit ?? roundReceipt?.target.head ??
+      (!roundSelection?.roundSource?.pendingContentFingerprint ? roundSelection?.roundSource?.head : undefined)
+    const roundBlocker = roundDecisionId && (pendingAdoptionCleanup?.afterMerge && !pendingAdoptionReceipt
+      ? '请先完成本次采纳的合入，再准备新一轮。'
+      : roundReceipt?.continueInTarget && !roundReceipt.continuation?.completedAt
+        ? '请先完成本次采纳的主线接续，再准备新一轮。' : undefined)
+    const showRoundBlocker = tab === 'conversation' && roundDecisionId && !roundReady && Boolean(roundBlocker)
+    const roundKey = roundDecisionId && JSON.stringify([runId, roundDecisionId, roundBaseCommit, Boolean(currentRound),
+      openRoutes.map(route => [route.id, route.sessionId])])
+    const waitingRoundLabel = waitingRoundTitles && `等待「${waitingRoundTitles}」完成当前任务或工作树操作。`
     const implementation = adopted?.dispatches.filter(dispatch => dispatch.purpose === 'implementation' &&
       (dispatch.implementationDecisionId ? dispatch.implementationDecisionId === implementationDecisionId
         : Boolean(currentRun?.selection && dispatch.createdAt >= currentRun.selection.selectedAt))).at(-1)
@@ -995,6 +899,61 @@ export function createComparisonWorkbench(React: ReactHost, {
     React.useEffect(() => {
       if (currentRun?.dismissedAt) updateBroadcast(broadcastKey, () => emptyBroadcast)
     }, [currentRun?.dismissedAt, broadcastKey])
+
+    const [reviewFeedback, setReviewFeedback] = React.useState(intent.reviewFeedback)
+    const [assigning, setAssigning] = React.useState(false)
+    const [reviewDraft, setReviewDraft] = React.useState<{
+      runId:string; sessionId:string; material:string; error?:string
+    } | null>(null)
+    const [analysis, setAnalysis] = React.useState<Analysis | null>(null)
+    const [manualCopy, setManualCopy] = React.useState('')
+    function appendBroadcastDraft(text: string): boolean {
+      const current = broadcastDrafts.get(broadcastKey) ?? emptyBroadcast
+      if (!composerAvailable || broadcastDraftLocked(current) || busy.current || activeRunId.current !== runId) return false
+      const existing = current.draft.text
+      editBroadcast({ text: existing.trim() ? existing + '\n\n' + text : text })
+      setComposerCollapsed(false)
+      return true
+    }
+
+    function appendSessionDraft(sessionId: string, text: string): boolean {
+      try {
+        return Boolean(appendNativeDraft && readNativeDraft?.(sessionId) !== 'busy' && appendNativeDraft(sessionId, text))
+      } catch { return false }
+    }
+
+    function reviewTextPreview(): any {
+      if (!reviewFeedback || runId !== intent.runId || currentRun?.id !== runId) return null
+      const {text: reviewText, sessionId, cwd, routeId} = reviewFeedback
+      const target = reviewWindow(currentRun, sessionId)
+      const writable = target?.cwd === cwd && target.routeId === routeId && !historicalPane
+      const finish = () => {
+        setReviewFeedback(undefined)
+        onReviewDraftHandled?.()
+      }
+      const fill = (apply: () => boolean) => {
+        if (!apply()) {
+          setResultStatus('草稿暂时无法写入，请稍后再试或手动复制回答。')
+          return
+        }
+        finish()
+        setResultStatus('已追加到草稿，请核对后再发送。')
+      }
+      return h('div', { className: cls('workbench-notice') + ' ' + cls('review-preview') },
+        h('details', null, h('summary', null, '评审意见 · 查看原文'), h('pre', null, reviewText)),
+        h('div', { className: mp('actions') },
+          !writable && h('p', {role:'alert'}, '原工作台或窗口已变化，请复制所选意见后手动带回。'),
+          writable && appendNativeDraft && routeId !== mainlineId &&
+            button('填入原窗口草稿', () => fill(() => appendSessionDraft(sessionId, reviewText)), { disabled: working }),
+          writable && appendNativeDraft && !standalone && sourceSessionId && mainline?.phase !== 'unavailable' &&
+            button('填入主线草稿', () => fill(() => appendSessionDraft(sourceSessionId, reviewText)), { disabled: working }),
+          writable && composerAvailable && button(reviewText.length + (broadcast.draft.text.trim() ? broadcast.draft.text.length + 2 : 0) > MAX_BROADCAST_CHARS
+            ? '填入广播草稿后分段' : '填入广播草稿', () => fill(() => appendBroadcastDraft(reviewText)), {
+            disabled: working || broadcastDraftLocked(broadcast),
+            title: broadcastDraftLocked(broadcast) ? '请先核对上一条广播。' : undefined,
+          }),
+          button('取消', finish)))
+    }
 
     React.useEffect(() => {
       if (!currentRun || currentRun.id !== launchingRunId.current || !['ready', 'running'].includes(currentRun.phase)) return
@@ -1130,7 +1089,7 @@ export function createComparisonWorkbench(React: ReactHost, {
       if (busy.current || signal?.aborted) return
       busy.current = true
       requestVersion.current++
-      setWorking(true)
+      setOperationKind(signal && signal === integrationRead.current?.signal ? 'integration-preview' : 'action')
       setError('')
       let finished = false
       const finish = () => {
@@ -1139,13 +1098,13 @@ export function createComparisonWorkbench(React: ReactHost, {
         signal?.removeEventListener('abort', finish)
         busy.current = false
         if (!projectMounted.current) return
-        setWorking(false)
+        setOperationKind(null)
         snapshotRefresh.current?.resume()
         gitRefresh.current?.resume()
       }
       signal?.addEventListener('abort', finish, { once: true })
       try { await operation() }
-      catch (failure) { if (!signal?.aborted) onError(failure) }
+      catch (failure) { if (!signal?.aborted && projectMounted.current) onError(failure) }
       finally { finish() }
     }
 
@@ -1188,16 +1147,16 @@ export function createComparisonWorkbench(React: ReactHost, {
         setCloseDraftReview(true)
         return
       }
-      const keep = action === 'keep' || unsettled || nativeDrafts.some(item => item.draft === 'unknown') ||
+      const keep = action === 'keep' || hasWebDraft?.(runId) === true || unsettled || nativeDrafts.some(item => item.draft === 'unknown') ||
         (action === 'discard' && nativeDrafts.filter(item => item.draft === 'present')
           .some(item => discardNativeDraft?.(item.sessionId) !== true))
       if (keep && nativeDrafts.some(item => item.draft !== 'empty' && preserveNativeDraft?.(item.sessionId) === false)) {
         setCloseDraftReview(false)
-        setError('暂时无法保留草稿。请处理草稿后再关闭工作台。')
+        setError('暂时无法保留草稿，请先处理草稿再关闭工作台。')
         return
       }
       if (action === 'discard' && !unsettled) {
-        updateBroadcast(broadcastKey, previous => ({ ...previous, draft: emptyDraft }))
+        updateBroadcast(broadcastKey, previous => ({ ...previous, parts:undefined, draft: emptyDraft }))
       }
       setCloseDraftReview(false)
       setClosingWorkbench(true)
@@ -1206,8 +1165,7 @@ export function createComparisonWorkbench(React: ReactHost, {
           runId, sessionIds: currentRun.routes.map(route => route.sessionId), ...(keep ? {keep: true} : {}),
         })
         if (result.status === 'removed') {
-          broadcastDrafts.delete(broadcastKey)
-          if (standaloneAttempt?.run?.id === runId) standaloneAttempt = undefined
+          forgetLocal(runId)
           onStandaloneRun?.('')
         }
         onExit()
@@ -1219,7 +1177,8 @@ export function createComparisonWorkbench(React: ReactHost, {
 
     function cancelWorkbenchPreparation(): void {
       if (!currentRun || currentRun.preparationCancelRequested) return
-      void mutate(async () => setRun(await call('cancel', { runId,
+      const targetRunId = runId
+      void mutate(async () => applyRunIfCurrent(targetRunId, await call('cancel', { runId: targetRunId,
         ...(currentRun.nativeWorkbench && { preparationOnly: true }) })))
     }
 
@@ -1334,7 +1293,7 @@ export function createComparisonWorkbench(React: ReactHost, {
       if (standalone) setCheckingWorkspace(true)
       void call<ComparisonPrepare>(method, payload, controller.signal).then((value) => {
         if (controller.signal.aborted) return
-        if (value.source.sessionId !== sourceSessionId) throw new Error('宿主返回了不同的来源会话。')
+        if (value.source.sessionId !== sourceSessionId) throw new Error('返回的来源会话不一致，请重新打开工作台。')
         setPrepare(value)
         setSettings(value.settings)
         if (standalone) setWorkspaceDraft(value.source.cwd)
@@ -1344,6 +1303,10 @@ export function createComparisonWorkbench(React: ReactHost, {
         }
       }).catch((failure) => {
         if (controller.signal.aborted) return
+        if (failure instanceof ComparisonRequestError && failure.code === 'state-recovery-required') {
+          setStorageRecovery(true)
+          return
+        }
         setError(errorText(failure))
         if (!settings) void call<ComparisonSettings>('settings.get', {}, controller.signal)
           .then((value) => { if (!controller.signal.aborted) setSettings(value) }).catch(() => {})
@@ -1360,11 +1323,10 @@ export function createComparisonWorkbench(React: ReactHost, {
         .then((value) => {
           if (controller.signal.aborted) return
           setHistory(value.runs)
-          setHistoryLoaded(true)
         })
         .catch((failure) => {
           if (controller.signal.aborted) return
-          setHistoryLoaded(true)
+          setHistory(previous => previous ?? [])
           if (historyOpen && !groupedHistory) setError(errorText(failure))
         })
       return () => controller.abort()
@@ -1407,6 +1369,10 @@ export function createComparisonWorkbench(React: ReactHost, {
       const preferences = comparisonPreferences(prepare.settings)
       const preferred = startupLayout(preferences.defaultLayout)
       if (prepare.nativeWorkbench) {
+        if (intent.entry === 'standalone' && intent.chatOnly && worktrees.readOnlyStandalone) {
+          void startStandalone({cwd: prepare.source.cwd, layout: preferred === 'single' ? 'dual' : preferred, nativeWorkbench: true, chatOnly: true})
+          return
+        }
         if (!explicitWorkbenchActions && preferences.startupBehavior === 'resume' && !skipResume.current && supportsGroups) {
           if (!groups || groups.status === 'error') return
           if (groups.status === 'ready') {
@@ -1427,7 +1393,7 @@ export function createComparisonWorkbench(React: ReactHost, {
         return
       }
       if (!explicitWorkbenchActions && !skipResume.current && preferences.startupBehavior === 'resume') {
-        if (!historyLoaded) return
+        if (!history) return
         const previous = history.find((entry) => entry.sourceCwd === prepare.source.cwd
           && (!entry.layout || entry.layout === preferred) && entry.phase !== 'cancelled' && !entry.dismissedAt)
         if (previous) {
@@ -1437,7 +1403,7 @@ export function createComparisonWorkbench(React: ReactHost, {
       }
       const layout = lastLayout(prepare.source.cwd) ?? preferred
       void startStandalone({ cwd: prepare.source.cwd, layout, expectedFingerprint: prepare.code?.fingerprint })
-    }, [historyLoaded, history, prepare, runId, checkingWorkspace, working, intent.nativeWorkbench, supportsGroups, groups])
+    }, [history, prepare, runId, checkingWorkspace, working, intent.nativeWorkbench, supportsGroups, groups])
 
     React.useEffect(() => {
       if (!autoTask.current || !prepare?.nativeWorkbench || runId || busy.current) return
@@ -1451,17 +1417,27 @@ export function createComparisonWorkbench(React: ReactHost, {
 
     React.useEffect(() => {
       if (!runId) return
+      // DSH can remount the panel as soon as its run id is published. The
+      // host only waits for bindings during a fresh standalone launch.
+      let knownBoundWindows = standalone && intent.nativeWorkbench ? 0 : undefined
       const refresh = createVisibleRefresh(async signal => {
         const version = requestVersion.current
         try {
           const value = await call<ComparisonRun>('get', { runId, view: 'workbench', ...(intent.nativeWorkbench &&
-            { includePreparationProgress: true, includeResultProgress: true }) }, signal)
+            { includePreparationProgress: true, includeResultProgress: true,
+              ...(knownBoundWindows !== undefined && {knownBoundWindows}) }) }, signal)
           if (signal.aborted || version !== requestVersion.current) return
           if (value.id !== runId || (standalone ? value.entry !== 'standalone' : value.sourceSessionId !== sourceSessionId)) {
-            throw new Error('宿主返回了不同的对比记录。')
+            throw new Error('返回的对比记录不一致，请重试。')
           }
           setRun(previous => previous?.id === value.id && previous.updatedAt === value.updatedAt && sameSnapshotValue(previous, value)
             ? previous : value)
+          if (knownBoundWindows !== undefined) {
+            const bound = value.routes.filter(route => route.cwd).length
+            const progressed = bound > knownBoundWindows
+            knownBoundWindows = value.phase === 'preparing' && bound < value.routes.length ? bound : undefined
+            if (progressed && value.phase === 'preparing') refresh.request()
+          }
           if (value.adoptionRound && restoreRoundDrafts) transferRoundDrafts(() => restoreRoundDrafts(value))
           setPollError('')
         } catch (failure) {
@@ -1510,18 +1486,23 @@ export function createComparisonWorkbench(React: ReactHost, {
 
     async function uploadRoute(current: ComparisonRun, route: ComparisonRoute, attachments: readonly BroadcastFile[]): Promise<void> {
       if (!route.sessionId || route.phase !== 'needs-attachments') return
+      const currentTarget = () => projectMounted.current && activeRunId.current === current.id
       try {
         const matched = await matchComparisonAttachments(current.attachments, attachments)
-        if (!matched) throw new Error('请选择发起时的原附件。')
+        if (!currentTarget()) return
+        if (!matched) throw new Error('请选择发起时的附件。')
         setUploadErrors((previous) => ({ ...previous, [route.id]: '' }))
         const { attachmentReceipts, errors } = await prepareBroadcastAttachments(fileUpload, [route], matched, undefined,
-          (completed, total) => setAttachmentProgress({ completed, total }))
+          (completed, total) => { if (currentTarget()) setAttachmentProgress({ completed, total }) })
+        if (!currentTarget()) return
         const receipts = attachmentReceipts[route.id]
         if (!receipts?.length) throw new Error(errors[route.id] || '附件上传未完成。')
-        setRun(await call('dispatch', { runId: current.id, routeId: route.id, receipts }))
+        applyRunIfCurrent(current.id, await call('dispatch', { runId: current.id, routeId: route.id, receipts }))
       } catch (failure) {
-        setUploadErrors((previous) => ({ ...previous, [route.id]: errorText(failure) }))
-      } finally { setAttachmentProgress(undefined) }
+        if (currentTarget()) setUploadErrors((previous) => ({ ...previous, [route.id]: errorText(failure) }))
+      } finally {
+        if (projectMounted.current) setAttachmentProgress(undefined)
+      }
     }
 
     const waitingAttachment = currentRun?.routes.find((route) => route.phase === 'needs-attachments' && route.sessionId
@@ -1549,7 +1530,7 @@ export function createComparisonWorkbench(React: ReactHost, {
       if (tab !== 'conversation' || !visibleSessionId) return
       onVisibleSession(intent.key, visibleSessionId)
       return () => onVisibleSession(intent.key)
-    }, [tab, visibleSessionId, intent.key, onVisibleSession])
+    }, [tab, layout, visibleSessionId, intent.key, onVisibleSession])
 
     React.useEffect(() => {
       if (!onVisibleRun || !runId) return
@@ -1636,10 +1617,10 @@ export function createComparisonWorkbench(React: ReactHost, {
     }
 
     function switchRun(id: string, continueRoute = false, restorePresentation = false): void {
-      cancelIntegrationRead()
-      cancelTaskAdoptionRead()
+      cancelPreview(integrationRead)
+      cancelPreview(taskAdoptionRead)
       adoptionAlternativesRead.current?.abort()
-      cancelCleanupPreviewRead()
+      cancelPreview(cleanupPreviewRead)
       requestVersion.current++
       runNavigation.current++
       setRoundPreparation(null)
@@ -1648,13 +1629,24 @@ export function createComparisonWorkbench(React: ReactHost, {
       continueOnOpen.current = continueRoute
       launchingRunId.current = undefined
       setGitLaunchNoticeId(undefined)
+      setLaunchDirty(null)
       applicationDraft.current = null
       setConflictHandoff(null)
+      setRoundConfirm(null)
       setResizeReview(null)
       setEndReview(null)
       setCloseDraftReview(false)
       setBroadcastId(null)
       setBroadcastHistoryOpen(false)
+      setAssigning(false)
+      setReviewDraft(null)
+      setAnalysis(null)
+      setReviewFiles(null)
+      setManualCopy('')
+      if (reviewFeedback && id !== intent.runId) {
+        setReviewFeedback(undefined)
+        onReviewDraftHandled?.()
+      }
       setBroadcastAttention(undefined)
       setAttachmentProgress(undefined)
       setRetryAttachmentTarget(undefined)
@@ -1701,7 +1693,7 @@ export function createComparisonWorkbench(React: ReactHost, {
       }
       setHistoryOpen(false)
       setProjectOpen(false)
-      setSettingsDraft(null)
+      dismissSettings()
       setTab('conversation')
       setError('')
       setPollError('')
@@ -1715,7 +1707,7 @@ export function createComparisonWorkbench(React: ReactHost, {
       if (!currentRun || busy.current || !picked.length) return
       const matched = await matchComparisonAttachments(currentRun.attachments, fileRecords(picked))
       if (!matched) {
-        setError('请选择发起时的原附件。')
+        setError('请选择发起时的附件。')
         return
       }
       setSourceFiles(matched)
@@ -1724,6 +1716,24 @@ export function createComparisonWorkbench(React: ReactHost, {
     }
 
     const availableModels = prepare?.models ?? []
+    const {settingsOpen, openSettings, closeSettings, dismissSettings, syncStandaloneDirectory,
+      renderSettings, renderRecovery} = useWorkbenchSettings({
+      settings, setSettings, availableModels, sourceModel: prepare?.source.model, working, busy, mutate,
+      defaultLayout: currentRun?.layout ?? defaultLayout, showWebSettings: Boolean(onWeb), onWebSitesSaved,
+      onOpen() {
+        setProjectOpen(false)
+        setHistoryOpen(false)
+      },
+      onSave(saved) {
+        if (!runId && (!prepare || prepare.worktreeError || JSON.stringify(settings?.worktree) !== JSON.stringify(saved.worktree))) {
+          setReload(value => value + 1)
+        }
+      },
+    })
+
+    function chooseDirectory(update: (path: string) => void): void {
+      pickDirectory(update, failure => setError(errorText(failure)))
+    }
 
     async function finishStandalone(payload: StandaloneStart): Promise<void> {
       const created = await openStandaloneWorkspace(payload)
@@ -1735,7 +1745,38 @@ export function createComparisonWorkbench(React: ReactHost, {
         setLayoutChoice(undefined)
       }
       setSettings((previous) => previous && { ...previous, standaloneCwd: created.sourceCwd })
-      setSettingsDraft((previous) => previous && { ...previous, standaloneCwd: created.sourceCwd })
+      syncStandaloneDirectory(created.sourceCwd)
+    }
+
+    function openLaunchDirty(review: Omit<LaunchDirtyReview, 'choice' | 'message'>): void {
+      setLaunchDirty({ ...review, choice: 'commit', message: LAUNCH_COMMIT_MESSAGE, loading: false, error: undefined })
+    }
+
+    function closeLaunchDirty(): void {
+      const review = launchDirty
+      if (!review || review.loading) return
+      setLaunchDirty(null)
+      if (review.launch.entry === 'task') setTaskLaunchCancelled(true)
+    }
+
+    function resolveLaunchDirty(review: LaunchDirtyReview, choice: 'commit' | 'head', fingerprint?: string): void {
+      const dirty: ComparisonLaunchDirty = { choice,
+        ...(choice === 'commit' ? { commit: { fingerprint: fingerprint ?? '', message: review.message } } : {}) }
+      void mutate(async () => {
+        setLaunchDirty({ ...review, choice, loading: true, error: undefined })
+        if (review.launch.entry === 'standalone') await finishStandalone({ ...review.launch.payload, launchDirty: dirty })
+        else if (review.launch.entry === 'task') await runTaskLaunch({ ...review.launch.request, launchDirty: dirty })
+        else await applyWorkbenchResize(review.launch.review, dirty)
+        setLaunchDirty(null)
+      }, failure => {
+        if (review.launch.entry === 'resize') {
+          // A failed resize (for example a moved starting commit) returns to its own review so it can recheck.
+          setResizeReview({ ...review.launch.review, stale: true, error: errorText(failure) })
+          setLaunchDirty(null)
+          return
+        }
+        setLaunchDirty(previous => previous && { ...previous, loading: false, error: errorText(failure) })
+      })
     }
 
     async function startStandalone(payload: StandaloneStart, refreshGit = false): Promise<void> {
@@ -1746,14 +1787,25 @@ export function createComparisonWorkbench(React: ReactHost, {
         const cwd = payload.cwd
         if (!cwd) throw new Error('请先选择项目。')
         const nativePayload = { ...payload, requireGitChoice: true } as const
+        if (payload.chatOnly) { await finishStandalone(nativePayload); return }
         const git = refreshGit ? await call<WorkbenchGitState>('git.inspect', { cwd })
           : prepare?.source.cwd === cwd ? prepare?.git : undefined
         if (git && git.status !== 'ready') {
           pendingPreview = showGitSetup({ launch: { entry: 'standalone', payload: nativePayload }, cwd, git })
           return
         }
+        if (git?.status === 'ready' && git.dirty) {
+          openLaunchDirty({ cwd, git, launch: { entry: 'standalone', payload: nativePayload } })
+          return
+        }
         try { await finishStandalone(nativePayload) }
         catch (failure) {
+          if (failure instanceof ComparisonRequestError && failure.code === 'dirty-confirm-required') {
+            const state = await call<WorkbenchGitState>('git.inspect', { cwd })
+            if (state.status !== 'ready' || !state.dirty) throw failure
+            openLaunchDirty({ cwd, git: state, launch: { entry: 'standalone', payload: nativePayload } })
+            return
+          }
           if (!(failure instanceof ComparisonRequestError && failure.code === 'git-setup-required')) throw failure
           pendingPreview = showGitSetup({ launch: { entry: 'standalone', payload: nativePayload }, cwd, git: await call<WorkbenchGitState>('git.inspect', { cwd }) })
         }
@@ -1820,7 +1872,7 @@ export function createComparisonWorkbench(React: ReactHost, {
       })
       const route = updated.routes.find(item => item.id === request.routeId)
       if (updated.id !== request.runId || !route || updated.selection?.routeId !== route.id || updated.selection.sessionId !== route.sessionId) {
-        throw new Error('宿主未确认所选窗口的工作树。')
+        throw new Error('未能确认所选窗口的工作树，请重试。')
       }
       setRun(updated)
       closeGitSetup()
@@ -1877,7 +1929,7 @@ export function createComparisonWorkbench(React: ReactHost, {
       }, failure => setGitSetup({ ...latest, error: errorText(failure) }))
     }
 
-    async function applyWorkbenchResize(review: ResizeReview): Promise<void> {
+    async function applyWorkbenchResize(review: ResizeReview, launchDirty?: ComparisonLaunchDirty): Promise<void> {
       const choice = review.baseChoice ?? 'latest'
       const commit = choice === 'latest' ? review.git?.latestCommit : review.git?.originalCommit
       const single = review.removal?.single
@@ -1885,6 +1937,7 @@ export function createComparisonWorkbench(React: ReactHost, {
         : await call<ComparisonRun>('workbench.resize', {
         runId, layout: review.preset.id, windowIds: review.windowIds, removeIds: review.removeIds,
         ...(commit ? { base: { choice, commit } } : {}),
+        ...(launchDirty ? { launchDirty } : {}),
       })
       const removed = new Set(review.removeIds)
       const remaining = value.routes.filter(route => !route.cleanedAt && !route.detachedAt)
@@ -1923,9 +1976,40 @@ export function createComparisonWorkbench(React: ReactHost, {
       }
     }
 
+    function resizeAddsWindows(review: ResizeReview): boolean {
+      return !review.removal && review.preset.count > review.windowIds.length
+    }
+
+    async function openResizeDirty(review: ResizeReview): Promise<void> {
+      const cwd = currentRun?.sourceCwd
+      if (!cwd) throw new Error('请先核对工作台的项目目录。')
+      const git = await call<WorkbenchGitState>('git.inspect', { cwd })
+      if (git.status !== 'ready' || !git.dirty) {
+        await applyWorkbenchResize(review)
+        return
+      }
+      openLaunchDirty({ cwd, git, launch: { entry: 'resize', review } })
+    }
+
+    /** Adding windows builds worktrees from a commit, so a dirty checkout asks first, like a launch. */
+    async function applyResizeWithDirtyGate(review: ResizeReview, launchDirty?: ComparisonLaunchDirty): Promise<void> {
+      if (launchDirty) { await applyWorkbenchResize(review, launchDirty); return }
+      if (resizeAddsWindows(review) && review.baseChoice !== 'original' && review.git?.dirty) {
+        if (review.git.canCommit === false) await applyWorkbenchResize(review, { choice: 'head' })
+        else await openResizeDirty(review)
+        return
+      }
+      await applyWorkbenchResize(review)
+    }
+
     function resizeWorkbench(review: ResizeReview): void {
       if (!canManageWindows || review.stale || busy.current) return
-      void mutate(() => applyWorkbenchResize(review), failure => {
+      void mutate(() => applyResizeWithDirtyGate(review), failure => {
+        if (failure instanceof ComparisonRequestError && failure.code === 'dirty-confirm-required') {
+          // The prepared Git state was stale; ask again after this mutation releases the lock.
+          void Promise.resolve().then(() => openResizeDirty(review)).catch(error => setError(errorText(error)))
+          return
+        }
         if (review.git) {
           const stale = failure instanceof ComparisonRequestError && failure.code === 'stale'
           setResizeReview({ ...review, stale, error: errorText(failure) })
@@ -1947,11 +2031,11 @@ export function createComparisonWorkbench(React: ReactHost, {
         if (review.git) {
           if (!git) throw new Error('Git 起点已不可用。关闭弹窗后可重新选择布局。')
           setResizeReview(checked)
-        } else if (git && git.originalCommit !== git.latestCommit) {
+        } else if (git && (git.originalCommit !== git.latestCommit || (git.dirty && git.canCommit === false))) {
           setResizeReview(checked)
         } else {
           try {
-            await applyWorkbenchResize(checked)
+            await applyResizeWithDirtyGate(checked)
           } catch (failure) {
             if (!git || !(failure instanceof ComparisonRequestError) || failure.code !== 'stale') throw failure
             const { git: refreshed } = await readBase()
@@ -1995,7 +2079,7 @@ export function createComparisonWorkbench(React: ReactHost, {
       }
     }
 
-    async function prepareNextRound(source: ComparisonRun, decisionId: string, requestedIds?: string[]) {
+    async function prepareNextRound(source: ComparisonRun, decisionId: string, requestedIds?: string[], expansion?: ResizeReview) {
       let routeIds = requestedIds
       let draftFailure: unknown
       if (captureRoundDrafts) {
@@ -2012,7 +2096,7 @@ export function createComparisonWorkbench(React: ReactHost, {
               return false
             }
           })
-          if (!capturable.length && draftFailure) transferRoundDrafts(() => { throw draftFailure })
+          if ((!capturable.length || expansion) && draftFailure) transferRoundDrafts(() => { throw draftFailure })
           if (draftFailure) routeIds = capturable.map(route => route.id)
         }
       }
@@ -2031,7 +2115,7 @@ export function createComparisonWorkbench(React: ReactHost, {
               const progress = await call<ComparisonAdoptionRoundProgress>('round.progress', attempt, withRequestDeadline(signal, REFRESH_TIMEOUT_MS))
               if (signal.aborted) return
               if (progress.runId !== attempt.runId || progress.decisionId !== attempt.decisionId) {
-                throw new Error('宿主未确认本轮广播的工作树，请重试。')
+                throw new Error('未能确认本轮广播的工作树，请重试。')
               }
               setRoundRead(previous => previous?.attempt === attempt && sameSnapshotValue(previous.progress, progress)
                 ? previous : { attempt, progress })
@@ -2039,7 +2123,9 @@ export function createComparisonWorkbench(React: ReactHost, {
                 // The host can commit the result before the write response arrives.
                 const saved = await call<ComparisonRun>('get', { runId: attempt.runId, view: 'workbench' }, withRequestDeadline(signal, REFRESH_TIMEOUT_MS))
                 const confirmed = confirmedRound(saved, attempt)
-                if (!signal.aborted && confirmed && (routeIds
+                if (!signal.aborted && confirmed &&
+                    (!expansion || saved.routes.filter(route => !route.cleanedAt && !route.detachedAt).length === expansion.preset.count) &&
+                    (routeIds
                   ? routeIds.every(id => saved.routes.some(route => route.id === id && hasPreparedRoundBinding(confirmed, route)))
                   : comparisonAdoptionRoundProgress(saved, decisionId).ready)) {
                   resolve(saved)
@@ -2051,7 +2137,7 @@ export function createComparisonWorkbench(React: ReactHost, {
               if (signal.aborted) return
               if (failure instanceof ComparisonRequestError && failure.code === 'comparison-stale-selection') { reject(failure); return }
               if (unreachableSince !== undefined && Date.now() - unreachableSince >= REFRESH_TIMEOUT_MS) {
-                reject(new Error('无法连接宿主，请检查连接后重试准备。'))
+                reject(new Error('无法连接应用，请检查连接后重试。'))
                 return
               }
               unreachableSince ??= started
@@ -2063,10 +2149,11 @@ export function createComparisonWorkbench(React: ReactHost, {
           timer = G.setTimeout(() => { setRoundRead({ attempt }); void poll() }, ROUND_PROGRESS_DELAY_MS)
           signal.addEventListener('abort', () => reject(signal.reason), { once: true })
           // A live host may take longer than the transport's default deadline to create a worktree.
-          void call<ComparisonRun>('round.prepare', {...attempt, ...(routeIds && {routeIds})}, signal).then(resolve, reject)
+          void call<ComparisonRun>('round.prepare', {...attempt, ...(routeIds && {routeIds}),
+            ...(expansion && {expansion: {layout: expansion.preset.id, windowIds: expansion.windowIds}})}, signal).then(resolve, reject)
         })
         const round = confirmedRound(value, attempt)
-        if (!round) throw new Error('宿主未确认本轮广播的工作树，请重试。')
+        if (!round) throw new Error('未能确认本轮广播的工作树，请重试。')
         if (restoreRoundDrafts) transferRoundDrafts(() => restoreRoundDrafts(value, routeIds))
         const recipientIds = comparisonRecipients(value, round.routeIds, true)
           .filter(route => hasPreparedRoundBinding(round, route)).map(route => route.id)
@@ -2079,16 +2166,22 @@ export function createComparisonWorkbench(React: ReactHost, {
       }
     }
 
-    function openNextRound(decisionId: string): void {
-      if (!currentRun) return
+    function openNextRound(decisionId: string, expansion?: ResizeReview): void {
+      if (!currentRun || roundBlocker || busy.current || broadcasting) return
+      setRoundConfirm(null)
       const navigation = runNavigation.current
       const visible = () => projectMounted.current && runNavigation.current === navigation && visibleRoundDecision.current === decisionId
       void mutate(async () => {
-        const { run, recipientIds, draftFailure } = await prepareNextRound(currentRun, decisionId)
+        const { run, recipientIds, draftFailure } = await prepareNextRound(currentRun, decisionId, undefined, expansion)
         if (!visible()) return
         setRun(run)
         invalidateGitStatus()
-        if (layout === 'single') setSelected(recipientIds)
+        if (expansion) {
+          setLayoutChoice(undefined)
+          setGroupRevision(previous => previous + 1)
+        }
+        if (layout === 'single' || !currentRound) setSelected(recipientIds)
+        else if (expansion) setSelected(recipientIds.filter(id => selectedIds.includes(id) || !expansion.windowIds.includes(id)))
         showWindowLayout(true)
         if (draftFailure) transferRoundDrafts(() => { throw draftFailure })
       }, failure => {
@@ -2102,6 +2195,11 @@ export function createComparisonWorkbench(React: ReactHost, {
     function switchLayout(preset: ResizeReview['preset']): void {
       if (!canManageWindows || busy.current) return
       const windowIds = openRoutes.map(route => route.id)
+      if (roundKey && !roundBlocker && preset.count > 1 && preset.count >= windowIds.length &&
+          (!roundReady || preset.count > windowIds.length)) {
+        setRoundConfirm({key: roundKey, preset})
+        return
+      }
       if (windowIds.length === preset.count) {
         restoreWindowLayout()
         return
@@ -2112,7 +2210,7 @@ export function createComparisonWorkbench(React: ReactHost, {
     }
 
     function removalBlockedReason(route: ComparisonRoute): string {
-      if (route.id === nativeMainlineRoute?.id) return '主线保留'
+      if (route.id === nativeMainlineRoute?.id) return '保留主线'
       if (route.id === currentRun?.selection?.routeId) return '已采纳'
       if (!route.cwd || route.directDeleteIntent || route.purgeIntent) return '暂不能移出'
       return ''
@@ -2147,24 +2245,37 @@ export function createComparisonWorkbench(React: ReactHost, {
       })
     }
 
+    async function runTaskLaunch(request: ComparisonStart): Promise<void> {
+      const created = await call<ComparisonRun>('start', request)
+      if (created.sourceSessionId !== sourceSessionId || !created.nativeWorkbench) {
+        throw new Error('未能读取当前会话的工作台，请重试。')
+      }
+      startAttempt.current = null
+      switchRun(created.id, false, request.resumeExisting === true)
+      if (!request.resumeExisting || created.triggerKey === `client:${request.clientRequestId}`) launchingRunId.current = created.id
+      setRun(created)
+    }
+
     async function startTaskWorkbench(resumeExisting = false): Promise<void> {
       autoTask.current = null
       retryTaskStart.current = resumeExisting ? 'resume' : 'new'
+      setTaskLaunchCancelled(false)
       await mutate(async () => {
         const key = JSON.stringify([sourceSessionId, resumeExisting])
         if (startAttempt.current?.payload !== key) startAttempt.current = { payload: key, id: clientRequestId() }
-        const requestId = startAttempt.current.id
-        const created = await call<ComparisonRun>('start', {
-          nativeWorkbench: true, requireGitChoice: true, sourceSessionId, question: '', clientRequestId: requestId,
+        const request: ComparisonStart = {
+          nativeWorkbench: true, requireGitChoice: true, sourceSessionId, question: '', clientRequestId: startAttempt.current.id,
           ...(resumeExisting ? { resumeExisting: true } : {}),
-        })
-        if (created.sourceSessionId !== sourceSessionId || !created.nativeWorkbench) {
-          throw new Error('宿主未返回当前会话的工作台。')
         }
-        startAttempt.current = null
-        switchRun(created.id, false, resumeExisting)
-        if (!resumeExisting || created.triggerKey === `client:${requestId}`) launchingRunId.current = created.id
-        setRun(created)
+        try { await runTaskLaunch(request) }
+        catch (failure) {
+          if (!(failure instanceof ComparisonRequestError && failure.code === 'dirty-confirm-required')) throw failure
+          const cwd = prepare?.source.cwd
+          if (!cwd) throw failure
+          const git = await call<WorkbenchGitState>('git.inspect', { cwd })
+          if (git.status !== 'ready' || !git.dirty) throw failure
+          openLaunchDirty({ cwd, git, launch: { entry: 'task', request } })
+        }
       })
     }
 
@@ -2175,7 +2286,7 @@ export function createComparisonWorkbench(React: ReactHost, {
         const updated = await call<ComparisonRun>('worktree.' + operation, { runId, routeId, ...input })
         const route = updated.routes.find(item => item.id === routeId)
         if (updated.id !== runId || !route) {
-          throw new Error('宿主返回的工作树不属于当前窗口。')
+          throw new Error('返回的工作树不属于当前窗口。')
         }
         invalidateGitStatus()
         setRun(updated)
@@ -2199,9 +2310,11 @@ export function createComparisonWorkbench(React: ReactHost, {
       if (!status) return false
       if (sequence > reads.full && sequence > (reads.scoped.get(route.sessionId) ?? 0)) {
         reads.scoped.set(route.sessionId, sequence)
-        setGitStatus(previous => ({ runId, sessions: {
-          ...(previous?.runId === runId ? previous.sessions : {}), [route.sessionId]: status,
-        } }))
+        setGitStatus(previous => {
+          const sessions = previous?.runId === runId ? previous.sessions : undefined
+          if (sameSnapshotValue(sessions?.[route.sessionId], status)) return previous
+          return { runId, sessions: { ...sessions, [route.sessionId]: status } }
+        })
       }
       return true
     }
@@ -2222,180 +2335,6 @@ export function createComparisonWorkbench(React: ReactHost, {
 
     function resetWorkspace(): void {
       prepareWorkspace(intent.entry === 'standalone' ? intent.cwd ?? '' : '')
-    }
-
-    function openSettings(page: SettingsPage = 'workbench'): void {
-      if (!settings || busy.current) return
-      setProjectOpen(false)
-      setHistoryOpen(false)
-      setSettingsError('')
-      setWebsiteError('')
-      setDiscardSettings(false)
-      setEditingTaskPreset(false)
-      setDirectoryCheck(null)
-      setWorktreeNamingOpen(false)
-      setSettingsPage(page)
-      setSettingsLayout(startupLayout(currentRun?.layout ?? defaultLayout))
-      void mutate(async () => {
-        const saved = await call<ComparisonSettings>('settings.get', {})
-        const preferences = comparisonPreferences(saved, true)
-        setSettings(saved)
-        const draft = { ...saved, ...preferences, standaloneWorktree: saved.standaloneWorktree }
-        const sites = readWebChatSettings().sites
-        settingsBaseline.current = JSON.stringify(draft)
-        sitesBaseline.current = JSON.stringify(sites)
-        setSettingsSites(sites)
-        setSettingsDraft(draft)
-        setEditedPresetId(saved.presets.find(preset => preset.id === preferences.taskPresetId)?.id ?? saved.presets[0]?.id ?? '')
-      })
-    }
-
-    function patchSettings(change: Partial<ComparisonSettings>): void {
-      setSettingsDraft((previous) => previous && { ...previous, ...change })
-      setSettingsError('')
-    }
-
-    function changeLayoutModel(preset: LayoutPresetId, index: number, model: ComparisonModel | null): void {
-      setSettingsDraft(previous => {
-        if (!previous) return previous
-        const count = PRESETS.find(option => option.id === preset)!.count
-        const models = previous.layoutModels?.[preset] ?? []
-        return { ...previous, layoutModels: { ...previous.layoutModels,
-          [preset]: Array.from({ length: count }, (_, slot) => slot === index ? model : models[slot] ?? null) } }
-      })
-      setSettingsError('')
-    }
-
-    function patchPreset(id: string, change: Partial<ComparisonPreset>): void {
-      setSettingsDraft((previous) => previous && { ...previous,
-        presets: previous.presets.map((preset) => preset.id === id ? { ...preset, ...change } : preset) })
-      setSettingsError('')
-    }
-
-    function addPreset(draft: ComparisonSettings, from?: ComparisonPreset): void {
-      const id = clientRequestId()
-      const names = new Set(draft.presets.map(({ name }) => name))
-      const base = from ? from.name + ' 副本' : '新预设'
-      let name = base
-      for (let index = 2; names.has(name); index++) name = base + ' ' + index
-      patchSettings({ ...(!comparisonPreferences(draft).taskPresetId
-        ? { taskPresetId: id, defaultPresetId: id, taskWindowCount: undefined } : {}),
-        presets: [...draft.presets, { id, name, mode: from?.mode ?? 'trial',
-        slots: from?.slots.map((slot) => ({ ...slot, model: { ...slot.model } }))
-          ?? Array.from({ length: comparisonPreferences(draft).taskWindowCount - 1 }, (_, index) => blankSlot(index)),
-        testCommand: from?.testCommand ?? '' }] })
-      setEditedPresetId(id)
-    }
-
-    function deletePreset(draft: ComparisonSettings, preset: ComparisonPreset): void {
-      const presets = draft.presets.filter(({ id }) => id !== preset.id)
-      const preferences = comparisonPreferences(draft)
-      const taskPresetId = preferences.taskPresetId === preset.id ? '' : preferences.taskPresetId
-      patchSettings({ presets, taskPresetId, defaultPresetId: taskPresetId,
-        standalonePresetId: preferences.standalonePresetId === preset.id ? '' : preferences.standalonePresetId })
-      setEditedPresetId(presets[0]?.id ?? '')
-    }
-
-    async function validateDirectory(path: string): Promise<string> {
-      return call<string>('worktree.directory.check', {path})
-    }
-
-    function checkSettingsDirectory(label: string, path: string, update: (path: string) => void): void {
-      if (!path.trim()) return
-      void mutate(async () => {
-        try {
-          const resolved = await validateDirectory(path.trim())
-          update(resolved)
-          setDirectoryCheck({ label, path: resolved })
-        } catch (failure) {
-          setDirectoryCheck(null)
-          setSettingsError(errorText(failure))
-        }
-      })
-    }
-
-    function chooseDirectory(update: (path: string) => void, settingsPanel = false): void {
-      const pick = directoryPicker?.()
-      if (!pick) return
-      // The picker itself can be cancelled. Validate any selection after it closes.
-      void pick().then((path) => { if (path) update(path) }, (failure) => {
-        if (settingsPanel) setSettingsError(errorText(failure))
-        else setError(errorText(failure))
-      })
-    }
-
-    function closeSettings(): void {
-      if (working) return
-      if (settingsDraft && (JSON.stringify(settingsDraft) !== settingsBaseline.current || JSON.stringify(settingsSites) !== sitesBaseline.current)) {
-        setDiscardSettings(true)
-      } else setSettingsDraft(null)
-    }
-
-    function saveWebsiteSettings(draft: ComparisonSettings): void {
-      try {
-        const { sites } = saveWebChatSites(settingsSites)
-        onWebSitesSaved?.(sites)
-        sitesBaseline.current = JSON.stringify(sites)
-        setSettingsSites(sites)
-        setWebsiteError('')
-        setDiscardSettings(false)
-        if (JSON.stringify(draft) === settingsBaseline.current) setSettingsDraft(null)
-      } catch (failure) {
-        setWebsiteError(errorText(failure))
-      }
-    }
-
-    function saveSettings(draft: ComparisonSettings): void {
-      void mutate(async () => {
-        try {
-          const preferences = comparisonPreferences(draft, true)
-          const presets = draft.presets.map((preset) => ({ ...preset, name: preset.name.trim(), testCommand: preset.testCommand?.trim() ?? '',
-            slots: preset.slots.map((slot) => ({ ...slot, title: slot.title.trim(), instruction: slot.instruction.trim() })) }))
-          for (const preset of presets) {
-            if (!preset.name || preset.slots.some((slot) => !slot.title || !slot.model.provider || !slot.model.model)) {
-              setSettingsPage('workbench')
-              setEditedPresetId(preset.id)
-              setEditingTaskPreset(true)
-              throw new Error('请填写预设和窗口名称，并为每个窗口选择模型。')
-            }
-          }
-          if (draft.automatic === 'proactive' && !preferences.taskPresetId) {
-            setSettingsPage('agent')
-            throw new Error('允许 Agent 主动发起前，请先选择默认外援预设。')
-          }
-          const worktree = preferences.worktree
-          let directory = worktree.directory?.trim()
-          if (worktree.location === 'custom' && (settings?.worktree?.location !== 'custom' || settings.worktree.directory !== directory)) {
-            try {
-              if (!directory) throw new Error('请选择工作树目录。')
-              directory = await validateDirectory(directory)
-            } catch (failure) {
-              setSettingsPage('worktree')
-              throw failure
-            }
-          }
-          const layoutModelChanges = PRESETS.flatMap(({ id, count }) => Array.from({ length: count }, (_, index) => {
-            const before = settings?.layoutModels?.[id]?.[index] ?? null
-            const model = draft.layoutModels?.[id]?.[index] ?? null
-            return JSON.stringify(before) === JSON.stringify(model) ? [] : [{ layout: id, index, model }]
-          }).flat())
-          const saved = await call<ComparisonSettings>('settings.save', { settings: { ...draft, ...preferences, presets,
-            defaultPresetId: preferences.taskPresetId,
-            taskWindowCount: draft.taskWindowCount, standaloneWorktree: draft.standaloneWorktree,
-            worktree: { ...worktree, directory, nameTemplate: worktree.nameTemplate.trim(), branchPrefix: worktree.branchPrefix.trim() } }, layoutModelChanges })
-          setSettings(saved)
-          const savedDraft = { ...saved, ...comparisonPreferences(saved, true), standaloneWorktree: saved.standaloneWorktree }
-          settingsBaseline.current = JSON.stringify(savedDraft)
-          setSettingsError('')
-          setDiscardSettings(false)
-          setSettingsDraft(JSON.stringify(settingsSites) === sitesBaseline.current ? null : savedDraft)
-          if (!runId && (!prepare || prepare.worktreeError || JSON.stringify(settings?.worktree) !== JSON.stringify(saved.worktree))) {
-            setReload((value) => value + 1)
-          }
-        } catch (failure) {
-          setSettingsError(errorText(failure))
-        }
-      })
     }
 
     function setRecipient(id: string, checked: boolean): void {
@@ -2452,9 +2391,9 @@ export function createComparisonWorkbench(React: ReactHost, {
       const showDeliveryResults = () => {
         if (!view.isVisible()) return
         if (view.canOpenResults() && !broadcastHasDraft(broadcastDrafts.get(broadcastKey) ?? emptyBroadcast)) {
-          openBroadcastResults(batchId)
+          openBroadcastResults(input.extensionOf ?? batchId)
         } else {
-          setBroadcastAttention(batchId)
+          setBroadcastAttention(input.extensionOf ?? batchId)
         }
       }
       const alreadyUnconfirmed = Boolean(broadcastDrafts.get(broadcastKey)?.attempt)
@@ -2464,7 +2403,7 @@ export function createComparisonWorkbench(React: ReactHost, {
       try {
         reserved = await call<ComparisonRun>('followup.reserve', payload, G.AbortSignal?.timeout?.(15_000))
         if (reserved.id !== attempt.runId || !reserved.broadcasts?.some(batch => batch.id === batchId)) {
-          throw new Error('宿主未确认本次广播。')
+          throw new Error('未能确认本次广播，请重试。')
         }
       } catch (failure) {
         const rejected = failure instanceof ComparisonRequestError &&
@@ -2474,7 +2413,7 @@ export function createComparisonWorkbench(React: ReactHost, {
             let verified: ComparisonRun | undefined
             try {
               verified = await call<ComparisonRun>('get', { runId: attempt.runId }, G.AbortSignal?.timeout?.(15_000))
-              if (verified.id !== attempt.runId) throw new Error('宿主返回了其他工作台。')
+              if (verified.id !== attempt.runId) throw new Error('返回了其他工作台，请重试。')
             } catch (lookupFailure) {
               if (!(lookupFailure instanceof ComparisonRequestError && lookupFailure.code === 'not-found')) {
                 throw new Error(`暂时无法核对本次广播登记。请重试核对。${errorText(lookupFailure)}`)
@@ -2483,18 +2422,18 @@ export function createComparisonWorkbench(React: ReactHost, {
             if (verified) {
               view.publish(verified)
               if (verified.broadcasts?.some(batch => batch.id === batchId)) {
-                updateBroadcast(broadcastKey, previous => ({ ...previous, attempt: undefined, draft: emptyDraft }))
+                updateBroadcast(broadcastKey, previous => ({ ...previous, attempt: undefined, draft: input.extensionOf ? previous.draft : emptyDraft }))
                 showDeliveryResults()
                 return
               }
             }
           }
           updateBroadcast(broadcastKey, previous => ({ ...previous, attempt: undefined }))
-          throw new Error(`本次广播未登记，草稿已保留。${errorText(failure)}`)
+          throw failure
         }
         throw new Error(`本次广播登记状态未确认，请核对原广播。${errorText(failure)}`)
       }
-      updateBroadcast(broadcastKey, previous => ({ ...previous, attempt: undefined, draft: emptyDraft, sending: 'delivering' }))
+      updateBroadcast(broadcastKey, previous => ({ ...previous, attempt: undefined, draft: input.extensionOf ? previous.draft : emptyDraft, sending: 'delivering' }))
       view.publish(reserved)
       try {
         let delivered: ComparisonRun
@@ -2518,7 +2457,7 @@ export function createComparisonWorkbench(React: ReactHost, {
           await Promise.all(deliveries)
           // Read one final snapshot after the independent deliveries have settled.
           delivered = await call<ComparisonRun>('get', { runId: attempt.runId }, G.AbortSignal?.timeout?.(REFRESH_TIMEOUT_MS))
-          if (delivered.id !== attempt.runId) throw new Error('宿主返回了其他工作台。')
+          if (delivered.id !== attempt.runId) throw new Error('返回了其他工作台，请重试。')
           if (failures.length) {
             view.publish(delivered)
             throw failures[0]
@@ -2535,7 +2474,7 @@ export function createComparisonWorkbench(React: ReactHost, {
 
     function follow(mode: BroadcastMode): void {
       const { draft: followup, attempt } = broadcastDrafts.get(broadcastKey) ?? emptyBroadcast
-      if (!currentRun || preparingWindows || !selectedIds.length || (!followup.text.trim() && !followup.files.length) || attempt) return
+      if (followup.text.length > MAX_BROADCAST_CHARS || !currentRun || roundBlocker || preparingWindows || !selectedIds.length || (!followup.text.trim() && !followup.files.length) || attempt) return
       sendBroadcast(async view => {
         if (roundDecisionId && (!currentRound || selectedIds.some(id => !hasPreparedRoundBinding(currentRound, routesById.get(id)!)))) {
           const stillSelected = () => view.isCurrent() && visibleRoundDecision.current === roundDecisionId
@@ -2556,6 +2495,37 @@ export function createComparisonWorkbench(React: ReactHost, {
         await submitBroadcast({ runId, files: followup.files, input: { clientRequestId: clientRequestId(), routeIds: selectedIds,
           ...(roundDecisionId && { roundDecisionId }), text: followup.text, mode, attachments: await comparisonAttachmentManifest(followup.files) } }, view)
       }, 'registering')
+    }
+
+    function extendBroadcast(route: ComparisonRoute, picked?: ArrayLike<BroadcastFile['file']>): void {
+      const batch = currentRun?.broadcasts?.find(item => item.id === selectedBatch?.id)
+      if (!batch || !currentRun || broadcastDraftLocked(broadcast)) return
+      sendBroadcast(async view => {
+        const manifest = batch.attachments ?? []
+        const cached = manifest.length ? picked ? fileRecords(picked) : await loadBroadcastAttachments(broadcastCacheId(runId, batch.id)) : []
+        const files = manifest.length ? cached && await matchComparisonAttachments(manifest, cached) : []
+        if (!view.isCurrent()) return
+        if (!files || (manifest.some(file => !file.sha256) && !picked)) {
+          setRetryAttachmentTarget('extend:' + route.id)
+          if (picked) throw new Error('请选择本次广播的原附件。')
+          return
+        }
+        setRetryAttachmentTarget(undefined)
+        let recipientSessionId = route.sessionId
+        if (batch.roundDecisionId && (!currentRound || !hasPreparedRoundBinding(currentRound, route))) {
+          const next = await prepareNextRound(currentRun, batch.roundDecisionId, [route.id])
+          if (!view.isCurrent() || visibleRoundDecision.current !== batch.roundDecisionId) return
+          view.publish(next.run)
+          invalidateGitStatus()
+          const prepared = next.run.routes.find(item => item.id === route.id)
+          if (!prepared || !next.recipientIds.includes(route.id)) throw new Error('窗口尚未就绪，请等当前任务结束后重试补发。')
+          recipientSessionId = prepared.sessionId
+        }
+        await submitBroadcast({runId, files, input: {clientRequestId: clientRequestId(), extensionOf: batch.id,
+          recipientSessionId, roundDecisionId: batch.roundDecisionId, routeIds: [route.id],
+          mode: 'queue', text: batch.question, attachments: manifest}}, view)
+        if (view.isCurrent()) setResultStatus('已为此窗口登记本轮问题，请核对投递状态。')
+      }, 'delivering')
     }
 
     function retryBroadcast(route: ComparisonRoute, dispatch: ComparisonDispatch, picked?: ArrayLike<BroadcastFile['file']>): void {
@@ -2630,15 +2600,9 @@ export function createComparisonWorkbench(React: ReactHost, {
       })
     }
 
-    function cancelTaskAdoptionRead(): void {
-      const pending = taskAdoptionRead.current
-      taskAdoptionRead.current = null
-      pending?.abort()
-    }
-
     function closeTaskAdoption(): void {
       if (busy.current && !taskAdoptionRead.current) return
-      cancelTaskAdoptionRead()
+      cancelPreview(taskAdoptionRead)
       setTaskAdoption(null)
     }
 
@@ -2681,7 +2645,7 @@ export function createComparisonWorkbench(React: ReactHost, {
       void mutate(async () => {
         const value = await call<{ run: ComparisonRun; sessionId: string; confirmed: boolean; warning?: string }>(
           'task.adoption.recovery.resolve', { runId, fingerprint: preview.fingerprint, action })
-        if (value.run?.id !== runId || value.sessionId !== sourceSessionId) throw new Error('宿主返回了不同的工作台或会话。')
+        if (value.run?.id !== runId || value.sessionId !== sourceSessionId) throw new Error('返回的工作台或会话不一致，请重试。')
         setRun(value.run)
         if (action === 'continue' && !value.confirmed) {
           if (value.run.taskAdoption && !value.run.taskAdoption.confirmedAt) await readTaskAdoptionRecovery(review.target, value.warning)
@@ -2708,13 +2672,13 @@ export function createComparisonWorkbench(React: ReactHost, {
       const fileState = { none: '仅交接回复', applied: '已写入主线', 'not-applied': '尚未写入', unknown: '待核对' }
       const contextState = { saved: '已保存', missing: '尚未确认保存', unknown: '待核对' }
       return h(SelectionDialog, { title: '核对交接', onClose: close }, h('div', { className: cls('dialog-frame') },
-        h('header', { className: cls('dialog-header') }, h('h2', null, '核对交接')),
+        dialogHeading(h, 'transfer', '核对交接', close, working),
         h('div', { className: cls('dialog-body') },
           preview && h('dl', { className: cls('git-merge-refs') },
             h('dt', null, '代码改动'), h('dd', null, fileState[preview.code]),
             h('dt', null, '主线上下文'), h('dd', null, contextState[preview.context])),
           preview && h('code', { className: cls('dialog-path') }, preview.targetCwd),
-          preview && h('p', { className: cls('muted') }, '结束交接会保留当前文件、已保存的上下文和其他窗口。'),
+          preview && h('p', { className: cls('muted') }, '结束交接后，当前文件、已保存的上下文和其他窗口都会保留。'),
           preview?.reason && h('p', { role: 'status' }, preview.reason),
           preview?.endReason && h('p', { role: 'status' }, preview.endReason),
           review.error && h('p', { role: 'alert' }, review.error),
@@ -2736,18 +2700,18 @@ export function createComparisonWorkbench(React: ReactHost, {
       const code = preview?.kind === 'code'
       const close = closeTaskAdoption
       return h(SelectionDialog, { title: bringBackLabel, onClose: close, wide: code }, h('div', { className: cls('dialog-frame') },
-        h('header', { className: cls('dialog-header') }, h('h2', null, bringBackLabel)),
+        dialogHeading(h, 'transfer', bringBackLabel, close, working),
         h('div', { className: cls('dialog-body') },
-          preview && h('p', null, preview.notice ?? (code ? '将回复和改动带回原主线，保存为上下文。你下次发言时再继续。'
-            : '将所选方案保存到原主线上下文。你下次发言时再继续。')),
-          code && h('p', { className: cls('muted') }, '改动相对于起点，带回后保持未提交，不创建提交或改写分支历史。'),
+          preview && h('p', null, preview.notice ?? (code ? '将把回复和改动带回原主线并保存为上下文，下次发言时继续。'
+            : '将所选方案保存到原主线上下文，下次发言时继续。')),
+          code && h('p', { className: cls('muted') }, '改动相对于起点带回，保持未提交，不创建提交或改写分支历史。'),
           preview && h('code', { className: cls('dialog-path') }, preview.targetCwd),
           preview?.reply && h('details', { open: !code }, h('summary', null, '所选回复'), h('pre', { className: cls('reply') }, preview.reply)),
           code && preview.application && h('details', { open: true },
             h('summary', null, `${preview.application.files.length} 个改动文件`),
             h('ul', { className: cls('selection-list') }, ...preview.application.files.map(path => h('li', { key: path }, h('code', null, path)))),
             preview.application.patch && h('pre', { className: cls('reply') }, preview.application.patch),
-            preview.application.truncated && h('p', { className: cls('muted') }, '仅展示部分差异。')),
+            preview.application.truncated && h('p', { className: cls('muted') }, '仅显示部分差异。')),
           preview?.reason && h('p', { role: 'status' }, preview.reason),
           review.error && h('p', { role: 'alert' }, review.error),
           working && h('p', { role: 'status', className: cls('muted') }, '正在核对主线…')),
@@ -2788,11 +2752,15 @@ export function createComparisonWorkbench(React: ReactHost, {
     function openPaneAdoption(route: ComparisonRoute, resultId?: string): void {
       if (!currentRun) return
       adoptionAlternativesRead.current?.abort()
+      const managedMerge = canMergeAdoptedWorktree(route)
       const review: PaneAdoptionReview = { key: ++paneAdoptionKey.current, runId, routeId: route.id, sessionId: route.sessionId,
-        resultId, expectedDecisionId: implementationDecisionId ?? null, merge: false,
+        resultId, expectedDecisionId: implementationDecisionId ?? null, merge: managedMerge, managedMerge,
         alternatives: { selections: new Set(), branchSelections: new Set() } }
-      if (!currentRun.routes.some(other => other.id !== route.id && other.cwd && !other.purgedAt)) review.alternatives.items = []
+      if (!supportsWorkbenchCleanup || !currentRun.routes.some(other => other.id !== route.id && other.cwd && !other.purgedAt)) {
+        review.alternatives.items = []
+      }
       setPaneAdoption(review)
+      if (managedMerge) setAdoptionMerge(review, true)
       if (!review.alternatives.items) readAdoptionAlternatives(review)
     }
 
@@ -2800,8 +2768,8 @@ export function createComparisonWorkbench(React: ReactHost, {
       return adoptionCleanupByRun.current.has(runId) ? adoptionCleanupByRun.current.get(runId) ?? undefined : loadAdoptionCleanup(runId)
     }
 
-    function rememberAdoptionCleanup(plan: AdoptionCleanupPlan): void {
-      const pending = plan.operations.length ? plan : null
+    function rememberAdoptionCleanup(plan?: AdoptionCleanupPlan): void {
+      const pending = plan && (plan.operations.length || plan.deleteSourceBranch || (plan.afterMerge && plan.awaitingMerge)) ? plan : null
       adoptionCleanupByRun.current.set(runId, pending)
       refreshAdoptionCleanup(version => version + 1)
       try { browserStorage()?.setItem('qask:adoption-cleanup:' + runId, pending ? JSON.stringify(pending) : '') }
@@ -2813,7 +2781,7 @@ export function createComparisonWorkbench(React: ReactHost, {
       const controller = new AbortController()
       adoptionAlternativesRead.current = controller
       setPaneAdoption(current => current?.key === review.key
-        ? { ...current, alternatives: { ...current.alternatives, error: undefined } } : current)
+        ? { ...current, checkingAlternatives: true, alternatives: { ...current.alternatives, error: undefined } } : current)
       const recovery = review.recovery
       const routeIds = recovery?.operations.map(item => item.routeId)
       const payload = { runId, routeId: review.routeId, ...(recovery && { decisionId: recovery.decisionId, routeIds,
@@ -2839,23 +2807,58 @@ export function createComparisonWorkbench(React: ReactHost, {
           }
           return { ...item, canDeleteBranch: item.canDeleteBranch && operation?.deleteBranch === true }
         }) : items
-        const selections = reviewedOperations && new Set(visibleItems.filter(item => canSelectEndCleanup(item) &&
-          reviewedOperations.some(operation => operation.routeId === item.routeId)).map(endCleanupItemKey))
-        setPaneAdoption(current => current?.key === review.key ? { ...current, recovery: remaining,
-          alternatives: { ...current.alternatives, items: visibleItems, ...(selections && { selections }) } } : current)
+        setPaneAdoption(current => {
+          if (current?.key !== review.key) return current
+          const paired = pairedAdoptionCleanup(recovery)
+          const eligible = visibleItems.filter(paired ? canSelectAdoptionCleanup : canSelectEndCleanup)
+          const previousItems = new Map(current.alternatives.items?.map(item => [endCleanupItemKey(item), item]))
+          const sameBranchRisk = (item: ComparisonDismissCleanupItem, key: string) => item.unmergedCommits === 0 ||
+            item.branchFingerprint === previousItems.get(key)?.branchFingerprint
+          const selections = new Set(eligible.filter(item => {
+            if (reviewedOperations) return !item.discardLocalChanges && reviewedOperations.some(operation => operation.routeId === item.routeId &&
+              (!paired || (operation.deleteBranch && item.unmergedCommits === 0)))
+            const key = endCleanupItemKey(item)
+            return current.alternatives.selections.has(key) && (!paired || sameBranchRisk(item, key)) &&
+              (!item.discardLocalChanges || item.fingerprint === previousItems.get(key)?.fingerprint)
+          }).map(endCleanupItemKey))
+          const branchSelections = new Set(visibleItems.filter(item => {
+            const key = endCleanupItemKey(item)
+            return current.alternatives.branchSelections?.has(key) && canSelectWindowBranch(item) && sameBranchRisk(item, key)
+          }).map(endCleanupItemKey))
+          return { ...current, checkingAlternatives: false, recovery: remaining,
+            alternatives: { ...current.alternatives, items: visibleItems, selections, branchSelections } }
+        })
       }).catch(failure => {
         if (!controller.signal.aborted) setPaneAdoption(current => current?.key === review.key
-          ? { ...current, alternatives: { ...current.alternatives, error: errorText(failure) } } : current)
+          ? { ...current, checkingAlternatives: false, alternatives: { ...current.alternatives, error: errorText(failure) } } : current)
       }).finally(() => {
         if (adoptionAlternativesRead.current === controller) adoptionAlternativesRead.current = null
       })
     }
 
+    function adoptionRecoveryReceipt(plan: AdoptionCleanupPlan, snapshot = currentRun): ComparisonIntegrationRecord | undefined {
+      return plan.afterMerge ? snapshot?.integrations?.find(item => {
+        const decision = item.decisionId ?? item.continuation?.decisionId
+        return (!decision || decision === plan.decisionId) && ((plan.integrationId && item.id === plan.integrationId) ||
+          (plan.mergeFingerprint && item.fingerprint === plan.mergeFingerprint))
+      }) : undefined
+    }
+
+    function adoptionRecoveryLabel(plan: AdoptionCleanupPlan): string {
+      const receipt = adoptionRecoveryReceipt(plan)
+      if (plan.afterMerge && !receipt) return '继续合入'
+      return receipt?.continueInTarget && canRecoverMergeContinuation(receipt) ? '接续对话' : '重试清理'
+    }
+
     function openAdoptionCleanupRecovery(route: ComparisonRoute, plan: AdoptionCleanupPlan): void {
       adoptionAlternativesRead.current?.abort()
-      const receipt = plan.afterMerge && currentRun?.integrations?.find(item =>
-        item.id === plan.integrationId || item.fingerprint === plan.mergeFingerprint)
+      const receipt = adoptionRecoveryReceipt(plan)
       if (receipt && receipt.continueInTarget && !receipt.continuation?.completedAt && canRecoverMergeContinuation(receipt)) {
+        setPaneAdoption(null)
+        showMergeContinuation(receipt)
+        return
+      }
+      if (receipt?.continuation?.completedAt && plan.deleteSourceBranch) {
         setPaneAdoption(null)
         showMergeContinuation(receipt)
         return
@@ -2864,7 +2867,7 @@ export function createComparisonWorkbench(React: ReactHost, {
       const recovery = !hasToMerge ? { ...plan, ...(receipt && { integrationId: receipt.id }) } : undefined
       const review: PaneAdoptionReview = { key: ++paneAdoptionKey.current, runId, routeId: route.id, sessionId: route.sessionId,
         decisionId: plan.decisionId, resultId: hasToMerge ? currentRun?.selection?.resultId : undefined,
-        awaitingMerge: hasToMerge, merge: hasToMerge, recovery,
+        awaitingMerge: hasToMerge, merge: hasToMerge, recovery, managedMerge: hasToMerge && plan.deleteSourceBranch === true,
         alternatives: { selections: new Set(), branchSelections: new Set() } }
       setIntegration(null)
       setPaneAdoption(review)
@@ -2872,16 +2875,54 @@ export function createComparisonWorkbench(React: ReactHost, {
       readAdoptionAlternatives(review, hasToMerge ? plan : undefined)
     }
 
-    function setAdoptionMerge(review: PaneAdoptionReview, merge: boolean): void {
-      const mergePreviewKey = ++paneAdoptionKey.current
-      setPaneAdoption({ ...review, merge, mergePreviewKey, preview: undefined, mergeError: undefined })
-      if (!merge) return
+    function skipAdoptionMerge(review: PaneAdoptionReview, plan: AdoptionCleanupPlan): void {
+      void mutate(async () => {
+        const snapshot = await readWorkbenchAfterGit()
+        if (!snapshot?.selection || (snapshot.selection.decisionId ?? snapshot.selection.selectedAt) !== plan.decisionId ||
+            snapshot.selection.routeId !== plan.routeId) {
+          throw new Error('采纳状态已变化，请关闭弹窗后重新核对。')
+        }
+        setRun(snapshot)
+        const receipt = adoptionRecoveryReceipt(plan, snapshot)
+        if (!receipt && snapshot.integrationIntents?.some(item => {
+          const decision = item.decisionId ?? item.continuation?.decisionId
+          return decision ? decision === plan.decisionId : Boolean(plan.mergeFingerprint && item.fingerprint === plan.mergeFingerprint)
+        })) {
+          throw new Error('合入结果尚未确认，请先核对本次合入。')
+        }
+        const pending = currentAdoptionCleanup()
+        if (pending?.decisionId !== plan.decisionId || pending.routeId !== plan.routeId) return
+        if (receipt) {
+          rememberAdoptionCleanup({ ...pending, awaitingMerge: undefined, integrationId: receipt.id })
+          setPaneAdoption(null)
+          showMergeContinuation(receipt)
+          return
+        }
+        rememberAdoptionCleanup()
+        setPaneAdoption(null)
+      }, failure => setPaneAdoption(current => current?.key === review.key ? { ...current, error: errorText(failure) } : current))
+    }
+
+    function readPaneMergePreview(review: PaneAdoptionReview): Promise<IntegrationPreview> {
       const currentResult = currentRun?.routes.find(route => route.id === review.routeId)?.result
       const continuationResultId = review.decisionId && review.resultId && currentResult?.id === review.resultId ? review.resultId : undefined
-      void call<IntegrationPreview>('git.integration.preview', { runId, routeIds: [review.routeId],
+      return call<IntegrationPreview>('git.integration.preview', { runId, routeIds: [review.routeId],
         ...(standalone ? { continueInTarget: true, ...(!review.decisionId && { beforeAdoption: true }),
-          ...(continuationResultId && { continuationResultId }) } : review.decisionId ? { adoptionDecisionId: review.decisionId } : {}) }).then(preview => {
-        setPaneAdoption(current => current?.mergePreviewKey === mergePreviewKey ? { ...current, preview } : current)
+          ...(continuationResultId && { continuationResultId }) } : review.decisionId ? { adoptionDecisionId: review.decisionId } : {}) })
+    }
+
+    function setAdoptionMerge(review: PaneAdoptionReview, merge: boolean): void {
+      const mergePreviewKey = ++paneAdoptionKey.current
+      setPaneAdoption(current => current?.key === review.key ? { ...current, merge, mergePreviewKey,
+        preview: undefined, commitPreview: undefined, mergeError: undefined, error: review.error } : current)
+      if (!merge) return
+      void readPaneMergePreview(review).then(async preview => {
+        const route = currentRun?.routes.find(item => item.id === review.routeId)
+        const dirtyCwd = preview.uncommitted?.cwd
+        const commitPreview = route && canCommitWindow(route) && dirtyCwd &&
+          dirtyCwd !== preview.target.cwd && dirtyCwd === (route.repoRoot ?? route.cwd)
+          ? await call<WindowCommitPreview>('git.commit.preview', {runId, routeId: route.id}) : undefined
+        setPaneAdoption(current => current?.mergePreviewKey === mergePreviewKey ? { ...current, preview, commitPreview } : current)
       }).catch(failure => setPaneAdoption(current => current?.mergePreviewKey === mergePreviewKey
         ? { ...current, mergeError: errorText(failure) } : current))
     }
@@ -2893,7 +2934,7 @@ export function createComparisonWorkbench(React: ReactHost, {
         runId, routeId, decisionId, items, ...(integrationId && { integrationId }), ...(recovery && { recheck: true }) })
       if (!Array.isArray(results) || results.length !== items.length ||
           !items.every(item => results.some(outcome => outcome.routeId === item.routeId && typeof outcome.directoryRemoved === 'boolean'))) {
-        throw new Error('宿主未返回完整的清理结果。')
+        throw new Error('清理结果不完整，请重新核对。')
       }
       const plan = currentAdoptionCleanup() ?? recovery
       if (plan?.routeId === routeId && plan.decisionId === decisionId) rememberAdoptionCleanup(remainingAdoptionCleanup(plan, results))
@@ -2902,9 +2943,24 @@ export function createComparisonWorkbench(React: ReactHost, {
       return { ...alternatives, results, error: undefined }
     }
 
+    function adoptionWorktreeMatches(route: ComparisonRoute, branch: string | undefined): boolean {
+      const allocation = route.allocatedWorktree
+      return Boolean(standalone && supportsWorkbenchCleanup && !route.releasedWorktree && !route.cleanedAt && !route.detachedAt &&
+        allocation?.linked?.ready && allocation.path === route.repoRoot && branch && allocation.branch === branch)
+    }
+
+    function canMergeAdoptedWorktree(route: ComparisonRoute): boolean {
+      const target = currentRun?.mergeTarget
+      return Boolean(target?.branch && !currentRun?.chatOnly && target.cwd !== (route.repoRoot ?? route.cwd) &&
+        adoptionWorktreeMatches(route, route.branch) && route.allocatedWorktree?.createdBranch === route.branch)
+    }
+
     function confirmPaneAdoption(review: PaneAdoptionReview, route: ComparisonRoute): void {
-      if (busy.current || review.runId !== runId || route.sessionId !== review.sessionId ||
-          (review.merge && (!review.preview?.canApply || review.preview.target.branch !== currentRun?.mergeTarget?.branch))) return
+      const commit = review.merge && !review.preview?.canApply && review.commitPreview?.files.length ? review.commitPreview : undefined
+      if (busy.current || adoptionAlternativesRead.current?.signal.aborted === false || review.checkingAlternatives ||
+          review.runId !== runId || route.sessionId !== review.sessionId ||
+          (!review.alternatives.items && !review.alternatives.error) ||
+          (review.merge && ((!review.preview?.canApply && !commit) || review.preview?.target.branch !== currentRun?.mergeTarget?.branch))) return
       if (paneAdoptionChanged(review, route)) {
         setPaneAdoption({ ...review, error: '结果或采纳状态已变化，请关闭弹窗后核对最新回复。' })
         return
@@ -2912,16 +2968,39 @@ export function createComparisonWorkbench(React: ReactHost, {
       adoptionAlternativesRead.current?.abort()
       let decisionId = review.decisionId
       let adoptedRun = currentRun ?? undefined
+      let approvedPreview = review.preview
+      let committed = false
+      const choices = adoptionCleanupChoices(review.alternatives, pairedAdoptionCleanup(review.recovery))
       void mutate(async () => {
         if (review.recovery && decisionId) {
-          if (!hasWindowCleanupSelection(review.alternatives)) return
-          const alternatives = await cleanAdoptedAlternatives(route.id, decisionId, review.alternatives, review.recovery.integrationId, review.recovery)
+          if (!hasWindowCleanupSelection(choices)) return
+          const alternatives = await cleanAdoptedAlternatives(route.id, decisionId, choices, review.recovery.integrationId, review.recovery)
           const recovery = remainingAdoptionCleanup(review.recovery, alternatives.results ?? [])
           setPaneAdoption({ ...review, error: undefined, recovery, alternatives })
           await refreshWorkbenchAfterGit()
+          if (!currentAdoptionCleanup()) setPaneAdoption(null)
           return
         }
-        if (review.merge) setPaneAdoption({ ...review, checkingMerge: true })
+        if (commit && approvedPreview) {
+          setPaneAdoption({ ...review, committing: true })
+          const { head, branch } = await call<{head: string; branch: string}>('git.commit.apply', {
+            runId, routeId: route.id, fingerprint: commit.fingerprint, paths: commit.files.map(file => file.path),
+            message: `提交采纳「${route.title}」前的未提交改动`,
+          })
+          committed = true
+          invalidateGitStatus()
+          const fresh = await readPaneMergePreview(review)
+          const sameTarget = fresh.target.head === approvedPreview.target.head && fresh.target.cwd === approvedPreview.target.cwd &&
+            fresh.target.branch === approvedPreview.target.branch
+          approvedPreview = fresh
+          if (!fresh.canApply || !sameTarget || fresh.steps[0]?.commit !== head || fresh.steps[0]?.branch !== branch) {
+            setPaneAdoption({ ...review, preview: fresh, commitPreview: undefined,
+              error: '改动已提交，合入尚未完成。请核对当前 Git 状态后再继续。' })
+            return
+          }
+        }
+        if (review.merge) setPaneAdoption({ ...review, preview: approvedPreview, checkingMerge: true,
+          ...(committed && {commitPreview: undefined}) })
         if (!decisionId) {
           let candidate = route
           if (route.releasedWorktree) {
@@ -2938,25 +3017,28 @@ export function createComparisonWorkbench(React: ReactHost, {
           if (!selected) { setPaneAdoption(null); return }
           decisionId = selected.decisionId ?? selected.selectedAt
         }
-        const requested = approvedWindowCleanupItems(review.alternatives).map(item => ({ routeId: item.routeId, deleteBranch: Boolean(item.branchFingerprint) }))
-        const plan: AdoptionCleanupPlan = { routeId: route.id, decisionId, operations: requested, ...(review.merge && { afterMerge: true }) }
+        const requested = approvedWindowCleanupItems(choices).map(item => ({ routeId: item.routeId, deleteBranch: Boolean(item.branchFingerprint) }))
+        const deleteSourceBranch = review.merge && review.managedMerge && adoptionWorktreeMatches(route, approvedPreview?.steps[0]?.branch)
+        const plan: AdoptionCleanupPlan = { routeId: route.id, decisionId, operations: requested, ...(review.merge && { afterMerge: true, awaitingMerge: true }),
+          ...(deleteSourceBranch && {deleteSourceBranch: true}) }
         if (review.merge) {
-          if (requested.length || review.awaitingMerge) rememberAdoptionCleanup(plan)
+          rememberAdoptionCleanup({ ...plan, ...(pendingAdoptionCleanup?.mergeFingerprint && {mergeFingerprint: pendingAdoptionCleanup.mergeFingerprint}) })
           const approved = adoptedRun?.routes.find(item => item.id === route.id)?.result
           const continuationResultId = standalone && review.resultId && approved?.id === review.resultId ? review.resultId : undefined
           const request = { runId, routeIds: [route.id], ...(standalone ? { continueInTarget: true,
             ...(continuationResultId && { continuationResultId }) } : { adoptionDecisionId: decisionId }) }
           const preview = await call<IntegrationPreview>('git.integration.preview', request)
-          const approvedEvidence = review.preview?.gitFingerprint
+          const approvedEvidence = approvedPreview?.gitFingerprint
           const currentEvidence = preview.gitFingerprint
           if (!preview.canApply || !approvedEvidence || approvedEvidence !== currentEvidence || !preview.fingerprint) {
-            setPaneAdoption({ ...review, decisionId, awaitingMerge: true, preview,
+            setPaneAdoption({ ...review, decisionId, awaitingMerge: true, preview, commitPreview: undefined,
               error: 'Git 状态已变化，请核对当前预览后再确认。' })
             return
           }
           const integrationReview: IntegrationReview = { ids: [route.id], only: route.id, preview, adoptionDecisionId: decisionId,
-            ...(standalone ? { continueInTarget: true, continuationResultId } : {}), alternatives: review.alternatives }
-          if (requested.length) rememberAdoptionCleanup({ ...plan, mergeFingerprint: preview.fingerprint })
+            ...(standalone ? { continueInTarget: true, continuationResultId } : {}),
+            deleteMergedWorktrees: deleteSourceBranch, deleteMergedBranch: deleteSourceBranch, alternatives: choices }
+          rememberAdoptionCleanup({ ...plan, mergeFingerprint: preview.fingerprint })
           await applyIntegrationReview(integrationReview, adoptedRun)
           return
         }
@@ -2967,12 +3049,14 @@ export function createComparisonWorkbench(React: ReactHost, {
         }
         const adoptedReview = { ...review, decisionId, error: undefined }
         setPaneAdoption(adoptedReview)
-        const alternatives = await cleanAdoptedAlternatives(route.id, decisionId, review.alternatives)
+        const alternatives = await cleanAdoptedAlternatives(route.id, decisionId, choices)
         setPaneAdoption({ ...adoptedReview, alternatives })
         await refreshWorkbenchAfterGit()
+        if (!currentAdoptionCleanup()) setPaneAdoption(null)
       }, failure => {
         setPaneAdoption({ ...review, decisionId, awaitingMerge: Boolean(decisionId && review.merge && !review.recovery),
-          error: errorText(failure) })
+          ...(committed && {preview: approvedPreview, commitPreview: undefined}),
+          error: committed ? `改动已提交，合入尚未完成。${errorText(failure)}` : errorText(failure) })
       })
     }
 
@@ -2996,12 +3080,22 @@ export function createComparisonWorkbench(React: ReactHost, {
         adoptionAlternativesRead.current?.abort()
         setPaneAdoption(null)
       }
-      const { alternatives, preview } = review
+      const { preview } = review
+      const pairedCleanup = pairedAdoptionCleanup(review.recovery)
+      const alternatives = adoptionCleanupChoices(review.alternatives, pairedCleanup)
       const title = review.recovery ? '核对剩余清理' : review.decisionId ? '已采纳' : '采纳窗口'
       const step = preview?.steps[0]
       const mergeReady = Boolean(preview?.canApply && preview.target.branch === target?.branch)
+      const commitReady = Boolean(review.merge && !mergeReady && review.commitPreview?.files.length && preview?.target.branch === target?.branch)
+      const alternativesLoading = review.checkingAlternatives || (!alternatives.items && !alternatives.error)
       const deciding = !review.decisionId || review.awaitingMerge
       const choosingCleanup = deciding || Boolean(review.recovery && !alternatives.results)
+      const approvedAlternatives = choosingCleanup ? approvedWindowCleanupItems(alternatives) : []
+      const safePairs = (alternatives.items ?? []).filter(item => canSelectAdoptionCleanup(item) &&
+        !item.discardLocalChanges && !item.dirty && item.unmergedCommits === 0)
+      const selectedSafe = safePairs.filter(item => alternatives.selections.has(endCleanupItemKey(item)))
+      const riskyChoices = approvedAlternatives.length > selectedSafe.length
+      const simpleCleanup = pairedCleanup && deciding && !review.recovery && !alternatives.error
       const pendingPlan = pendingAdoptionCleanup ?? review.recovery
       const priorContinuation = !review.decisionId && implementationDecisionId && pendingMergeReceipts.find(receipt =>
         receipt.decisionId === implementationDecisionId)
@@ -3011,94 +3105,153 @@ export function createComparisonWorkbench(React: ReactHost, {
       const sourceBranch = step?.branch ?? currentGit?.branch ?? route.branch
       const sourceCommit = step?.commit ?? currentGit?.commit
       const targetCommit = preview?.target.head
+      const originalCleanup = review.merge && review.managedMerge && (mergeReady || commitReady)
+      const cleanupDirectoryCount = approvedAlternatives.filter(item => !item.branchOnly).length + Number(Boolean(originalCleanup))
+      const cleanupBranchCount = approvedAlternatives.filter(item => item.branchFingerprint).length + Number(Boolean(originalCleanup))
       const dirty = preview?.uncommitted
       const blockedFiles = dirty ?? (step?.status === 'conflict' ? step : undefined)
       const changesDirectory = dirty?.cwd ?? (step?.status === 'conflict' ? route.cwd : undefined)
+      // The mainline worktree is shared by every window and has no commit dialog of its own, so the
+      // adoption dialog clears the selected window's worktree in one step and only points at the
+      // mainline. Either branch names the next action instead of leaving a dead button.
+      const dirtyTarget = Boolean(dirty && preview?.target.cwd === dirty.cwd)
+      const canCommitDirty = Boolean(dirty && !dirtyTarget && canCommitWindow(route) &&
+        !currentGit?.conflicts && !currentGit?.shared)
+      const dirtyMessage = dirtyTarget ? '主线工作树有未提交改动。请先提交或移走这些改动，再重新检查。'
+        : dirty && currentGit?.conflicts ? '所选窗口有未解决的冲突。请先在窗口中解决，再重新检查。'
+          : canCommitDirty ? '所选窗口有未提交改动。请先提交，再合入。'
+            : '所选窗口有未提交改动。请在该窗口的工作树中提交，再重新检查。'
+      const failAdoption = (message: string) => setPaneAdoption(current =>
+        current?.key === review.key ? { ...current, error: message } : current)
       const chooseCleanup = (keys: string[], checked: boolean, operation?: 'branch') => setPaneAdoption(current => {
-        if (current?.key !== review.key || current.alternatives.results) return current
+        if (current?.key !== review.key || current.checkingAlternatives || current.alternatives.error || current.alternatives.results) return current
         return { ...current, alternatives: chooseWindowCleanupItems(current.alternatives, keys, checked, operation) }
       })
-      const recheckCleanup = pendingPlan?.operations.length ? () => openAdoptionCleanupRecovery(route, pendingPlan) : undefined
-      return h(SelectionDialog, { title, onClose: close }, h('div', { className: cls('dialog-frame') },
-        h('header', { className: cls('dialog-header') }, h('h2', null, title)),
+      const openDirtyWorktree = openWorkspaceDirectory && canOpenWorkspaceDirectory() ? (item: ComparisonDismissCleanupItem) => {
+        void mutate(async () => {
+          if (!await openWorkspaceDirectory(item.path)) throw new Error('暂时无法打开工作树。')
+        }, failure => failAdoption(errorText(failure)))
+      } : undefined
+      const recheckCleanup = pendingPlan && (pendingPlan.operations.length || pendingPlan.deleteSourceBranch)
+        ? () => openAdoptionCleanupRecovery(route, pendingPlan) : undefined
+      return h(SelectionDialog, { title, onClose: close }, h('div', { className: cls('dialog-frame'), 'data-form': 'adoption' },
+        dialogHeading(h, 'review', deciding ? `采纳「${route.title}」` : title, close, working),
         h('div', { className: cls('dialog-body') },
-          h('p', null, review.recovery ? '只列出上次选择的项目。分支删除需要重新勾选。'
-            : review.decisionId ? `已采纳「${route.title}」。` : `确认后将采纳并放大「${route.title}」。`),
+          review.recovery && h('p', null, '只列出上次选择的项目；删除分支需要重新勾选。'),
           !review.decisionId && (priorContinuation || pendingAdoptionCleanup) && h('section', { className: cls('merge-alternatives') },
             priorContinuation && h('p', null, '继续这次采纳会结束上次尚未完成的主线接续。已合入的提交会保留。'),
-            pendingAdoptionCleanup && h('p', null, '上次待清理的分支和工作树会保留，可从项目菜单另行核对。'),
-            priorContinuation && dialogButton('查看上次接续', () => { close(); showMergeContinuation(priorContinuation) }, working),
-            pendingAdoptionCleanup && adopted && dialogButton('核对上次清理', () =>
+            pendingAdoptionCleanup && h('p', null, '上次采纳还有未完成的操作。未清理的目录和分支会保留。'),
+            priorContinuation && (!pendingAdoptionCleanup || adoptionRecoveryReceipt(pendingAdoptionCleanup)?.id !== priorContinuation.id) &&
+              dialogButton('接续对话', () => { close(); showMergeContinuation(priorContinuation) }, working),
+            pendingAdoptionCleanup && adopted && dialogButton(adoptionRecoveryLabel(pendingAdoptionCleanup), () =>
               openAdoptionCleanupRecovery(adopted, pendingAdoptionCleanup), working)),
           deciding && h('section', { className: cls('merge-alternatives'), 'aria-label': '合入主线' },
-            h('h3', null, '合入主线'),
-            sourceBranch && h('p', { className: cls('muted') }, '当前工作树 ', h('code', null, sourceBranch),
-              sourceCommit && h('code', { title: sourceCommit }, ' ' + sourceCommit.slice(0, 8))),
-            h('label', { className: cls('check') }, h('input', { type: 'checkbox', className: mp('checkbox'),
-              'aria-label': mergeLabel, checked: review.merge, disabled: working || !mergeAllowed,
-              onChange: (event: any) => setAdoptionMerge(review, event.currentTarget.checked) }), mergeLabel),
-            !mergeAllowed && h('p', { className: cls('muted') }, target?.cwd === (route.repoRoot ?? route.cwd)
-              ? '此窗口已在主线工作树。' : '此窗口当前没有可合入的主线目标。'),
-            !review.merge && mergeAllowed && h('p', { className: cls('muted') }, '只采纳会在当前工作树继续。'),
-            review.merge && targetCommit && h('p', { className: cls('muted') }, '目标工作树 ', h('code', null, target?.branch),
-              h('code', { title: targetCommit }, ' ' + targetCommit.slice(0, 8))),
+            mergeAllowed ? h('label', { className: cls('check') }, h('input', { type: 'checkbox', className: mp('checkbox'),
+              'aria-label': mergeLabel, checked: review.merge, disabled: working || Boolean(review.awaitingMerge),
+              onChange: (event: any) => setAdoptionMerge(review, event.currentTarget.checked) }),
+              commitReady ? `提交并合入 ${target?.branch}` : mergeLabel)
+              : h('p', { className: cls('muted') }, target?.cwd === (route.repoRoot ?? route.cwd)
+                ? '此窗口就是主线工作树。' : '当前没有可合入的主线分支。'),
+            review.merge && review.managedMerge && h('p', { className: cls('muted') },
+              '回到主线后立即清理原分支和工作树。'),
             review.merge && standalone && relatedMainlineWindows.length > 0 && h('p', { className: cls('muted') },
               `接续后将与${relatedMainlineWindows.map(title => `「${title}」`).join('、')}共用主线工作树。`),
             review.merge && (review.mergeError ? h('p', { role: 'alert' }, review.mergeError)
               : !preview ? h('p', { role: 'status' }, '正在检查 Git 改动…')
-                : !mergeReady ? h('p', { role: 'alert' }, dirty
-                  ? dirty.cwd === preview.target.cwd ? '主线工作树有未提交改动。' : '所选窗口有未提交改动。'
-                  : step?.status === 'conflict' ? '合入会发生冲突，请处理后重新检查。'
-                    : preview.reason || step?.reason || '暂时无法合入，请先处理 Git 改动。')
-                  : h('p', { role: 'status' }, step?.status === 'included'
-                    ? `此窗口的提交已在 ${target?.branch}。确认后将在主线工作树继续。`
-                    : `将合入此窗口的已提交改动。${standalone ? '合入后将在主线工作树继续。' : ''}`)),
-            review.merge && blockedFiles && h('details', { open: true, className: cls('cleanup-detail') },
+                : !mergeReady && !commitReady ? h('p', { role: 'alert' }, dirty ? dirtyMessage
+                  : step?.status === 'conflict' ? '合入会发生冲突。请先处理冲突，再重新检查。'
+                    : preview.reason || step?.reason || '暂时无法合入。请先处理 Git 改动。')
+                  : step?.status === 'included' && h('p', { role: 'status' }, '提交已在主线。')),
+            commitReady && h('details', { className: cls('cleanup-detail') },
+              h('summary', null, `待提交文件（${review.commitPreview?.files.length}）`),
+              !review.managedMerge && canCommitDirty && dialogButton('选择文件并提交', () => setCommitWindow({ runId, route,
+                defaultMessage: `提交采纳「${route.title}」前的未提交改动`, returnsToAdoption: true }), working),
+              h('ul', { className: cls('selection-list') }, ...(review.commitPreview?.files ?? []).map(file =>
+                h('li', { key: file.path }, h('code', null, file.path), file.staged && '（暂存版本）')))),
+            review.merge && !commitReady && blockedFiles && h('details', { open: true, className: cls('cleanup-detail') },
               h('summary', null, dirty ? '未提交文件' : '冲突文件'),
               changesDirectory && h('code', { className: cls('dialog-path') }, changesDirectory),
               h('ul', { className: cls('selection-list') }, ...blockedFiles.files.map(path => h('li', { key: path }, h('code', null, path)))),
               blockedFiles.truncated && h('p', { className: cls('muted') }, '仅显示部分文件。')),
-            review.merge && mergeReady && step?.status === 'clean' && Boolean(step.commits?.length || step.files.length) &&
-              h('details', { className: cls('cleanup-detail') }, h('summary', null, '查看将合入的提交和文件'),
-                h('ul', { className: cls('selection-list'), 'aria-label': '将合入的提交' }, ...(step.commits ?? []).map(commit =>
-                  h('li', { key: commit.id }, h('code', { title: commit.id }, commit.id.slice(0, 8)), ' ', commit.subject))),
-                h('ul', { className: cls('selection-list'), 'aria-label': '将合入的文件' }, ...step.files.map(path =>
+            review.merge && mergeReady && step &&
+              h('details', { className: cls('cleanup-detail') }, h('summary', null, '查看要合入的提交和文件'),
+                sourceBranch && h('p', { className: cls('muted') }, '当前工作树 ', h('code', null, sourceBranch),
+                  sourceCommit && h('code', { title: sourceCommit }, ' ' + sourceCommit.slice(0, 8))),
+                targetCommit && h('p', { className: cls('muted') }, '目标工作树 ', h('code', null, target?.branch),
+                  h('code', { title: targetCommit }, ' ' + targetCommit.slice(0, 8))),
+                Boolean(step.commits?.length) && h('ul', { className: cls('selection-list'), 'aria-label': '将合入的提交' }, ...(step.commits ?? []).map(commit =>
+                  h('li', { key: commit.id, className: cls('merge-commit') },
+                    h('code', { title: commit.id }, commit.id.slice(0, 8)), h('span', null, commit.subject)))),
+                Boolean(step.files.length) && h('ul', { className: cls('selection-list'), 'aria-label': '将合入的文件' }, ...step.files.map(path =>
                   h('li', { key: path }, h('code', null, path)))),
-                step.truncated && h('p', { className: cls('muted') }, '仅显示部分提交和文件。')),
-            review.merge && (preview || review.mergeError) && h('div', { className: mp('actions') },
-              changesDirectory && openWorkspaceDirectory && dialogButton('打开工作树', () => {
+                step.truncated && h('p', { className: cls('muted') }, '仅显示部分提交和文件。'),
+                dialogButton('重新检查', () => setAdoptionMerge({ ...review, error: undefined }, true), working)),
+            review.merge && !mergeReady && !commitReady && (preview || review.mergeError) && h('div', { className: mp('actions') },
+              !review.managedMerge && canCommitDirty && dialogButton('先提交这些改动', () => setCommitWindow({ runId, route,
+                defaultMessage: `提交采纳「${route.title}」前的未提交改动`, returnsToAdoption: true }), working),
+              dirtyTarget && dirty?.sessionId && (canReviewWorkspaceChanges?.()
+                ? dialogButton('审阅主线改动', () => {
+                  if (!reviewWorkspaceChanges?.(dirty.sessionId!)) failAdoption('暂时无法打开主线的改动，请打开工作树处理。')
+                  else close()
+                }, working)
+                : dialogButton('打开主线窗口', () => {
+                  if (!openMergeSession(dirty!.sessionId!)) failAdoption('暂时无法打开主线窗口，请打开工作树处理。')
+                  else close()
+                }, working)),
+              changesDirectory && openWorkspaceDirectory && canOpenWorkspaceDirectory() && dialogButton(dirtyTarget ? '打开主线工作树' : '打开工作树', () => {
                 void mutate(async () => {
                   if (!await openWorkspaceDirectory(changesDirectory)) throw new Error('暂时无法打开工作树。')
                 }, failure => setPaneAdoption(current => current?.key === review.key ? { ...current, error: errorText(failure) } : current))
               }, working),
               dialogButton('重新检查', () => setAdoptionMerge({ ...review, error: undefined }, true), working))),
-          h('section', { className: cls('merge-alternatives'), 'aria-label': '其他窗口' },
-            h('h3', null, '其他窗口'),
-            deciding && h('p', { className: cls('muted') }, '只清理勾选的目录和分支。对话和结果记录会保留。'),
-            !alternatives.items && !alternatives.error && h('p', { role: 'status' }, '正在核对其他窗口的工作树…'),
+          h('section', { className: cls('merge-alternatives'), 'data-cleanup': true, 'aria-label': '其他窗口' },
+            simpleCleanup && safePairs.length > 0
+              ? h('label', { className: cls('check') }, h('input', { type: 'checkbox', className: mp('checkbox'),
+                  checked: selectedSafe.length === safePairs.length, disabled: working || alternativesLoading,
+                  'aria-label': '删除其他窗口的本地分支和工作树',
+                  onChange: (event: any) => chooseCleanup(safePairs.map(endCleanupItemKey), event.currentTarget.checked) }),
+                `删除其他窗口的本地分支和工作树（${selectedSafe.length}/${safePairs.length}）`)
+              : h('h3', null, '其他窗口'),
+            directWorktreeCleanupOnly && (originalCleanup || approvedAlternatives.length > 0) &&
+              h('p', { className: cls('muted') }, '删除前会自动释放占用工作树的空闲环境，清空临时变量，保留对话。'),
+            simpleCleanup && riskyChoices && h('p', { role: 'alert' }, '已选手动清理项，请核对后再删除。'),
+            simpleCleanup && Boolean(alternatives.items?.length) && h('p', { className: cls('muted') },
+              safePairs.length ? '仅批量清理无待合入改动的窗口，保留对话。' : '没有可批量清理的窗口。'),
+            alternativesLoading && h('p', { role: 'status' }, '正在核对其他窗口的工作树…'),
             alternatives.error && h('p', { role: 'alert' }, alternatives.error),
-            alternatives.error && !review.decisionId &&
-              dialogButton('重新检查其他窗口', () => readAdoptionAlternatives(review), working),
+            deciding && alternatives.error && h('p', { className: cls('muted') }, '这次会保留其他窗口的工作树。'),
             !review.decisionId && alternatives.items?.length === 0 && h('p', { className: cls('muted') }, '其他窗口没有待清理的工作树。'),
-            renderWindowCleanupProgress(alternatives.items) ?? (choosingCleanup && cleanupSelectionList(alternatives, chooseCleanup, working,
-              (keys, checked) => chooseCleanup(keys, checked, 'branch'))),
+            renderWindowCleanupProgress(alternatives.items) ?? (choosingCleanup && Boolean(alternatives.items?.length) &&
+              h('details', { className: cls('cleanup-detail'), open: !simpleCleanup || riskyChoices || !safePairs.length },
+                h('summary', null, '逐个选择窗口'),
+                cleanupSelectionList(alternatives, chooseCleanup,
+                  working || alternativesLoading || Boolean(alternatives.error), (keys, checked) => chooseCleanup(keys, checked, 'branch'),
+                  deciding, openDirtyWorktree, pairedCleanup, simpleCleanup))),
+            !review.decisionId && (alternatives.error || alternatives.items?.some(item => item.dirty)) &&
+              dialogButton('重新核对其他窗口', () => readAdoptionAlternatives(review), working || alternativesLoading),
             review.decisionId && alternatives.results && cleanupResultList(alternatives.items, alternatives.results)),
           review.error && h('p', { role: 'alert' }, review.error)),
         h('footer', { className: cls('dialog-footer') },
+          choosingCleanup && (cleanupDirectoryCount > 0 || cleanupBranchCount > 0) &&
+            h('p', { className: `${cls('muted')} ${cls('adoption-cleanup-summary')}`, role: 'status' },
+              `将删除 ${cleanupDirectoryCount} 棵工作树、${cleanupBranchCount} 个本地分支。`),
           dialogButton(review.decisionId ? '关闭' : '取消', close, working),
-          review.recovery && recheckCleanup && dialogButton('保留剩余项', () => {
+          review.awaitingMerge && pendingPlan?.awaitingMerge && dialogButton('保留采纳，暂不合入', () => skipAdoptionMerge(review, pendingPlan), working),
+          review.recovery && recheckCleanup && dialogButton('保留未完成项', () => {
             rememberAdoptionCleanup({ ...pendingPlan!, operations: [] })
             close()
           }, working),
-          deciding ? dialogButton(applyingIntegration && review.merge ? step?.status === 'included' ? '正在核对主线提交…'
+          deciding ? dialogButton(review.committing ? '正在提交所选窗口的改动…' : applyingIntegration && review.merge ? step?.status === 'included' ? '正在核对主线提交…'
             : `正在合入到 ${target?.branch ?? '目标分支'}…`
             : review.checkingMerge ? '正在核对合入…'
-            : review.decisionId ? review.merge ? '确认合入' : '完成采纳'
+            : commitReady ? '提交并合入'
+            : review.decisionId ? review.merge ? '确认合入' : '完成'
+            : review.merge && step?.status === 'included' && standalone ? '采纳并回到主线'
             : review.merge ? '确认采纳并合入' : '确认采纳', () => confirmPaneAdoption(review, route),
-          working || route.sessionId !== review.sessionId || (review.merge && !mergeReady), true)
+          working || alternativesLoading || route.sessionId !== review.sessionId || (review.merge && (!mergeAllowed || (!mergeReady && !commitReady))), true)
             : review.recovery && !alternatives.results && !alternatives.error && !review.error
               ? dialogButton('确认重试清理', () => confirmPaneAdoption(review, route), working || !hasWindowCleanupSelection(alternatives), true)
-              : recheckCleanup && dialogButton('重新核对未完成项', recheckCleanup, working, true))))
+              : recheckCleanup && dialogButton(adoptionRecoveryLabel(pendingPlan!), recheckCleanup, working, true))))
     }
 
     async function choose(route: ComparisonRoute, resultId?: string, continueCurrent = false,
@@ -3110,11 +3263,11 @@ export function createComparisonWorkbench(React: ReactHost, {
           ...(expectedDecisionId !== undefined && { expectedDecisionId }),
           ...(continueCurrent ? { continueCurrent: true } : {}) })
         if (value.run.id !== runId || value.sessionId !== route.sessionId || value.run.selection?.routeId !== route.id) {
-          throw new Error('宿主未确认采纳所选窗口。')
+          throw new Error('未能确认所选窗口已采纳，请重试。')
         }
         const storedCleanup = currentAdoptionCleanup()
         if (storedCleanup && storedCleanup.decisionId !== (value.run.selection.decisionId ?? value.run.selection.selectedAt)) {
-          rememberAdoptionCleanup({ ...storedCleanup, operations: [] })
+          rememberAdoptionCleanup()
         }
         setRun(value.run)
         setAdopting(null)
@@ -3135,6 +3288,32 @@ export function createComparisonWorkbench(React: ReactHost, {
       }
     }
 
+    function roundDialog(): any {
+      if (!roundConfirm || !currentRun || !roundDecisionId || roundBlocker) return null
+      const {key, preset} = roundConfirm
+      const expansion = preset && preset.count > openRoutes.length
+        ? {preset, windowIds: openRoutes.map(route => route.id), removeIds: []} : undefined
+      const changed = key !== roundKey
+      const disabled = working || broadcasting || changed || Boolean(expansion && !canManageWindows)
+      const close = () => setRoundConfirm(null)
+      const title = currentRound ? '继续本轮多窗口对话？' : '开始新一轮多窗口对话？'
+      const branch = roundReceipt?.target.branch ?? adopted?.branch
+      return h(SelectionDialog, {title, onClose: close}, h('div', {className: cls('dialog-frame')},
+        dialogHeading(h, 'git', title, close, working),
+        h('div', {className: cls('dialog-body')},
+          changed ? h('p', {role: 'alert'}, '窗口已变化，请重新选择布局。') :
+            h('p', null, roundBaseCommit && !currentRun.chatOnly
+              ? ['起点 ', branch && h('code', {key: 'branch'}, branch), ' ',
+                h('code', {key: 'commit', title: roundBaseCommit}, roundBaseCommit.slice(0, 10))]
+              : '从已采纳的结果继续', `，使用 ${preset?.count ?? openRoutes.length} 个窗口。`),
+          !changed && !currentRun.chatOnly && roundBaseCommit && h('p', {className: cls('muted')},
+            '未提交的改动会留在原工作树。')),
+        h('footer', {className: cls('dialog-footer')},
+          h('div', {className: cls('dialog-secondary')}, dialogButton('取消', close, working),
+            expansion && !currentRun.chatOnly && dialogButton('仅添加窗口', () => { close(); previewWorkbenchExpansion(expansion) }, disabled)),
+          dialogButton('确认继续', () => { if (!disabled) openNextRound(roundDecisionId, expansion) }, disabled, true))))
+    }
+
     function resizeDialog(): any {
       const review = resizeReview
       if (!review || !currentRun) return null
@@ -3150,7 +3329,7 @@ export function createComparisonWorkbench(React: ReactHost, {
           { choice: 'original', title: '从组合原起点开始', commit: git.originalCommit },
         ] as const
         return h(SelectionDialog, { title, onClose: close }, h('div', { className: cls('dialog-frame') },
-          h('header', { className: cls('dialog-header') }, h('h2', null, title)),
+          dialogHeading(h, 'git', title, close, working),
           h('div', { className: cls('dialog-body') },
             h('p', null, `新增 ${-needed} 个窗口，每个窗口都有独立的工作树和分支。`),
             h('ul', { className: cls('selection-list') + ' ' + cls('git-file-list'), role: 'radiogroup', 'aria-label': 'Git 起点' },
@@ -3162,13 +3341,17 @@ export function createComparisonWorkbench(React: ReactHost, {
                   } }),
                 title, h('code', { title: commit }, commit.slice(0, 10)))))),
             git.branch && h('p', { className: cls('muted') }, '当前主线分支 ', h('code', null, git.branch)),
-            git.dirty && h('p', { className: cls('muted') }, '主线的未提交改动会留在原目录。要带上这些改动，可以取消本次操作，提交后再切换布局。'),
+            git.dirty && h('p', { className: cls('muted') }, review.baseChoice === 'original'
+              ? '新窗口会从上面选定的提交创建，未提交改动留在原目录。'
+              : git.canCommit === false
+                ? '原目录已切换分支。可以按上面选定的主线提交创建新窗口，未提交改动留在原目录。'
+                : '原目录有未提交改动。接下来可以保留这些改动，或先提交并改用新提交创建窗口。'),
             (changed || review.error) && h('p', { role: 'alert', className: mp('alert') }, changed ? '窗口已变化，请重新选择布局。' : review.error)),
           h('footer', { className: cls('dialog-footer') },
             h('div', { className: cls('dialog-secondary') }, dialogButton('取消', close, working)),
             review.stale
               ? dialogButton('重新核对起点', () => previewWorkbenchExpansion(review), disabled, true)
-              : dialogButton('确认扩容', () => resizeWorkbench(review), disabled, true))))
+              : dialogButton('确认添加窗口', () => resizeWorkbench(review), disabled, true))))
       }
       const removal = review.removal
       if (!removal) return null
@@ -3176,60 +3359,72 @@ export function createComparisonWorkbench(React: ReactHost, {
       const title = single ? `移出「${single.title}」` : `切换到${review.preset.label}布局`
       const canRemoveEnough = single || openRoutes.filter(route => !removalBlockedReason(route)).length >= needed
       const selectedItems = removal.preview?.items.filter(item => review.removeIds.includes(item.routeId)) ?? []
-      const selectedDeletes = removal.deleteIds.filter(id => selectedItems.some(item => item.routeId === id && item.canRemove && item.fingerprint && !item.dirty))
+      const eligible = selectedItems.filter(item => item.canRemove && item.fingerprint && !item.dirty).map(item => item.routeId)
+      const selectedDeletes = removal.deleteIds.filter(id => eligible.includes(id))
+      const setCleanup = (ids: string[]) => setResizeReview(previous => previous?.removal
+        ? { ...previous, removal: { ...previous.removal, deleteIds: ids } } : previous)
+      const cleanupChoice = (id: string, name: string) => h('label', { className: cls('resize-clean') },
+        h('input', { type: 'checkbox', checked: selectedDeletes.includes(id), disabled: working || changed,
+          'aria-label': `永久删除 ${name} 的工作树`, onChange: (event: any) =>
+            setCleanup(event.currentTarget.checked ? [...selectedDeletes, id] : selectedDeletes.filter(key => key !== id))
+        }), single ? '同时永久删除这棵工作树' : '删除')
       const checkingWorktrees = !removal.preview && !removal.unavailable
       const unavailableWorktree = removal.unavailable || (single && removal.preview && !selectedItems.length)
       const confirm = single ? selectedDeletes.length ? '移出并永久删除工作树' : '移出窗口'
-        : selectedDeletes.length ? `移出 ${needed} 个并永久删除 ${selectedDeletes.length} 棵工作树` : `移出 ${needed} 个并切换`
-      return h(SelectionDialog, { title, onClose: close }, h('div', { className: cls('dialog-frame') },
-        h('header', { className: cls('dialog-header') }, h('h2', null, title)),
+        : selectedDeletes.length ? '切换并删除' : '切换布局'
+      return h(SelectionDialog, { title, onClose: close }, h('div', { className: cls('dialog-frame') + (single ? '' : ' ' + cls('resize-frame')) },
+        dialogHeading(h, 'windows', title, close, working),
         h('div', { className: cls('dialog-body') },
-          h('p', null, single ? '窗口会退出布局和广播。会话和工作树默认保留。'
-            : `请选择 ${needed} 个窗口移出组合。会话和工作树默认保留。`),
+          single && h('p', null, '窗口会退出布局和广播。会话和工作树默认保留。'),
           !canRemoveEnough && h('p', { role: 'status', className: cls('muted') }, '有多个窗口需要保留，当前无法缩到所选布局。'),
           openRoutes.some(route => review.removeIds.includes(route.id) && busyRoutes.has(route.phase)) &&
             h('p', { role: 'status', className: cls('muted') }, '运行中的会话会继续在后台，可从顶部「已移出」或侧栏打开。'),
-          !single && h('ul', { className: cls('selection-list') + ' ' + cls('git-file-list'), 'aria-label': '选择要移出的窗口' },
+          !single && h('section', { className: cls('resize-grid'), 'aria-label': '选择要移出的窗口' },
+            h('div', { className: cls('resize-head') },
+              h('strong', null, '移出窗口', h('span', { role: 'status' }, ` ${review.removeIds.length} / ${needed}`)),
+              h('label', { className: cls('resize-clean') },
+                h('input', { type: 'checkbox', disabled: working || changed || !eligible.length,
+                  checked: eligible.length > 0 && selectedDeletes.length === eligible.length,
+                  ref: (node: HTMLInputElement | null) => { if (node) node.indeterminate = selectedDeletes.length > 0 && selectedDeletes.length < eligible.length },
+                  'aria-label': '清理所有可删除的工作树', onChange: (event: any) => setCleanup(event.currentTarget.checked ? eligible : []) }),
+                '清理工作树')),
             ...displayedRoutes.map(route => {
               const reason = removalBlockedReason(route)
               const item = removal.preview?.items.find(candidate => candidate.routeId === route.id)
               const status = [activePaneId === route.id && '当前窗口', busyRoutes.has(route.phase) && '运行中', item?.dirty && '有未提交改动', reason]
                 .filter(Boolean).join(' · ')
               const checked = review.removeIds.includes(route.id)
-              return h('li', { key: route.id }, h('label', null,
-                h('input', { type: 'checkbox', checked, disabled: working || changed || Boolean(reason) || (!checked && review.removeIds.length >= needed),
-                  'aria-label': '移出 ' + route.title,
-                  onChange: (event: any) => {
-                    const include = event.currentTarget.checked
-                    setResizeReview(previous => previous?.removal ? { ...previous, error: undefined, removeIds: include
-                      ? [...previous.removeIds, route.id] : previous.removeIds.filter(id => id !== route.id),
-                    removal: { ...previous.removal, deleteIds: previous.removal.deleteIds.filter(id => id !== route.id) } } : previous)
-                  } }), route.title, status && h('span', { className: cls('muted') }, status)))
+              return h('div', { key: route.id, className: cls('resize-row'), 'data-selected': checked },
+                h('label', { className: cls('resize-window') },
+                  h('input', { type: 'checkbox', checked, disabled: working || changed || Boolean(reason) || (!checked && review.removeIds.length >= needed),
+                    'aria-label': '移出 ' + route.title,
+                    onChange: (event: any) => {
+                      const include = event.currentTarget.checked
+                      setResizeReview(previous => previous?.removal ? { ...previous, error: undefined, removeIds: include
+                        ? [...previous.removeIds, route.id] : previous.removeIds.filter(id => id !== route.id),
+                        removal: { ...previous.removal, deleteIds: previous.removal.deleteIds.filter(id => id !== route.id) } } : previous)
+                    } }), h('span', { title: route.title }, route.title), status && h('small', null, status)),
+                checked && eligible.includes(route.id) ? cleanupChoice(route.id, route.title)
+                  : h('span', { className: cls('resize-keep') }, checked ? '保留' : '—'),
+                checked && item?.reason && !eligible.includes(route.id) && h('small', null, item.reason))
             })),
           review.removeIds.length > 0 && (checkingWorktrees || unavailableWorktree) && h('p', { role: 'status', className: cls('muted') }, unavailableWorktree
             ? '暂时无法核对工作树。移出后可从「已移出」管理。' : '正在核对工作树…'),
-          selectedItems.length > 0 && h('div', { role: 'group', 'aria-label': '移出时处理工作树' },
-            h('ul', { className: cls('selection-list') + ' ' + cls('git-file-list') }, ...selectedItems.map(item => {
-              const name = item.title ?? currentRun.routes.find(route => route.id === item.routeId)?.title ?? item.routeId
-              const canDelete = item.canRemove && item.fingerprint && !item.dirty
-              return h('li', { key: item.routeId },
-                single && canDelete && h('p', null, '没有发现未提交的改动。'),
-                canDelete ? h('label', null, h('input', { type: 'checkbox', checked: selectedDeletes.includes(item.routeId), disabled: working || changed,
-                  'aria-label': `永久删除 ${name} 的工作树`, onChange: (event: any) => {
-                    const include = event.currentTarget.checked
-                    setResizeReview(previous => previous?.removal ? { ...previous, error: undefined, removal: { ...previous.removal,
-                      deleteIds: include ? [...previous.removal.deleteIds, item.routeId] : previous.removal.deleteIds.filter(id => id !== item.routeId),
-                    } } : previous)
-                  } }), single ? '同时永久删除这棵工作树' : `永久删除「${name}」的工作树`)
-                  : h('p', { className: cls('muted') }, single ? item.reason ?? '工作树保留' : `${name} · ${item.reason ?? '工作树保留'}`),
-                single && (canDelete || item.dirty) && h('p', { className: cls('muted') }, '请确认编辑器里的修改已保存，并提交需要保留的改动。'))
-            })), selectedDeletes.length > 0 && h('p', { className: cls('muted') }, '所选目录将永久删除。对话、Git 分支和原项目目录会保留，继续会话时会从原分支重建工作树。')),
+          single && selectedItems.map(item => h('div', { className: cls('remove-tree'), key: item.routeId, role: 'group', 'aria-label': '移出时处理工作树' },
+            eligible.includes(item.routeId) ? cleanupChoice(item.routeId, single.title)
+              : h('p', { className: cls('muted') }, item.reason ?? '工作树保留'),
+            eligible.includes(item.routeId) && h('p', { className: cls('muted') }, '没有发现未提交的改动。'),
+            (eligible.includes(item.routeId) || item.dirty) && h('p', { className: cls('muted') }, '请先保存并提交需要保留的改动。'))),
+          selectedDeletes.length > 0 ? h('p', { className: cls('resize-warning'), role: 'status' },
+            single ? '所选目录将永久删除。对话、Git 分支和项目目录会保留，继续会话时会从原分支重建工作树。'
+              : `将永久删除 ${selectedDeletes.length} 棵工作树，保留会话和 Git 分支。`)
+            : !single && h('p', { className: cls('muted') }, '移出后保留会话和工作树，可从「已移出」重新添加。'),
           (changed || review.error) && h('p', { role: 'alert', className: mp('alert') }, changed
             ? single ? '窗口已变化，请重新打开移出确认。' : '窗口已变化，请重新选择布局。'
             : review.error)),
         h('footer', { className: cls('dialog-footer') },
           h('div', { className: cls('dialog-secondary') }, dialogButton('取消', close, working)),
-          dialogButton(confirm, () => resizeWorkbench(review), working || changed || !canRemoveEnough ||
+          dialogButton(confirm, () => resizeWorkbench({ ...review, removal: { ...removal, deleteIds: selectedDeletes } }), working || changed || !canRemoveEnough ||
             review.removeIds.length !== needed || Boolean(single && checkingWorktrees), true))))
     }
 
@@ -3268,7 +3463,7 @@ export function createComparisonWorkbench(React: ReactHost, {
         if (requireWorkbenchWorktrees && review.launch.entry === 'standalone' && !runId) onExit()
       }
       return h(SelectionDialog, { title, onClose: close }, h('div', { className: cls('dialog-frame') },
-        h('header', { className: cls('dialog-header') }, h('h2', null, title)),
+        dialogHeading(h, 'git', title, close, working),
         h('div', { className: cls('dialog-body') },
         h('code', { className: cls('dialog-path'), title: preview?.root ?? review.git?.root ?? review.cwd }, preview?.root ?? review.git?.root ?? review.cwd),
         !loading && !failed && h('p', null, summary),
@@ -3295,10 +3490,12 @@ export function createComparisonWorkbench(React: ReactHost, {
             preview && !requireWorkbenchWorktrees ? dialogButton('返回', () => setGitSetup({ ...review, preview: undefined,
               paths: undefined, filesExpanded: undefined, error: undefined }), working || loading)
               : dialogButton('取消', close, working),
+            requireWorkbenchWorktrees && worktrees.readOnlyStandalone && review.launch.entry === 'standalone' &&
+              dialogButton('只读多窗对话', () => resolveGitSetup(review, true), working || loading),
             allowChatOnly && !failed && dialogButton('仅打开对话', () => resolveGitSetup(review, true), working),
             failed && allowChatOnly && dialogButton('重试读取', () => readInitialCommit(review), working),
             ((review.error && (preview || ready)) || directoryHasNoCandidates || (preview?.files.length === 0 && !canCommitEmpty)) &&
-              dialogButton('重新检查 Git', () => readInitialCommit(review), working || loading)),
+              dialogButton('重新检查 Git 状态', () => readInitialCommit(review), working || loading)),
           failed && allowChatOnly
             ? dialogButton('仅打开对话', () => resolveGitSetup(review, true), working, true)
             : openRootIsNext
@@ -3308,16 +3505,60 @@ export function createComparisonWorkbench(React: ReactHost, {
                 working || loading || missingDirectoryFile || Boolean(preview && !paths.length && !canCommitEmpty), true))))
     }
 
-    function openMergeSession(sessionId: string, testCommand?: string, receipt?: ComparisonMergeRecord | ComparisonIntegrationRecord): boolean {
+    function retestCommand(verification: ComparisonIntegrationRecord['verification']): string | undefined {
+      return verification?.checks?.find(check => check.exitCode !== 0)?.command ?? verification?.command
+    }
+
+    function retestPrompt(command?: string): string {
+      return command
+        ? '请在当前工作目录用一次独立的前台终端调用运行下面的验收命令，使用工具的工作目录参数，不拼接 echo、cd 或其他命令。报告实际退出码和测试结果，保持文件不变。\n' + command
+        : '请根据本次改动选择项目已有的相关测试，每条命令单独在当前工作目录的前台终端执行，报告完整命令和实际退出码。不要改动文件。'
+    }
+
+    function mergeRetestPrompt(receipt: ComparisonMergeRecord | ComparisonIntegrationRecord): string {
+      const context = 'sources' in receipt
+        ? `已将 ${receipt.sources.length} 个窗口的提交合入 ${receipt.target.branch ?? '目标分支'}（${receipt.target.head.slice(0, 12)}）。`
+        : `已将「${currentRun?.routes.find(route => route.id === receipt.routeId)?.title ?? '采纳窗口'}」的改动（提交 ${receipt.source.head.slice(0, 12)}）合入 ${receipt.target.branch ?? '目标分支'}。`
+      return [context, '请先核对当前目录和目标提交，如不一致请停止。', receipt.target.cwd, receipt.target.head,
+        retestPrompt(retestCommand(receipt.verification))].join('\n')
+    }
+
+    function retestDraftAction(record: ComparisonMergeRecord | ComparisonIntegrationRecord, dialog?: IntegrationReview, primary = false) {
+      if (!openRetestDraft || canDraftMergeRetest(record) || record.targetChanged || record.warning || workbenchReadOnly ||
+          !record.verification?.version || record.verification.status === 'passed' || currentRun?.dismissedAt) return null
+      const label = record.targetSessionId ? '填入复测请求' : '新建会话并填入复测请求'
+      return dialogButton(label, () => {
+        const active = () => projectMounted.current && activeRunId.current === runId
+        void mutate(async () => {
+          const latest = await call<ComparisonRun>('get', {runId})
+          const current = 'sources' in record ? latest.integrations?.at(-1) : latest.merges?.at(-1)
+          if (!active()) return
+          if (!current || latest.id !== runId || latest.dismissedAt || current.id !== record.id || current.targetChanged ||
+              current.target.cwd !== record.target.cwd || current.target.head !== record.target.head ||
+              current.target.branch !== record.target.branch || !current.verification?.version ||
+              current.targetSessionId !== record.targetSessionId || current.verification.status === 'passed') {
+            setRun(latest)
+            throw new Error('目标提交或会话已变化，请重新查看合入记录。')
+          }
+          await openRetestDraft(current.target.cwd, current.targetSessionId, mergeRetestPrompt(current), active)
+        }, error => dialog ? setIntegration({...dialog, error:errorText(error)}) : setResultStatus(errorText(error)))
+      }, working, primary)
+    }
+
+    function copyRetestAction(record: ComparisonMergeRecord | ComparisonIntegrationRecord) {
+      if (record.targetChanged || record.verification?.status === 'passed' || canDraftMergeRetest(record)) return null
+      return h('details', null, h('summary', null, '复测请求'),
+        h('textarea', {readOnly: true, rows: 5, 'aria-label': '复测请求', value: mergeRetestPrompt(record),
+          onFocus: (event: any) => event.currentTarget.select()}))
+    }
+
+    function openMergeSession(sessionId: string, receipt?: ComparisonMergeRecord | ComparisonIntegrationRecord): boolean {
       const route = openRoutes.find(candidate => candidate.sessionId === sessionId && candidate.cwd)
       const isMainline = !standalone && sourceSessionId === sessionId && mainline?.phase !== 'unavailable'
       if (!route && !isMainline) return onOpenSession ? onOpenSession(sessionId) !== false : false
-      if (testCommand && appendNativeDraft) {
-        const mergeContext = receipt && ('sources' in receipt
-          ? `已将 ${receipt.sources.length} 个窗口的提交合入 ${receipt.target.branch ?? '目标分支'}（${receipt.target.head.slice(0, 12)}）。\n`
-          : `已将「${currentRun?.routes.find(route => route.id === receipt.routeId)?.title ?? '采纳窗口'}」的改动（提交 ${receipt.source.head.slice(0, 12)}）合入 ${receipt.target.branch ?? '目标分支'}。\n`)
-        applicationDraft.current = { runId, sessionId, verification: true, destination: isMainline ? mainlineLabel() : route?.title, text:
-          `${mergeContext ?? ''}请在当前工作目录用一次独立的前台终端调用运行下面的验收命令，使用工具的工作目录参数，不拼接 echo、cd 或其他命令。报告实际退出码和测试结果，保持文件不变。\n${testCommand}` }
+      if (receipt && appendNativeDraft) {
+        applicationDraft.current = { runId, sessionId, verification: true, destination: isMainline ? mainlineLabel() : route?.title,
+          text: mergeRetestPrompt(receipt) }
       }
       if (route) openRoute(route, true)
       else openMainline(true)
@@ -3367,7 +3608,7 @@ export function createComparisonWorkbench(React: ReactHost, {
       if (value.run.id !== runId || value.routeId !== routeId || !route || !value.sessionId || route.sessionId !== value.sessionId ||
           route.cwd !== receipt.target.cwd || route.branch !== receipt.target.branch || route.cleanedAt || route.detachedAt ||
           value.run.selection?.sessionId !== value.sessionId || value.run.selection.routeId !== routeId) {
-        throw new Error('宿主未确认所选对话已接续到目标目录。')
+        throw new Error('未能确认对话已接续到目标目录，请重试。')
       }
       setRun(value.run)
       setManuallyFocusedDecision(undefined)
@@ -3385,7 +3626,7 @@ export function createComparisonWorkbench(React: ReactHost, {
       const receipt = review.result?.receipt ?? review.legacyReceipt
       if (!receipt) return
       const update = (continuationHead?: string, continuationError?: string) => {
-        setIntegration({ ...review, continuationHead, continuationError })
+        setIntegration({ ...review, continuationHead, continuationError, continuationHeadMatched: !continuationHead && !continuationError })
       }
       readIntegrationTask(async (signal, isCurrent) => {
         const current = await call<IntegrationPreview['target']>('git.continuation.preview', { runId, receiptId: receipt.id },
@@ -3394,8 +3635,7 @@ export function createComparisonWorkbench(React: ReactHost, {
         if (current.cwd !== receipt.target.cwd || current.branch !== receipt.target.branch || !current.head) {
           throw new Error('无法核对回执中的目标分支。')
         }
-        if (current.head === receipt.target.head) update(undefined, '当前提交与合入回执一致，可重试接续。')
-        else update(current.head)
+        update(current.head === receipt.target.head ? undefined : current.head)
       }, failure => update(undefined, errorText(failure)))
     }
 
@@ -3432,10 +3672,23 @@ export function createComparisonWorkbench(React: ReactHost, {
       const ids = integrated ? receipt.sources.map(source => source.routeId) : [receipt.routeId]
       const result: IntegrationApplyResult = { applied: true, target: receipt.target, warning: receipt.warning,
         receipt: integrated ? receipt : undefined, steps: ids.map(ref => ({ ref, status: 'merged' })) }
+      const pending = currentAdoptionCleanup()
+      const deleteMergedBranch = continuationCleanup.current.get(receipt.id) === true || Boolean(integrated && pending?.deleteSourceBranch &&
+        pending.routeId === receipt.continuationSource?.routeId && pending.decisionId === receipt.decisionId &&
+        (pending.integrationId === receipt.id || pending.mergeFingerprint === receipt.fingerprint))
       setIntegration({ ids, result, legacyReceipt: integrated ? undefined : receipt,
         continuationResultId: receipt.continuationSource?.resultId,
         continueInTarget: integrated ? receipt.continueInTarget : undefined,
-        deleteMergedWorktrees: continuationCleanup.current.has(receipt.id) })
+        continuationCompleted: Boolean(receipt.continuation?.completedAt),
+        deleteMergedWorktrees: deleteMergedBranch || continuationCleanup.current.has(receipt.id), deleteMergedBranch })
+    }
+
+    function verificationChecks(verification?: ComparisonIntegrationRecord['verification']) {
+      const evidence = verification?.evidence
+      const checks = verification?.checks ?? (evidence?.provenance?.exitCode !== undefined
+        ? [{command: evidence.command, exitCode: evidence.provenance.exitCode}] : [])
+      return checks.map(check => h('code', {key: check.command, 'data-status': check.exitCode ? 'failed' : 'passed'},
+        check.command + ' · exit ' + check.exitCode))
     }
 
     function mergeRecordStatus(record: ComparisonMergeRecord | ComparisonIntegrationRecord): string {
@@ -3449,7 +3702,7 @@ export function createComparisonWorkbench(React: ReactHost, {
     function canDraftMergeRetest(record: ComparisonMergeRecord | ComparisonIntegrationRecord): boolean {
       const id = record.targetSessionId
       return Boolean(!record.targetChanged && record.verification?.version &&
-        record.verification.status !== 'passed' && record.verification.command && appendNativeDraft && id &&
+        record.verification.status !== 'passed' && appendNativeDraft && id &&
         (openRoutes.some(route => route.sessionId === id && route.cwd) ||
           (!standalone && sourceSessionId === id && mainline?.phase !== 'unavailable')))
     }
@@ -3466,17 +3719,20 @@ export function createComparisonWorkbench(React: ReactHost, {
           h('strong', null, record.target.branch ?? '目标分支')),
         h('code', { title: record.target.head }, record.target.head.slice(0, 8)),
         h('span', { 'data-status': record.targetChanged ? 'pending' : record.verification?.status ?? 'pending' }, mergeRecordStatus(record)),
+        ...verificationChecks(record.verification),
         integrated && h('span', { className: cls('muted'), title: record.target.cwd }, record.sources.map(source => source.label).join('、')),
         integrated && record.warning && h('span', { className: cls('muted') }, '合入时提示：' + record.warning),
         actions && canRecoverMergeContinuation(record) &&
-          button('查看对话接续', () => showMergeContinuation(record), { disabled: working }),
+          button('查看接续记录', () => showMergeContinuation(record), { disabled: working }),
         actions && targetSessionId && button(canDraft ? '填入复测请求' : '打开目标会话', () => {
-          if (!openMergeSession(targetSessionId, canDraft ? record.verification?.command : undefined, record)) {
+          if (!openMergeSession(targetSessionId, canDraft ? record : undefined)) {
             setResultStatus('暂时无法打开目标会话，请从目标目录继续。')
           }
         }, { disabled: working }),
+        actions && applied && retestDraftAction(record),
+        actions && applied && copyRetestAction(record),
         actions && integrated && !targetSessionId && h('code', { title: record.target.cwd, 'aria-label': '目标分支目录' }, record.target.cwd),
-        actions && integrated && !targetSessionId && openWorkspaceDirectory && button('打开目标目录复测', () => {
+        actions && integrated && !targetSessionId && openWorkspaceDirectory && canOpenWorkspaceDirectory() && button('打开目标目录进行复测', () => {
           void mutate(async () => {
             if (!await openWorkspaceDirectory(record.target.cwd)) throw new Error('暂时无法打开目标目录。可复制目录路径继续。')
           })
@@ -3562,8 +3818,8 @@ export function createComparisonWorkbench(React: ReactHost, {
           setResultStatus('冲突任务投递待核对，请查看本次发送记录。')
         } else {
           openRoute(route, true)
-          setResultStatus(nativePaneMenu ? '冲突任务已交给此窗口。处理完成后，右键窗口顶部选择「重新预检合并」。'
-            : '冲突任务已交给此窗口。处理完成后，从窗口操作中选择「重新预检合并」。')
+          setResultStatus(nativePaneMenu ? '冲突任务已交给此窗口。处理完成后，右键窗口顶部选择「重新预检合入」。'
+            : '冲突任务已交给此窗口。处理完成后，从窗口操作中选择「重新预检合入」。')
         }
       }, failure => setIntegration({ ...review, error: errorText(failure) }))
     }
@@ -3585,14 +3841,19 @@ export function createComparisonWorkbench(React: ReactHost, {
     function integrationDialog(): any {
       const review = integration
       if (!review) return null
+      if (review.adoptionDecisionId && working && review.result?.applied) {
+        return h(SelectionDialog, { title: '采纳窗口', onClose: () => {} },
+          h('div', { className: cls('dialog-body'), role: 'status' },
+            renderWindowCleanupProgress(review.alternatives?.items) ?? '正在完成采纳…'))
+      }
       const preview = review.preview
       const close = () => {
         if (busy.current && !integrationRead.current) return
-        cancelIntegrationRead()
+        cancelPreview(integrationRead)
         setIntegration(null)
         integrationTrigger.current?.focus?.({ preventScroll: true })
       }
-      const closeDisabled = working && !integrationReading
+      const closeDisabled = operationKind === 'action'
       const merged = review.result?.applied
       const mainlineOnly = adoption?.continueInIntegrationTarget && Boolean(review.only)
       const alternatives = review.alternatives
@@ -3600,6 +3861,27 @@ export function createComparisonWorkbench(React: ReactHost, {
       const cleaningAlternatives = Boolean(merged && working && cleanAlternatives && !alternatives?.results && !alternatives?.error &&
         (!review.continueInTarget || review.continuationCompleted))
       const continueRequested = Boolean(review.continueInTarget || review.continuationResultId)
+      // Old local plans require a fresh click. Never infer permission to
+      // enqueue deletion simply from opening a historical receipt.
+      if (merged && review.deleteMergedBranch && review.continuationCompleted && review.result?.receipt &&
+          !review.showFullReceipt && !review.result.warning && !review.alternatives?.error &&
+          !currentAdoptionCleanup()?.operations.length && !review.cleanup) {
+        const title = '原工作树待清理'
+        return h(SelectionDialog, {title, onClose: close}, h('div', {className: cls('dialog-frame')},
+          dialogHeading(h, 'review', title, close, working),
+          h('div', {className:cls('dialog-body')}, review.error && h('p', {role:'alert'}, review.error),
+            h('code', {className:cls('dialog-path')}, review.result.receipt.sources[0]?.worktree?.path),
+            dialogButton('查看合入详情', () => setIntegration({...review, showFullReceipt:true}), working)),
+          h('footer', {className:cls('dialog-footer')},
+            dialogButton('保留', () => {
+              const plan = currentAdoptionCleanup()
+              if (plan && adoptionRecoveryReceipt(plan)?.id === review.result?.receipt?.id)
+                rememberAdoptionCleanup({...plan, deleteSourceBranch:undefined})
+              continuationCleanup.current.delete(review.result!.receipt!.id)
+              close()
+            }, working),
+            dialogButton('清理原分支和工作树', () => void mutate(() => cleanupMergedWorktrees(review)), working, true))))
+      }
       const alreadyIncluded = review.continueInTarget && (preview?.canApply && preview.steps[0]?.status === 'included' ||
         review.result?.receipt?.sources.every(source => source.included))
       const confirmation = alreadyIncluded ? cleanAlternatives ? '回到主线并清理' : '回到主线继续'
@@ -3612,10 +3894,11 @@ export function createComparisonWorkbench(React: ReactHost, {
           return { ...previous, alternatives: chooseWindowCleanupItems(alternatives, keys, checked, operation) }
         })
       }
-      const available = review.merge && review.merge.targetCwd !== currentRun?.mergeTarget?.cwd
-        ? singleMergeRoutes.filter(route => (route.repoRoot ?? route.cwd) !== review.merge!.targetCwd) : mergeableRoutes
+      const usingDefaultTarget = !review.merge || (review.merge.targetCwd === currentRun?.mergeTarget?.cwd &&
+        review.merge.targetBranch === currentRun?.mergeTarget?.branch)
+      const available = !review.opening && !merged && !review.only ? integrationCandidates(currentRun, gitFor, true) : []
       const candidates = (currentRun?.routes ?? []).filter(route => review.ids.includes(route.id) ||
-        (!review.opening && !merged && !review.only && available.includes(route)))
+        available.includes(route))
       const conflictStep = preview?.steps.find(step => step.status === 'conflict')
       const resolvers = conflictStep && preview ? candidates.filter(route => {
         const source = preview.steps.find(item => item.ref === route.id)
@@ -3628,9 +3911,19 @@ export function createComparisonWorkbench(React: ReactHost, {
       const gitResolver = prepareConflictsWithGit && resolvers.find(route => route.id === conflictStep?.ref)
       const nativeConflict = gitResolver && preview && conflictStep &&
         prepareConflictsWithGit?.(preview, conflictStep, gitResolver.repoRoot ?? gitResolver.cwd)
-      const receipt = review.result?.receipt ?? review.legacyReceipt
+      const appliedReceipt = review.result?.receipt
+      const receipt = (appliedReceipt && currentRun?.integrations?.find(item => item.id === appliedReceipt.id)) ??
+        appliedReceipt ?? review.legacyReceipt
       const continueTarget = merged && !review.continuationCompleted && receipt && canRecoverMergeContinuation(receipt)
-      const continuationIsNext = Boolean(continueTarget && (continueRequested || review.continuationHead || review.continuationError))
+      const retryContinuation = Boolean(review.continuationError || review.continuationHeadMatched || receipt?.continuation && !receipt.continuation.completedAt)
+      const retryAlternatives = review.continueInTarget && cleanAlternatives && alternatives ? approvedWindowCleanupItems(alternatives) : []
+      const retryCleanupLabel = continueTarget && (retryContinuation || review.continuationHead) &&
+        (review.deleteMergedWorktrees || retryAlternatives.length)
+        ? review.deleteMergedBranch || retryAlternatives.some(item => item.branchFingerprint)
+          ? '接续成功后按原选择删除工作树和本地分支'
+          : '接续成功后按原选择删除工作树'
+        : undefined
+      const continuationIsNext = Boolean(continueTarget && (continueRequested || review.continuationHead || retryContinuation))
       const mainlineTarget = mainlineOnly ? currentRun?.mergeTarget : undefined
       const destination = review.result?.target ?? preview?.target ?? (mainlineTarget && { ...mainlineTarget, head: '' })
       const targets = preview?.targets ?? []
@@ -3645,10 +3938,10 @@ export function createComparisonWorkbench(React: ReactHost, {
       const targetSession = receipt?.targetSessionId
       const canReview = changesSession && canReviewWorkspaceChanges?.()
       const continuationResult = !merged ? integrationContinuationResult(review) : undefined
-      const offerContinuation = !merged && !review.continueInTarget && Boolean(continuationResult || review.continuationResultId)
-      const offerCleanup = supportsWorkbenchCleanup && !merged && !alreadyIncluded
+      const offerContinuation = !review.committedOnly && !merged && !review.continueInTarget && Boolean(continuationResult || review.continuationResultId)
+      const offerCleanup = !review.committedOnly && supportsWorkbenchCleanup && !merged && !alreadyIncluded
       const title = merged ? alreadyIncluded ? '已确认主线' : '已合入目标分支'
-        : mainlineOnly ? '合入主线' : adoption?.continueInIntegrationTarget ? '合入提交' : review.only || review.ids.length <= 1 ? mergeThisWindow() : mergeWindows()
+        : mainlineOnly ? '合入主线' : mergeLabel
       const options = [
         offerContinuation && h('label', { key: 'continue', className: cls('check') },
           h('input', { type: 'checkbox', className: mp('checkbox'), checked: Boolean(review.continuationResultId),
@@ -3661,6 +3954,22 @@ export function createComparisonWorkbench(React: ReactHost, {
             onChange: (event: any) => setIntegration({ ...review, deleteMergedWorktrees: event.currentTarget.checked }) }), deleteMergedWorktreesLabel),
       ]
       const showHeadCheck = continueTarget && (receipt.targetChanged || review.continuationError || receipt.warning)
+      const canCleanMerged = Boolean(merged && receipt && !review.cleanup && !review.committedOnly && supportsWorkbenchCleanup && !continueTarget)
+      const nextAction = !merged || !receipt ? undefined :
+        showHeadCheck && !review.continuationHead && !review.continuationHeadMatched ? 'check' :
+        continueTarget && (review.continuationHeadMatched || review.continuationHead) ? 'continue' :
+        receipt.targetChanged || receipt.warning ? 'record' :
+        continuationIsNext ? 'continue' :
+        receipt.verification?.status !== 'passed' ?
+          (canDraftMergeRetest(receipt) || (openRetestDraft && receipt.verification?.version && !workbenchReadOnly && !currentRun?.dismissedAt)
+            ? 'test' : 'record') :
+        continueTarget ? 'continue' : canCleanMerged ? 'clean' : undefined
+      const nextLabel = nextAction === 'test' ? '请在目标提交上复测。填入请求后，核对命令并手动发送。'
+        : nextAction === 'check' ? '先核对目标提交，再决定在哪里接续对话。'
+        : nextAction === 'continue' && review.continuationHeadMatched ? '当前提交与合入回执一致，可重试接续。'
+        : nextAction === 'continue' ? '接续对话后，可在目标目录继续工作。'
+        : nextAction === 'clean' ? '复测已通过。可核对清单，选择要清理的工作树和分支。'
+        : nextAction === 'record' ? '请先查看合入记录，核对目标目录和复测状态。' : undefined
       const source = candidates[0]
       const step = preview?.steps.find(item => item.ref === source?.id)
       const files = dirty?.files ?? step?.files ?? []
@@ -3669,9 +3978,12 @@ export function createComparisonWorkbench(React: ReactHost, {
       const mainlineBlocker = dirty
         ? dirtyTarget ? '目标分支有未提交改动，请先处理。' : `请先提交${source ? `「${source.title}」` : '来源窗口'}的改动。`
         : preview?.reason || step?.reason || (preview && !preview.canApply ? '暂时无法合入。' : undefined)
-      const retryPreview = !merged && (!preview?.canApply || review.error || review.result || (!mainlineOnly && alternatives?.error))
-      const canConfirm = Boolean(preview?.canApply && !review.error && !review.result && review.ids.length)
-      const emptySources = review.empty ? integrationCandidates(currentRun, gitFor, true) : []
+      const waiting = !merged && !review.only && !review.opening ? currentRun?.routes.filter(route =>
+        route.id !== mainlineId && !route.detachedAt && !route.cleanedAt && !route.releasedWorktree &&
+        busyRoutes.has(route.phase) && !review.ids.includes(route.id) && (route.repoRoot ?? route.cwd) !== destination?.cwd
+      ).map(route => `${route.title}（${windowReplyLabel(route.phase)}）`).join('、') : undefined
+      const retryPreview = !merged && (waiting || !preview?.canApply || review.error || review.result || (!mainlineOnly && alternatives?.error))
+      const canConfirm = Boolean(preview?.canApply && !review.checkoutBranch && !review.error && !review.result && review.ids.length)
       const reviewIsNext = mainlineOnly && !merged && Boolean(dirty)
       const reviewAction = canReview ? dialogButton(merged || dirtyTarget ? '审阅目标分支改动' : mainlineOnly ? '审阅窗口改动' : '审阅所选窗口改动', () => {
         if (reviewWorkspaceChanges?.(changesSession)) close()
@@ -3679,7 +3991,7 @@ export function createComparisonWorkbench(React: ReactHost, {
       }, working, reviewIsNext) : dirtySession ? dialogButton(dirtyTarget ? '打开目标会话' : '返回所选窗口', () => {
         if (openMergeSession(dirtySession)) close()
         else setIntegration({ ...review, error: '暂时无法打开会话。' })
-      }, working, reviewIsNext) : dirty && openWorkspaceDirectory && dialogButton('打开工作树', () => {
+      }, working, reviewIsNext) : dirty && openWorkspaceDirectory && canOpenWorkspaceDirectory() && dialogButton('打开工作树', () => {
         void mutate(async () => {
           if (!await openWorkspaceDirectory(dirty.cwd)) throw new Error('暂时无法打开工作树。')
         }, failure => setIntegration({ ...review, error: errorText(failure) }))
@@ -3688,22 +4000,23 @@ export function createComparisonWorkbench(React: ReactHost, {
       const retryAction = retryPreview && (!mainlineOnly || preview || review.error) &&
         dialogButton(mainlineOnly ? '重新检查' : '重新预检', () => {
           if (mainlineOnly) integrationHeading.current?.focus?.({ preventScroll: true })
-          readIntegration(review)
-        }, working || (!review.opening && !review.ids.length), retryIsNext)
+          readIntegration(review.empty ? { ...review, opening: { mainlineOnly: false } } : review)
+        }, working, retryIsNext)
       const offersMergeOptions = mainlineOnly && !merged && (offerContinuation || offerCleanup || alternatives) &&
         (preview?.canApply || (offerContinuation && review.continuationResultId) || review.deleteMergedWorktrees || cleanAlternatives)
       const selectedOptions = Number(offerContinuation && Boolean(review.continuationResultId)) + Number(Boolean(review.deleteMergedWorktrees)) +
         (alternatives?.selections.size ?? 0)
-      const alternativesPanel = alternatives && (!merged || cleanAlternatives) && h('section', { className: cls('merge-alternatives'), 'aria-label': '其他窗口' },
+      const alternativesPanel = alternatives && (!merged || cleanAlternatives && (cleaningAlternatives || alternatives.error || alternatives.results)) &&
+        h('section', { className: cls('merge-alternatives'), 'aria-label': '其他窗口' },
         h('h3', null, '其他窗口'),
         !merged && h('p', { className: cls('muted') }, review.continueInTarget
           ? '其他窗口的分支和工作树默认保留。回到主线后只清理勾选项，并保留对话和结果记录。'
           : '合入成功后清理勾选项，保留对话和结果记录。'),
         alternatives.error && h('p', { role: 'alert', className: mp('alert') }, alternatives.error),
         merged && review.adoptionDecisionId && pendingAdoptionCleanup && adopted && (alternatives.error || alternatives.results) &&
-          dialogButton('重新核对未完成项', () => openAdoptionCleanupRecovery(adopted, pendingAdoptionCleanup), working),
+          dialogButton(adoptionRecoveryLabel(pendingAdoptionCleanup), () => openAdoptionCleanupRecovery(adopted, pendingAdoptionCleanup), working),
         merged && !review.adoptionDecisionId && cleanAlternatives && alternatives.error && review.result?.receipt && h('div', { className: mp('actions') },
-          dialogButton('重试清理其他窗口', () => {
+          dialogButton('继续清理其他窗口', () => {
             void mutate(async () => {
               const next = { ...review, alternatives: { ...alternatives, error: undefined } }
               setIntegration(next)
@@ -3712,7 +4025,7 @@ export function createComparisonWorkbench(React: ReactHost, {
             })
           }, working)),
         mainlineOnly && !merged && preview?.canApply && alternatives.error &&
-          dialogButton('重新检查其他窗口', () => setIntegration({ ...review, alternatives: { ...alternatives, error: undefined } }), working),
+          dialogButton('重新核对其他窗口', () => setIntegration({ ...review, alternatives: { ...alternatives, error: undefined } }), working),
         !merged && !alternatives.items && !alternatives.error && h('p', { role: 'status' }, '正在核对其他窗口的工作树…'),
         !merged && alternatives.items?.length === 0 && h('p', { role: 'status' }, '其他窗口没有待清理的工作树。'),
         !merged && cleanupSelectionList(alternatives, chooseAlternatives, working || !preview?.canApply,
@@ -3724,15 +4037,92 @@ export function createComparisonWorkbench(React: ReactHost, {
           toolIcon(icon), h('span', null, label), h('span', { className: cls('merge-summary-value'), 'data-status': status }, value))
         return content ? h('details', null, row, h('div', { className: cls('merge-summary-content') }, content)) : row
       }
+      const otherBranches = preview?.availableBranches ?? []
+      const pendingBranch = review.checkoutBranch
+      const targetPicker = destination && !mainlineOnly && h('section', {className: cls('target-block')},
+        h('div', {className: cls('merge-evidence')},
+          h('strong', null, merged ? '目标分支' : '选择目标分支'),
+          !merged && (otherBranches.length || targets.length > 1 || (!selectedTarget && targets.length))
+            ? select('选择目标分支', pendingBranch ?? selectedTarget?.branch ?? '', branch => {
+              const target = targets.find(item => item.branch === branch)
+              if (target) readIntegration({...review, checkoutBranch: undefined, deleteMergedWorktrees: false,
+                merge: {targetBranch: target.branch, targetCwd: target.cwd}})
+              else if (otherBranches.includes(branch)) setIntegration({...review, checkoutBranch: branch})
+            }, [
+              ...(!selectedTarget ? [option('', '选择目标分支', true)] : []),
+              ...targets.map(target => option(target.branch, target.branch)),
+              otherBranches.length > 0 && h('optgroup', {key:'other', label:'需要新建工作树'},
+                ...otherBranches.map(branch => option(branch, branch))),
+            ], working)
+            : h('code', null, destination.branch || destination.head?.slice(0, 8))),
+        !pendingBranch && h('code', {className: cls('merge-directory'), title: destination.cwd, 'aria-label': '目标分支目录'}, destination.cwd))
+
+      if (pendingBranch && !merged && !mainlineOnly) {
+        const createTarget = () => {
+          if (busy.current) return
+          let target: {cwd:string; branch:string} | undefined
+          void mutate(async () => {
+            target = await call('git.integration.checkout', {runId, branch: pendingBranch})
+          }, error => setIntegration({...review, error:errorText(error)})).then(() => {
+            if (!target || !projectMounted.current || activeRunId.current !== runId) return
+            invalidateGitStatus()
+            readIntegration({...review, checkoutBranch:undefined, deleteMergedWorktrees:false, merge:{targetBranch:target.branch, targetCwd:target.cwd}})
+          })
+        }
+        return h(SelectionDialog, {title, onClose: close, wide: true}, h('div', {className: cls('dialog-frame')},
+          dialogHeading(h, 'git', title, close, closeDisabled),
+          h('div', {className: cls('dialog-body')}, targetPicker,
+            h('section', {className: cls('merge-guide'), role:'status'},
+              h('strong', null, '这个分支还没有工作树'),
+              h('p', null, '创建后会重新检查可合入的窗口，不会立即合入。新工作树由项目保留。')),
+            review.error && h('p', {role:'alert', className:mp('alert')}, review.error)),
+          h('footer', {className: cls('dialog-footer')},
+            dialogButton('返回原目标', () => readIntegration({...review, checkoutBranch:undefined}), working),
+            dialogButton('创建目标工作树', createTarget, working, true))))
+      }
+
+      const upToDate = !merged && !mainlineOnly && !review.ids.length && !working && !review.error && !review.result && !dirty &&
+        destination && candidates.length > 0 && candidates.every(route => {
+          const git = gitFor(route.sessionId)
+          const status = preview?.steps.find(item => item.ref === route.id)?.status
+          return !git?.changed && !git?.conflicts && (status ? status === 'included' : usingDefaultTarget && git?.includedInTarget)
+        })
+      // Leave the suggested next step by the close button. Related actions stay visible with the receipt.
+      const primaryActions: any[] = []
+      const secondaryActions: any[] = []
+      function receiptAction(kind: typeof nextAction, control: any) {
+        if (control) (kind && kind === nextAction ? primaryActions : secondaryActions).push(control)
+      }
+      if (merged) {
+        receiptAction('check', showHeadCheck && dialogButton('核对目标分支提交', () => checkContinuationHead(review), working, nextAction === 'check'))
+        receiptAction(undefined, reviewAction)
+        receiptAction('record', receipt && dialogButton('查看合入记录', () => { close(); openBroadcastResults('') }, working, nextAction === 'record'))
+        receiptAction('clean', canCleanMerged && dialogButton('清理已合入的工作树',
+          () => { close(); void openCleanupPreview(undefined, review.ids) }, working, nextAction === 'clean'))
+        receiptAction('test', receipt && retestDraftAction(receipt, review, nextAction === 'test'))
+        receiptAction('test', targetSession && receipt && !receipt.warning && canDraftMergeRetest(receipt) && dialogButton('填入复测请求', () => {
+          if (openMergeSession(targetSession, receipt)) close()
+          else setIntegration({ ...review, error: '暂时无法打开目标会话。' })
+        }, working, nextAction === 'test'))
+        receiptAction(undefined, targetSession && dialogButton('打开目标会话', () => {
+          if (openMergeSession(targetSession)) close()
+          else setIntegration({ ...review, error: '暂时无法打开目标会话。' })
+        }, working))
+        receiptAction(undefined, !receipt?.targetSessionId && destination && openWorkspaceDirectory && canOpenWorkspaceDirectory() && dialogButton('打开目标目录进行复测', () => {
+          void mutate(async () => {
+            if (!await openWorkspaceDirectory(destination.cwd)) throw new Error('暂时无法打开目标目录。')
+          }, failure => setIntegration({ ...review, error: errorText(failure) }))
+        }, working))
+        receiptAction('continue', continueTarget && dialogButton(review.continuationHead ? '确认在此提交接续' : retryContinuation ? '重试接续对话' : '接续到目标目录',
+          () => { void mutate(async () => { await continueIntegrationNow(review, review.continuationHead) }) }, working, nextAction === 'continue'))
+      }
       return h(SelectionDialog, { title, onClose: close, wide: !mainlineOnly }, h('div', {
         className: cls('dialog-frame') + (mainlineOnly ? ' ' + cls('mainline-merge-dialog') : ''),
       },
-        h('header', { className: cls('dialog-header') }, h('h2', { ref: integrationHeading, tabIndex: -1 }, title)),
+        dialogHeading(h, 'git', title, close, closeDisabled, { ref: integrationHeading, tabIndex: -1 }),
         h('div', { className: cls('dialog-body') },
-          !merged && !mainlineOnly && !review.empty && h('p', { className: cls('muted') },
-            review.continuationResultId ? '合入已提交改动，然后在目标目录接续此窗口的对话。'
-              : (review.only ? '' : '可以取消勾选暂不合入的窗口。') +
-                (offerContinuation ? '可以选择合入后在目标目录继续对话。' : mergeOnlyHint)),
+          nextLabel && h('section',{role:'status',className:cls('merge-next')},
+            h('strong',null,'下一步'), h('span',null,nextLabel)),
           !merged && review.continueInTarget && h('p', { className: cls('muted') }, alreadyIncluded
             ? `此窗口的提交已在 ${targetRef ?? '主线分支'}。确认后回到主线工作树继续对话。`
             : `确认后将此窗口的已提交改动合入 ${targetRef ?? '主线分支'}，并在主线工作树继续对话。`),
@@ -3760,44 +4150,61 @@ export function createComparisonWorkbench(React: ReactHost, {
             'M6 3h8l4 4v14H6zM14 3v5h4m-6 3v6m-3-3h6',
             files.length > 0 && h('ul', { className: cls('selection-list'), 'aria-label': changesLabel },
               ...files.map(path => h('li', { key: path }, h('code', null, path)))), dirty || conflictStep ? 'blocked' : undefined)),
-          destination && !mainlineOnly && h('p', { className: cls('merge-evidence') }, '合入到 ',
-            !merged && targets.length > 0 && (targets.length > 1 || !selectedTarget)
-              ? select('合入到分支', selectedTarget?.branch ?? '', branch => {
-                const target = targets.find(item => item.branch === branch)
-                if (target) readIntegration({ ...review, merge: { targetBranch: target.branch, targetCwd: target.cwd } })
-              }, [...(!selectedTarget ? [option('', '选择目标分支')] : []), ...targets.map(target => option(target.branch, target.branch))], working)
-              : h('code', null, destination.branch || mainlineTarget?.branch || destination.head?.slice(0, 8))),
-          destination && !mainlineOnly && h('code', { className: cls('dialog-path'), 'aria-label': '目标分支目录' }, destination.cwd),
-          !merged && !mainlineOnly && targets.length > 0 && h('p', {className: cls('muted')},
-            '目标分支须已在独立工作树中检出。要合入其他分支，请先为该分支创建或切换一个独立工作树。'),
+          targetPicker,
+          !merged && !mainlineOnly && !working && canConfirm && !review.cleanupToRecheck && destination && h('section',
+            {className: cls('merge-guide'), role:'status'},
+            h('strong', null, `将 ${review.ids.length} 个窗口的提交合入 ${destination.branch || destination.head?.slice(0, 8)}`),
+            h('p', null, review.continuationResultId ? '合入已提交改动，然后在目标目录接续此窗口的对话。' : mergeOnlyHint)),
+          upToDate && h('section', {className: cls('merge-guide'), role:'status'},
+            h('strong', null, waiting ? '当前没有可合入的新提交' : '已是最新，无需合入'),
+            !waiting && h('p', null, '目标分支已包含下列窗口的提交。有新提交后，点击「重新预检」。')),
+          waiting && h('p', {className: cls('muted')}, `${waiting}暂未参与预检。窗口就绪后可重新预检。`),
+          !mainlineOnly && candidates.length > 0 && h('h3', {className: cls('section-caption')},
+            merged ? '已合入的窗口' : upToDate ? '窗口提交状态' : review.only ? '来源窗口' : '选择要合入的窗口',
+            !merged && !upToDate && !review.only && h('span', null, `已选 ${review.ids.length} 个窗口`)),
           dirtyRoute && windowSwitchedBranch(dirtyRoute) && h('p', {className: cls('muted')},
             '此工作树已切换分支。请在该工作树的终端提交，再重新预检。'),
-          review.empty && (emptySources.length ? h('ul', {className: cls('selection-list'), 'aria-label': '窗口提交状态'},
-            ...emptySources.map(route => {
-              const git = gitFor(route.sessionId)
-              const changed = Boolean(git?.changed)
-              const note = !git ? '无法读取工作树的 Git 状态，请检查目录后重新预检。'
-                : git.conflicts ? '工作树有未解决的冲突，请在窗口中处理后重新预检。'
-                : changed ? windowSwitchedBranch(route) ? '此工作树已切换分支。请在该工作树的终端提交，再重新预检。'
-                  : '有未提交的改动。请先提交要合入的文件。'
-                : git.includedInTarget === true ? '当前提交已在目标分支，没有新的提交可合入。'
-                : git.includedInTarget === false ? '已有新的提交，请重新预检。'
-                : '无法确认当前提交是否已在目标分支，请重新预检。'
-              return h('li', {key: route.id}, h('strong', null, route.title), h('p', null, note),
-                changed && (canCommitWindow(route) && !git?.conflicts && !git?.shared
-                  ? dialogButton('选择文件并提交', () => setCommitWindow({runId, route}), working)
-                  : dialogButton('返回所选窗口', () => { close(); openRoute(route, true) }, working)))
-            })) : h('p', {role: 'status'}, '请等独立工作树中的窗口就绪后重新预检。')),
-          !mainlineOnly && !review.empty && h('ul', { className: cls('selection-list'), 'aria-label': merged ? '已合入的窗口' : '选择要合入的窗口' },
+          !waiting && !mainlineOnly && !candidates.length && !review.opening && h('p', {role: 'status'}, '请等独立工作树中的窗口就绪后重新预检。'),
+          !mainlineOnly && !merged && !review.only && (review.committedOnly || candidates.some(route => {
+            const git = gitFor(route.sessionId)
+            return git?.changed && !(usingDefaultTarget && git.includedInTarget)
+          })) &&
+            h('label', {className: cls('check')},
+              h('input', {type: 'checkbox', checked: Boolean(review.committedOnly), disabled: working,
+                onChange: (event: any) => readIntegration({...review, committedOnly: event.currentTarget.checked,
+                  continuationResultId: undefined, deleteMergedWorktrees: false, deleteMergedBranch: false})}),
+              '仅合入已提交部分，保留各窗口的未提交改动和工作树'),
+          !mainlineOnly && candidates.length > 0 && h('ul', { className: cls('selection-list') + ' ' + cls('integration-list'),
+            'aria-label': merged ? '已合入的窗口' : review.empty ? '窗口提交状态' : '选择要合入的窗口' },
             ...candidates.map(route => {
               const checked = review.ids.includes(route.id)
               const step = preview?.steps.find(item => item.ref === route.id)
-              return h('li', { key: route.id },
+              const git = gitFor(route.sessionId)
+              const changed = Boolean(git?.changed || dirtyRoute === route)
+              const alreadyInDefaultTarget = usingDefaultTarget && git?.includedInTarget === true
+              const note = merged ? undefined : git?.conflicts ? '工作树有未解决的冲突，请在窗口中处理后重新预检。'
+                : changed && review.committedOnly ? '仅合入已提交的改动，未提交的改动保留在原工作树。'
+                : changed ? windowSwitchedBranch(route) ? '此工作树已切换分支。请在该工作树的终端提交，再重新预检。'
+                  : '有未提交的改动。请先提交要合入的文件。'
+                : step ? undefined
+                : !git ? '无法读取工作树的 Git 状态，请检查目录后重新预检。'
+                : undefined
+              const checkout = route.repoRoot ?? route.cwd
+              const sharesCheckedCheckout = !checked && candidates.some(other => review.ids.includes(other.id) &&
+                (other.repoRoot ?? other.cwd) === checkout)
+              const branch = step?.branch ?? git?.branch ?? route.branch
+              return h('li', { key: route.id, 'data-checked':checked },
                 h('label', null,
-                  !review.only && !merged && h('input', { type: 'checkbox', checked, disabled: working || Boolean(review.opening),
+                  !review.only && !merged && !upToDate && h('input', { type: 'checkbox', checked, disabled: working || Boolean(review.opening) ||
+                    (!checked && ((changed && !review.committedOnly) || Boolean(git?.conflicts) || alreadyInDefaultTarget || checkout === destination?.cwd || sharesCheckedCheckout)),
                     'aria-label': '合入 ' + route.title,
                     onChange: () => toggleIntegrationRoute(route.id) }),
                   h('span', null, route.title),
+                  branch && h('code', {className: cls('merge-source-ref'), title: branch}, branch),
+                  !merged && !step && !working && h('span', {className:cls('integration-status')},
+                    git?.conflicts ? '有冲突' : changed && !review.committedOnly ? '待提交' :
+                    alreadyInDefaultTarget ? '已在目标分支' : checkout === destination?.cwd ? '目标工作树' :
+                    sharesCheckedCheckout ? '同一工作树已选' : !git ? '状态未知' : '勾选后预检'),
                   merged && h('span', { className: cls('integration-status') }, step?.status === 'included' ||
                     review.result?.receipt?.sources.some(source => source.routeId === route.id && source.included) ? '已在目标分支' : '已合入'),
                   !merged && step && h('span', {
@@ -3805,6 +4212,10 @@ export function createComparisonWorkbench(React: ReactHost, {
                     'data-status': step.status,
                   }, step.status === 'clean' ? step.reason ?? '可合入' : step.status === 'included' ? '已包含在所选分支中' : step.status === 'conflict' ? '有冲突'
                     : step.status === 'unavailable' ? step.reason ?? '无法合入' : '未参与')),
+                !upToDate && note && h('p', null, note),
+                !merged && !review.opening && (changed || Boolean(git?.conflicts)) && (canCommitWindow(route) && !git?.conflicts && !git?.shared
+                  ? dialogButton('选择文件并提交', () => setCommitWindow({runId, route}), working, !review.ids.length, true)
+                  : dialogButton('返回所选窗口', () => { close(); openRoute(route, true) }, working)),
                 !merged && step?.commits?.length ? h('details', { className: cls('git-merge-preview') },
                   h('summary', null, `${step.commits.length} 个提交${step.truncated ? '（部分）' : ''}`),
                   h('ul', { className: cls('selection-list'), 'aria-label': '将合入的提交' },
@@ -3815,7 +4226,8 @@ export function createComparisonWorkbench(React: ReactHost, {
                   h('ul', { className: cls('selection-list'), 'aria-label': '改动文件' },
                     ...step.files.map(path => h('li', { key: path }, h('code', null, path))))))
             })),
-          !review.ids.length && !working && !review.error && !review.empty && h('p', { role: 'status', className: cls('muted') }, '请选择要合入的窗口。'),
+          !upToDate && !review.ids.length && candidates.length > 0 && !working && !review.error && !review.empty &&
+            h('p', { role: 'status', className: cls('muted') }, '请选择要合入的窗口。'),
           dirty && !mainlineOnly && h('details', { open: true, className: cls('git-merge-preview') },
             h('summary', null, `未提交文件${dirty.truncated ? '（部分）' : ''}`),
             h('code', { className: cls('dialog-path') }, dirty.cwd),
@@ -3834,21 +4246,27 @@ export function createComparisonWorkbench(React: ReactHost, {
                   value => setIntegration({ ...review, conflictModel: value || undefined }),
                   [option('', gitResolver.model ? '沿用 ' + modelLabel(gitResolver.model) : '在窗口选择模型'),
                     ...availableModels.map(model => option(modelKey(model), modelLabel(model)))], working)),
-              nativeConflict.prompt && gitResolver && dialogButton('核对 Git 冲突并准备请求',
+              nativeConflict.prompt && gitResolver && dialogButton('检查 Git 冲突并生成草稿',
                 () => handOffConflict(gitResolver, conflictStep), working, true)) :
             resolver ? h('div', { className: mp('actions') },
               h('label', null, '处理窗口与模型 ', select('处理窗口与模型', review.resolver === 'pick-model' ? 'pick-model' : resolver.id,
                 id => setIntegration({ ...review, resolver: id, requestId: undefined, error: undefined }), [...resolvers.map(route =>
                   option(route.id, route.title + ' · ' + (route.model ? modelLabel(route.model) : '在窗口选择模型'))),
                   option('pick-model', '选择其他模型…')], working)),
-              dialogButton(canSendConflict(resolver) && review.resolver !== 'pick-model' ? '交给模型处理' : '在窗口准备处理', () => handOffConflict(resolver, conflictStep), working, true))
+              dialogButton(canSendConflict(resolver) && review.resolver !== 'pick-model' ? '发送给模型处理冲突' : '填入冲突处理草稿', () => handOffConflict(resolver, conflictStep), working, true))
               : h('p', { className: cls('muted') }, '请在参与合并的独立工作树中处理冲突，提交后重新预检。')),
-          !preview && !review.error && working && h('p', { role: 'status', className: cls('muted') }, '正在预演合并…'),
+          !preview && !review.error && working && h('p', { role: 'status', className: cls('muted') }, '正在预检合入…'),
           mainlineOnly && !merged && !conflictStep && mainlineBlocker && h('p', { role: 'status', className: cls('merge-blocker') }, mainlineBlocker),
-          !mainlineOnly && preview && !preview.canApply && !conflictStep && preview.reason &&
+          !upToDate && !mainlineOnly && preview && !preview.canApply && !conflictStep && preview.reason &&
             h('p', { role: 'status', className: cls('merge-blocker') }, preview.reason),
           review.error && h('p', { role: 'alert', className: mp('alert') }, review.error),
           review.continuationError && h('p', { role: 'alert', className: mp('alert') }, review.continuationError),
+          retryCleanupLabel && h('label', { className: cls('check') },
+            h('input', { type: 'checkbox', className: mp('checkbox'), checked: !review.keepWorktreesOnRetry,
+              disabled: working, 'aria-label': retryCleanupLabel, onChange: (event: any) =>
+                setIntegration({ ...review, keepWorktreesOnRetry: !event.currentTarget.checked }) }), retryCleanupLabel),
+          retryCleanupLabel && review.keepWorktreesOnRetry &&
+            h('p', { role: 'status', className: cls('muted') }, '本次只接续对话，保留工作树和本地分支。'),
           continuationHeadNotice(review.continuationHead),
           review.result && !review.result.applied && review.result.error &&
             h('p', { role: 'alert', className: mp('alert') }, review.result.error),
@@ -3857,11 +4275,19 @@ export function createComparisonWorkbench(React: ReactHost, {
             ? h('p', { role: 'status' }, '正在接续对话…')
             : review.deleteMergedWorktrees && !review.cleanup && h('p', { role: 'status' }, '正在检查并清理已合入的工作树…')),
           review.cleanup && h('p', { role: 'status' }, review.cleanup.removed.length
-            ? `已删除 ${review.cleanup.removed.length} 棵工作树。Git 分支、聊天记录和原项目目录已保留。` : '工作树目录已保留。'),
-          review.cleanup && review.cleanup.kept.length > 0 && h('ul', { className: cls('selection-list'), 'aria-label': '保留的工作树' },
-            ...review.cleanup.kept.map(({ routeId, reason }) => h('li', { key: routeId },
-              `${currentRun?.routes.find(route => route.id === routeId)?.title ?? routeId} · ${reason}`))),
-          merged && review.error && review.deleteMergedWorktrees && !review.cleanup && review.result?.receipt &&
+            ? review.deleteMergedBranch ? `已删除 ${review.cleanup.removed.length} 棵工作树、${review.cleanup.branchesDeleted?.length ?? 0} 个本地分支。`
+              : `已删除 ${review.cleanup.removed.length} 棵工作树。Git 分支、聊天记录和项目目录已保留。`
+            : '工作树目录已保留。'),
+          review.cleanup && review.cleanup.kept.length > 0 && h('ul', { className: cls('selection-list'),
+            'aria-label': review.deleteMergedBranch ? '保留的工作树或分支' : '保留的工作树' },
+            ...review.cleanup.kept.map(({ routeId, reason }) => {
+              const binding = review.result?.receipt?.sources.find(source => source.routeId === routeId)?.worktree
+              return h('li', { key: routeId },
+                `${currentRun?.routes.find(route => route.id === routeId)?.title ?? routeId} · ${reason}`,
+                binding && idleRelease({routeId,reason,path:binding.path,sessionId:binding.sessionId}))
+            })),
+          merged && review.deleteMergedWorktrees && review.result?.receipt &&
+            ((review.error && !review.cleanup) || (review.deleteMergedBranch && (!review.cleanup || review.cleanup.kept.length > 0))) &&
             (!continueRequested || review.continuationCompleted) && h('div', { className: mp('actions') },
               dialogButton('重试清理工作树', () => {
                 void mutate(() => cleanupMergedWorktrees({ ...review, error: undefined }))
@@ -3873,8 +4299,10 @@ export function createComparisonWorkbench(React: ReactHost, {
             h('p', { role: 'status', className: cls('muted') }, review.pushCopyStatus === 'copied' ? '已复制推送命令。'
               : review.pushCopyStatus === 'failed' ? '无法复制推送命令，请手动选择并复制。' : null)),
           merged && h('p', { role: 'status', className: cls('muted') },
-            alreadyIncluded ? '此窗口的提交已在目标分支。' : `已合入 ${review.result!.steps.filter(step => step.status === 'merged').length} 路`,
+            alreadyIncluded ? '此窗口的提交已在目标分支。' : `已合入 ${review.result!.steps.filter(step => step.status === 'merged').length} 个窗口的提交`,
             destination?.head && h('code', { title: destination.head }, destination.head.slice(0, 8))),
+          merged && receipt && h('div', {className: cls('merge-receipt')},
+            h('span', null, mergeRecordStatus(receipt)), ...verificationChecks(receipt.verification), copyRetestAction(receipt)),
           (!mainlineOnly || merged) && alternativesPanel,
           offersMergeOptions && h('details', { className: cls('merge-options'), open: Boolean(review.optionsOpen),
             onToggle: (event: any) => {
@@ -3885,35 +4313,23 @@ export function createComparisonWorkbench(React: ReactHost, {
             h('summary', null, selectedOptions ? `合入后选项（已选 ${selectedOptions} 项）` : '合入后选项'),
             h('div', { className: cls('merge-options-body') }, ...options,
               review.deleteMergedWorktrees && h('p', { className: cls('muted') }, deleteMergedWorktreesHint), review.optionsOpen && alternativesPanel)),
-          !mainlineOnly && !review.result && review.deleteMergedWorktrees && h('p', { className: cls('muted') }, deleteMergedWorktreesHint)),
+          !upToDate && !mainlineOnly && !review.empty && review.ids.length > 0 && options.some(Boolean) &&
+            h('div', {className: cls('merge-options-body')}, ...options),
+          !mainlineOnly && !review.result && review.deleteMergedWorktrees && h('p', { className: cls('muted') }, deleteMergedWorktreesHint),
+          secondaryActions.length > 0 && h('div', {className:cls('receipt-actions')}, ...secondaryActions)),
         h('footer', { className: cls('dialog-footer') },
           h('div', { className: cls('dialog-secondary') },
-            !mainlineOnly && dialogButton(merged ? '完成' : '取消', close, closeDisabled),
-            ...(!mainlineOnly && !review.empty ? options : []),
-            showHeadCheck && dialogButton('核对当前目标提交', () => checkContinuationHead(review), working),
-            !reviewIsNext && reviewAction,
-            merged && targetSession && receipt && !receipt.warning && canDraftMergeRetest(receipt) && dialogButton('填入复测请求', () => {
-              if (openMergeSession(targetSession, receipt.verification?.command, receipt)) close()
-              else setIntegration({ ...review, error: '暂时无法打开目标会话。' })
-            }, working),
-            merged && targetSession && dialogButton('打开目标会话', () => {
-              if (openMergeSession(targetSession)) close()
-              else setIntegration({ ...review, error: '暂时无法打开目标会话。' })
-            }, working),
-            merged && !receipt?.targetSessionId && destination && openWorkspaceDirectory && dialogButton('打开目标目录', () => {
-              void mutate(async () => {
-                if (!await openWorkspaceDirectory(destination.cwd)) throw new Error('暂时无法打开目标目录。')
-              }, failure => setIntegration({ ...review, error: errorText(failure) }))
-            }, working),
+            !upToDate && !mainlineOnly && dialogButton(merged ? '完成' : '取消', close, closeDisabled, Boolean(merged && !nextAction), true),
+            !merged && !reviewIsNext && reviewAction,
             !retryIsNext && retryAction),
-          mainlineOnly && dialogButton(merged ? '完成' : '取消', close, closeDisabled, Boolean(merged && !continuationIsNext), true),
+          mainlineOnly && dialogButton(merged ? '完成' : '取消', close, closeDisabled, Boolean(merged && !nextAction), true),
           retryIsNext && retryAction,
-          dirtyRoute && currentRun && canCommitWindow(dirtyRoute) &&
+          mainlineOnly && dirtyRoute && currentRun && canCommitWindow(dirtyRoute) &&
             dialogButton('选择文件并提交', () => setCommitWindow({runId: currentRun.id, route: dirtyRoute}), working, true),
           reviewIsNext && reviewAction,
-          continueTarget && dialogButton(review.continuationHead ? '确认在此提交接续' : review.continuationError ? '重试接续对话' : '接续到目标目录',
-            () => { void mutate(async () => { await continueIntegrationNow(review, review.continuationHead) }) }, working, !mainlineOnly || continuationIsNext),
-          !merged && (!mainlineOnly || canConfirm) && dialogButton(applyingIntegration ? alreadyIncluded ? '正在核对主线提交…'
+          ...primaryActions,
+          upToDate && dialogButton('完成', close, closeDisabled, true),
+          !upToDate && !merged && (!mainlineOnly || canConfirm) && dialogButton(applyingIntegration ? alreadyIncluded ? '正在核对主线提交…'
             : `正在合入到 ${destination?.branch ?? '目标分支'}…` : confirmation, () => applyIntegrationNow(),
             working || !canConfirm || Boolean(review.cleanupToRecheck), true))))
     }
@@ -3922,7 +4338,7 @@ export function createComparisonWorkbench(React: ReactHost, {
       if (!mainline) return
       void mutate(async () => {
         const value = await call<{ run: ComparisonRun; sessionId: string }>('select', { runId, routeId: mainlineId })
-        if (value.run.id !== runId || value.sessionId !== sourceSessionId) throw new Error('宿主确认的会话与主线不一致。')
+        if (value.run.id !== runId || value.sessionId !== sourceSessionId) throw new Error('确认的会话与主线不一致，请重试。')
         setRun(value.run)
         setApplication(null)
         setAdopting(null)
@@ -4040,10 +4456,10 @@ export function createComparisonWorkbench(React: ReactHost, {
         if (supportsEndCleanup && items.length) {
           const {results, dismissedAt} = await runWindowCleanup('dismiss.cleanup', {runId, items, ...(ending && {endComparison: true})})
           if (!visible()) return
-          if (ending && !dismissedAt) throw new Error('宿主未确认结束本次对比。')
+          if (ending && !dismissedAt) throw new Error('未能确认本次对比已结束，请重试。')
           if (!Array.isArray(results) || results.length !== items.length || !items.every(item => results.some(result =>
               result.routeId === item.routeId && result.worktreeId === item.worktreeId && typeof result.directoryRemoved === 'boolean'))) {
-            throw new Error('宿主未返回完整的清理结果。')
+            throw new Error('清理结果不完整，请重新核对。')
           }
           if (ending) setRun(previous => previous?.id === runId ? {...previous, dismissedAt} : previous)
           setEndReview({ ...review, selections: new Set(), results })
@@ -4054,7 +4470,7 @@ export function createComparisonWorkbench(React: ReactHost, {
           if (ending) {
             setEndReview({...review, ending: true})
             const dismissed = await call<ComparisonRun>('dismiss', { runId })
-            if (dismissed.id !== runId || !dismissed.dismissedAt) throw new Error('宿主未确认结束本次对比。')
+            if (dismissed.id !== runId || !dismissed.dismissedAt) throw new Error('未能确认本次对比已结束，请重试。')
             if (!visible()) return
             setRun(dismissed)
           }
@@ -4091,58 +4507,102 @@ export function createComparisonWorkbench(React: ReactHost, {
           item.reason && h('p', { className: cls('muted') }, item.reason))))
     }
 
+    function idleRelease(item: {path:string; routeId:string; reason?:string; sessionId?:string}, refresh?: () => void) {
+      if (!directWorktreeCleanupOnly || !currentRun || !/(进程 \d+ 正在使用此目录|Process \d+ is using this directory)/i.test(item.reason ?? '')) return null
+      const {routeId,path} = item
+      const owner = currentRun.retainedWorktrees?.find(tree => tree.routeId === routeId && tree.path === path)
+        ?? currentRun.routes.find(route => route.id === routeId && route.allocatedWorktree?.path === path)
+      const sessionId = item.sessionId || owner?.sessionId
+      if (!sessionId || !routeId) return null
+      const release = async () => {
+        let released = false
+        await mutate(async () => {
+          setReleaseNotice(null)
+          await call('cleanup.releaseIdle', {runId,routeId,sessionId,path})
+          released = true
+          setReleaseNotice({path,message:'占用已解除。请重新核对清理项。'})
+        }, failure => setReleaseNotice({path,message:errorText(failure)}))
+        if (released && activeRunId.current === runId) refresh?.()
+      }
+      return h('div', {className:cls('dialog-group')},
+        h('p', {className:cls('muted')}, '释放会清空此窗口和子任务的临时程序变量，保留会话和文件。外部终端需手动关闭。'),
+        dialogButton('释放空闲环境并复查', () => {void release()}, working),
+        releaseNotice?.path === path && h('p', {role:'status'}, releaseNotice.message))
+    }
+
     function cleanupSelectionList(review: WindowCleanupReview, choose: (keys: string[], checked: boolean) => void, disabled: boolean,
-      chooseBranches?: (keys: string[], checked: boolean) => void): any {
+      chooseBranches?: (keys: string[], checked: boolean) => void, compact = false,
+      openDirtyWorktree?: (item: ComparisonDismissCleanupItem) => void, paired = false, hideBulk = false): any {
       const items = review.items
       if (!items?.length) return null
-      const selectable = items.filter(canSelectEndCleanup)
+      const canSelect = paired ? canSelectAdoptionCleanup : canSelectEndCleanup
+      const selectable = items.filter(canSelect)
+      const bulkSelectable = paired ? selectable.filter(item => !item.discardLocalChanges && item.unmergedCommits === 0) : selectable
       const selected = selectedWindowCleanupItems(review)
       const selectedBranches = approvedWindowCleanupItems(review).filter(item => item.branchFingerprint).length
-      const selectAllLabel = chooseBranches ? '全选可删除的工作树目录' : '全选可清理项'
+      const selectAllLabel = paired ? '全选可安全清理项' : chooseBranches ? '全选可删除的工作树目录' : '全选可清理项'
       return h('div', { className: cls('cleanup-selection') },
-        selectable.length > 1 && h('label', { className: cls('cleanup-option') },
-          h('input', { type: 'checkbox', disabled, checked: selected.length === selectable.length,
+        !hideBulk && bulkSelectable.length > 1 && h('label', { className: cls('cleanup-option') },
+          h('input', { type: 'checkbox', disabled, checked: bulkSelectable.every(item => review.selections.has(endCleanupItemKey(item))),
             'aria-label': selectAllLabel,
-            onChange: (event: any) => choose(selectable.map(endCleanupItemKey), event.currentTarget.checked) }), selectAllLabel),
+            onChange: (event: any) => choose(bulkSelectable.map(endCleanupItemKey), event.currentTarget.checked) }), selectAllLabel),
         h('ul', { className: cls('cleanup-list'), 'aria-label': '工作树清理清单' },
-          ...items.map(item => {
+          ...items.map((item, index) => {
             const key = endCleanupItemKey(item)
             const checked = review.selections.has(key)
-            const removable = canSelectEndCleanup(item)
+            const removable = canSelect(item)
             const canDeleteBranch = canSelectWindowBranch(item)
             const branchChecked = canDeleteBranch && (chooseBranches
               ? Boolean(review.branchSelections?.has(key)) && (checked || item.directoryRemoved) : checked)
-            const label = !chooseBranches && canDeleteBranch ? '删除工作树和本地分支' : '删除工作树目录'
+            const label = paired || (!chooseBranches && canDeleteBranch) ? '删除工作树和本地分支' : '删除工作树目录'
             const unmerged = canDeleteBranch ? (item.unmergedCommits ?? 0) : 0
             const duplicateTitle = items.some(other => other !== item && other.title === item.title)
             const rowName = `${item.title}${duplicateTitle ? ` · ${item.path}` : ''}`
+            const discardWarningId = paired && item.discardLocalChanges ? `qask-discard-warning-${runId}-${index}` : undefined
             const directory = item.path && h('code', { className: cls('dialog-path') }, item.path)
+            const directoryDetails = directory && ((!compact && checked) || duplicateTitle || !item.branch ? directory
+              : h('details', { className: cls('cleanup-detail') }, h('summary', null, '目录详情'), directory))
             return h('li', { key },
               h('div', { className: cls('options') }, h('strong', null, item.title),
                 item.branch && h('code', null, item.branch)),
-              removable ? h('label', { className: cls('cleanup-option') },
-                h('input', { type: 'checkbox', disabled, checked, 'aria-label': `${label} · ${rowName}`,
+              (removable || ((compact || paired) && !item.directoryRemoved)) && h('label', { className: cls('cleanup-option') },
+                h('input', { type: 'checkbox', disabled: disabled || !removable, checked: removable && checked, 'aria-label': `${label} · ${rowName}`,
+                  'aria-describedby': discardWarningId,
                   onChange: (event: any) => choose([key], event.currentTarget.checked) }),
-                label, !chooseBranches && unmerged > 0 && `（${unmerged} 个提交未合入）`)
-                : h('p', { className: cls('muted') }, item.directoryRemoved ? '工作树目录已删除。'
-                  : item.reason || '暂不能删除此工作树。'),
-              chooseBranches && canDeleteBranch && (removable || item.directoryRemoved) && h('label', { className: cls('cleanup-option') },
-                h('input', { type: 'checkbox', disabled: disabled || !(checked || item.directoryRemoved), checked: Boolean(branchChecked),
+                label, (paired || !chooseBranches) && unmerged > 0 && `（${unmerged} 个提交未合入）`),
+              chooseBranches && (!paired || item.directoryRemoved) &&
+                ((canDeleteBranch && (removable || item.directoryRemoved)) || (compact && item.branch && item.branchDeleted !== true)) &&
+                h('label', { className: cls('cleanup-option') },
+                h('input', { type: 'checkbox', disabled: disabled || !canDeleteBranch || !(removable && checked || item.directoryRemoved),
+                  checked: Boolean(branchChecked) && (removable || Boolean(item.directoryRemoved)),
                   'aria-label': `删除本地分支 · ${rowName}`,
                   onChange: (event: any) => chooseBranches([key], event.currentTarget.checked) }),
                 item.directoryRemoved ? '删除本地分支' : '同时删除本地分支', unmerged > 0 && `（${unmerged} 个提交未合入）`),
+              !removable && h('p', { className: cls('muted') },
+                item.directoryRemoved ? '工作树目录已删除。' : item.reason || (paired && item.branchReason) || '暂不能删除此工作树。',
+                compact && !item.directoryRemoved && ' 保留工作树。'),
+              !removable && idleRelease(item, () => {
+                if (endReview === review) requestEndComparison()
+                else if (paneAdoption && paneAdoption.alternatives.items === review.items) readAdoptionAlternatives(paneAdoption)
+                else if (integration?.alternatives === review) setIntegration({...integration,
+                  alternatives:{selections:new Set(),branchSelections:new Set()}})
+              }),
+              discardWarningId && h('p', { id: discardWarningId, className: checked ? mp('alert') : cls('muted') },
+                '勾选后，未提交、未跟踪和被忽略的文件也会永久删除。'),
               chooseBranches && item.branchDeleted === true && h('p', { className: cls('muted') }, '本地分支已删除。'),
-              directory && (checked || duplicateTitle || !item.branch ? directory
-                : h('details', { className: cls('cleanup-detail') }, h('summary', null, '目录详情'), directory)),
+              compact && item.dirty && item.path && openDirtyWorktree
+                ? h('div', { className: cls('cleanup-row-actions') }, directoryDetails,
+                  button('打开工作树', () => openDirtyWorktree(item), { className: mp('button'), disabled }))
+                : directoryDetails,
               (removable || item.directoryRemoved) && item.branchDeleted !== true && !canDeleteBranch && (item.branch || item.branchReason) && h('p', { className: cls('muted') },
                 item.branch && '本地分支会保留。', item.branchReason),
               branchChecked && unmerged > 0 && h('p', { className: mp('alert') }, '删除分支后，未合入的提交可能无法找回。'),
               branchChecked && chooseBranches && !item.worktreeId && h('p', { className: cls('muted') }, '历史对话可查看，继续工作需新建会话。'))
           })),
-        (selectable.length > 0 || (chooseBranches && items.some(item => item.directoryRemoved && canSelectWindowBranch(item)))) &&
+        !compact && (selectable.length > 0 || (chooseBranches && items.some(item => item.directoryRemoved && canSelectWindowBranch(item)))) &&
         h('p', { role: 'status' }, selected.length > 0 || selectedBranches > 0
-          ? `将删除 ${selected.length} 棵工作树、${selectedBranches} 个本地分支。` : '未选择要删除的工作树或分支。'),
-        selected.length > 0 && h('p', { className: mp('alert') }, '请确认编辑器里的修改已保存，并提交需要保留的改动。'))
+          ? `将删除 ${selected.length} 棵工作树、${selectedBranches} 个本地分支。` : '未选择要清理的工作树或分支。'),
+        !paired && selected.length > 0 && h('p', { className: mp('alert') }, '请先保存并提交需要保留的改动。'))
     }
 
     function endComparisonDialog(): any {
@@ -4167,10 +4627,10 @@ export function createComparisonWorkbench(React: ReactHost, {
 
       return h(SelectionDialog, { title, onClose: close, wide: Boolean(review.items?.length || review.results?.length) },
         h('div', { className: cls('dialog-frame') },
-          h('header', { className: cls('dialog-header') }, h('h2', null, review.results || windowCleanup || review.ending ? title : `${title}？`)),
+          dialogHeading(h, 'cleanup', review.results || windowCleanup || review.ending ? title : `${title}？`, close, working),
           h('div', { className: cls('dialog-body') },
             !ended && h('p', null,
-              standalone ? '结束后，此工作台无法再合入提交。' : '结束后，此工作台无法再把结果带回原对话或合入提交。',
+              standalone ? '结束后，此工作台无法再合入代码。' : '结束后，此工作台无法再把结果带回原对话或合入代码。',
               supportsEndCleanup ? '已有对话和结果记录会保留。' : '已有对话、结果和工作树会保留。'),
             !ended && pendingEffects && h('p', null, pendingEffects),
             supportsEndCleanup && !review.items && !review.error && h('p', { role: 'status' }, '正在核对工作树…'),
@@ -4192,24 +4652,22 @@ export function createComparisonWorkbench(React: ReactHost, {
 
     function requestForget(entry: ComparisonSummary): void {
       if (working || !canForgetEntry(entry)) return
-      setForgetTarget({ id: entry.id, label: entry.question || '空白工作台', broadcastKey: keyForBroadcast(entry) })
+      setForgetTarget({ id: entry.id, label: entry.question || '空白工作台' })
     }
 
     function requestForgetGroup(group: WorkbenchGroup): void {
       if (working || !canForgetWorkbench(group)) return
-      setForgetTarget({ id: group.id, label: group.title, broadcastKey: keyForBroadcast(group) })
+      setForgetTarget({ id: group.id, label: group.title })
     }
 
-    function performForget(target: { id: string; label: string; broadcastKey: string }): void {
+    function performForget(target: { id: string; label: string }): void {
       void mutate(async () => {
         const result = await call<{ forgotten: boolean }>('forget', { runId: target.id })
-        if (!result.forgotten) throw new Error('宿主未确认删除工作台。')
-        clearWorkbenchLocalState(target.id)
-        clearRoundDrafts?.(target.id)
-        updateBroadcast(target.broadcastKey, () => emptyBroadcast)
+        if (!result.forgotten) throw new Error('未能确认工作台已删除，请重试。')
+        forgetLocal(target.id)
         setForgetTarget(null)
         updateGroupLists(groups => groups.filter(group => group.id !== target.id))
-        setHistory(previous => previous.filter(entry => entry.id !== target.id))
+        setHistory(previous => previous?.filter(entry => entry.id !== target.id) ?? null)
         refreshGroupLists()
         if (target.id === runId) switchRun('')
       }, failure => setForgetTarget({ ...target, error: errorText(failure) }))
@@ -4220,7 +4678,7 @@ export function createComparisonWorkbench(React: ReactHost, {
       if (!target) return null
       const close = () => { if (!busy.current) setForgetTarget(null) }
       return h(SelectionDialog, { title: '删除这次对比记录', onClose: close }, h('div', { className: cls('dialog-frame') },
-        h('header', { className: cls('dialog-header') }, h('h2', null, '删除这次对比记录')),
+        dialogHeading(h, 'cleanup', '删除这次对比记录', close, working),
         h('div', { className: cls('dialog-body') },
           h('p', null, `将从历史中永久删除「${target.label}」这条对比记录。`),
           h('p', { className: cls('muted') }, '会话、工作树和已合入的改动都会保留。删除后无法恢复这次对比记录。'),
@@ -4230,10 +4688,11 @@ export function createComparisonWorkbench(React: ReactHost, {
           dangerButton('永久删除', () => performForget(target), working))))
     }
 
-    function retryRoute(route: ComparisonRoute, actionButton = button): any {
+    function retryRoute(route: ComparisonRoute, actionButton = button, showTitle = false): any {
       const fromBaseline = route.dispatches.length > 1 && (route.phase === 'failed' || route.phase === 'interrupted')
-      return actionButton(fromBaseline ? '从起点重做' : '重试此窗口', () => {
-        void mutate(async () => setRun(await call('retry', { runId, routeId: route.id, ...(fromBaseline ? { fromBaseline } : {}) })))
+      return actionButton(fromBaseline ? '从起点重做' : showTitle ? '重试 ' + route.title : '重试此窗口', () => {
+        const targetRunId = runId
+        void mutate(async () => applyRunIfCurrent(targetRunId, await call('retry', { runId: targetRunId, routeId: route.id, ...(fromBaseline ? { fromBaseline } : {}) })))
       }, {
         disabled: working,
         'aria-label': (fromBaseline ? '从起点重做 ' : '重试 ') + route.title,
@@ -4333,7 +4792,7 @@ export function createComparisonWorkbench(React: ReactHost, {
         if (draft.conflict) {
           if (appended) setConflictHandoff(current => current?.sessionId === sessionId ? { ...current, prompt: undefined } : current)
           setResultStatus(appended ? '冲突任务已填入。请在窗口选好模型并确认可写权限，再发送。' +
-            (nativePaneMenu ? '处理完成后，右键窗口顶部选择「重新预检合并」。' : '处理完成后，从窗口操作中选择「重新预检合并」。')
+            (nativePaneMenu ? '处理完成后，右键窗口顶部选择「重新预检合入」。' : '处理完成后，从窗口操作中选择「重新预检合入」。')
             : '未能填入草稿，可展开「冲突任务」复制到当前窗口。')
           return
         }
@@ -4367,8 +4826,9 @@ export function createComparisonWorkbench(React: ReactHost, {
       return h('div', { className: cls('mainline-notice'), role: 'status' },
         h('strong', null, `已带回${applicationLabel}${fileCount ? ` ${fileCount} 个文件` : ''} · `, status),
         adoptedWindow && h('span', null, '采纳 ', adoptedWindow.title),
+        ...verificationChecks(verification),
         verification?.note && h('span', null, verification.note),
-        sessionId && destination && verification?.command && verification.status !== 'passed' && appendNativeDraft &&
+        sessionId && destination && (verification?.version || verification?.command) && verification.status !== 'passed' && appendNativeDraft &&
         button('填入验收请求', () => {
           const reply = result?.replies.join('\n\n').trim()
           const context = [
@@ -4378,7 +4838,7 @@ export function createComparisonWorkbench(React: ReactHost, {
             reply && `以下为已采纳窗口的原始回复摘录，供核对本次改动：\n${reply.slice(0, 1600)}${reply.length > 1600 ? '…' : ''}`,
           ].filter(Boolean).join('\n\n')
           applicationDraft.current = {runId, sessionId, verification: true,
-            text: `${context ? context + '\n\n' : ''}请在当前工作目录用原生终端工具原样运行下一行的验收命令。命令只包含这一行，直接报告该次执行的退出结果，并保持文件不变。\n${verification.command}`}
+            text: `${context ? context + '\n\n' : ''}${retestPrompt(retestCommand(verification))}`}
           setResultStatus('')
           openApplicationDestination(destination)
         }, { disabled: working }))
@@ -4402,12 +4862,6 @@ export function createComparisonWorkbench(React: ReactHost, {
       setCleanup({ fingerprint: '', items: checked, projectCwd: cwd, projectTarget: target,
         selectedIds: match?.canRemove && match.fingerprint ? [match.id] : [],
         error: error ?? (target && !match ? '这棵工作树的状态已变化，请重新打开列表。' : undefined) })
-    }
-
-    function cancelCleanupPreviewRead(): void {
-      const pending = cleanupPreviewRead.current
-      cleanupPreviewRead.current = null
-      pending?.abort()
     }
 
     async function openCleanupPreview(projectCwd?: string, routeIds?: string[]): Promise<void> {
@@ -4511,21 +4965,20 @@ export function createComparisonWorkbench(React: ReactHost, {
       return target?.cwd === other?.cwd && target?.branch === other?.branch && target?.repositoryIdentity === other?.repositoryIdentity
     }
 
-    async function loadIntegration({ ids, only, merge, continuationResultId, continueInTarget, deleteMergedWorktrees,
-      alternatives: previousAlternatives, preview: previousPreview, optionsOpen, cleanupToRecheck, opening }: IntegrationReview, snapshot: ComparisonRun,
+    async function loadIntegration({ ids, only, committedOnly, merge, continuationResultId, continueInTarget, deleteMergedWorktrees,
+      alternatives: previousAlternatives, preview: previousPreview, optionsOpen, cleanupToRecheck, opening, empty }: IntegrationReview, snapshot: ComparisonRun,
       signal: AbortSignal, isCurrent: () => boolean): Promise<void> {
       const checkAlternatives = supportsWorkbenchCleanup && only && snapshot.selection?.routeId === only && snapshot.nativeWorkbench &&
         snapshot.routes.some(route => route.id !== only && route.id !== mainlineId && !route.purgedAt && route.cwd)
       const alternatives: WindowCleanupReview | undefined = checkAlternatives ? { selections: new Set(),
         ...(directWorktreeCleanupOnly && { branchSelections: new Set<string>() }) } : undefined
-      const review = { ids, only, merge, continuationResultId, continueInTarget, deleteMergedWorktrees, alternatives, optionsOpen,
+      const review = { ids, only, committedOnly, merge, continuationResultId, continueInTarget, deleteMergedWorktrees, alternatives, optionsOpen, empty,
         cleanupToRecheck: alternatives && (cleanupToRecheck ?? (hasWindowCleanupSelection(previousAlternatives) ? previousAlternatives : undefined)) }
       // Keep the expanded options mounted while refreshing a ready mainline preview.
       const showingOptions = adoption?.continueInIntegrationTarget && only && previousPreview?.canApply
       setIntegration(showingOptions ? { ...review, preview: previousPreview, alternatives: previousAlternatives ?? alternatives }
         : { ...review, opening })
-      if (!ids.length) return
-      const preview = await call<IntegrationPreview>('git.integration.preview', { runId: snapshot.id, routeIds: ids, ...(merge ? { merge } : {}),
+      const preview = await call<IntegrationPreview>('git.integration.preview', { runId: snapshot.id, routeIds: ids, ...(committedOnly && { committedOnly }), ...(merge ? { merge } : {}),
         ...(continuationResultId ? { continuationResultId } : {}), ...(continueInTarget ? { continueInTarget } : {}) },
         withRequestDeadline(signal, PREVIEW_REQUEST_TIMEOUT_MS))
       if (!isCurrent()) return
@@ -4533,30 +4986,18 @@ export function createComparisonWorkbench(React: ReactHost, {
       setIntegration({ ...review, preview })
     }
 
-    function cancelIntegrationRead(): void {
-      const controller = integrationRead.current
-      if (!controller) return
-      integrationRead.current = null
-      controller.abort()
-      setIntegrationReading(false)
-    }
-
     function readIntegrationTask(operation: (signal: AbortSignal, isCurrent: () => boolean) => Promise<void>,
       onError: (failure: unknown) => void): void {
       if (busy.current) return
       const controller = new AbortController()
       integrationRead.current = controller
-      setIntegrationReading(true)
       void mutate(async () => {
         const version = requestVersion.current
         const isCurrent = () => !controller.signal.aborted && projectMounted.current && version === requestVersion.current
         try { await operation(controller.signal, isCurrent) }
         catch (failure) { if (isCurrent()) onError(failure) }
         finally {
-          if (integrationRead.current === controller) {
-            integrationRead.current = null
-            setIntegrationReading(false)
-          }
+          if (integrationRead.current === controller) integrationRead.current = null
         }
       }, undefined, controller.signal)
     }
@@ -4580,7 +5021,7 @@ export function createComparisonWorkbench(React: ReactHost, {
           ])
           if (!isCurrent()) return
           if (updated.id !== runId || (standalone ? updated.entry !== 'standalone' : updated.sourceSessionId !== sourceSessionId)) {
-            throw new Error('宿主返回了不同的对比记录。')
+            throw new Error('返回的对比记录不一致，请重试。')
           }
           const selected = route && updated.routes.find(candidate => candidate.id === route.id)
           if (route && (!selected || !sameIntegrationCheckout(route, selected) ||
@@ -4634,13 +5075,9 @@ export function createComparisonWorkbench(React: ReactHost, {
               review = { ...review, continueInTarget: true, continuationResultId: integrationContinuationResult(review, snapshot, candidates) }
             }
           } else {
-            const ids = uniqueIntegrationIds(pendingIntegrationRoutes(snapshot, candidates, readGit))
-            if (!ids.length) {
-              setIntegration({...review, empty: true})
-              return
-            }
+            const ids = opening.preserveSelection ? review.ids : uniqueIntegrationIds(pendingIntegrationRoutes(snapshot, candidates, readGit))
             // The candidate list is ready. A preview failure should still let the user adjust it.
-            review = { ...review, ids, opening: undefined }
+            review = { ...review, ids, opening: undefined, empty: !ids.length }
           }
         }
         await loadIntegration(review, snapshot, signal, isCurrent)
@@ -4665,10 +5102,24 @@ export function createComparisonWorkbench(React: ReactHost, {
       }, { disabled: working, className: mp('button') + ' ' + mp('popover-action'), ...props })
     }
 
+    function actionMenu(label: string, hint: string, items: any[], compact = true) {
+      if (!items.length) return null
+      return h('details', {className: cls('more-tools') + ' ' + cls('window-menu'), onToggle: (event: any) => {
+        const menu = event.currentTarget as HTMLDetailsElement
+        if (menu.open) {
+          if (windowMenu.current && windowMenu.current !== menu) windowMenu.current.open = false
+          windowMenu.current = menu
+        } else if (windowMenu.current === menu) windowMenu.current = null
+      }}, h('summary', {className: mp('button') + ' ' + (compact ? cls('action-toggle') : mp('button--icon')),
+        'aria-label': label, title: hint},
+        toolIcon(compact ? 'm6 9 6 6 6-6' : 'M5 12h.01M12 12h.01M19 12h.01')),
+      h('div', {className: mp('popover')}, ...items))
+    }
+
     function singleMergeButton(route: ComparisonRoute, actionButton = button): any {
-      const hint = '预览此窗口的已提交改动'
-      return singleMergeRoutes.includes(route) && actionButton(mergeThisWindow(), () => openIntegration(route), {
-        disabled: working, 'aria-label': mergeThisWindow() + ' · ' + route.title,
+      const hint = '检查此窗口的改动并预览可合入的提交'
+      return singleMergeRoutes.includes(route) && actionButton(mergeLabel, () => openIntegration(route), {
+        disabled: working, 'aria-label': mergeLabel + ' · ' + route.title,
         title: hint, 'aria-description': hint,
       })
     }
@@ -4682,7 +5133,7 @@ export function createComparisonWorkbench(React: ReactHost, {
 
     function applyIntegrationNow(): void {
       const current = integration
-      if (!current || current.cleanupToRecheck || busy.current) return
+      if (!current || current.checkoutBranch || current.cleanupToRecheck || busy.current) return
       void mutate(() => applyIntegrationReview(current), failure => setIntegration({ ...current, error: errorText(failure) }))
     }
 
@@ -4696,7 +5147,7 @@ export function createComparisonWorkbench(React: ReactHost, {
       setApplyingIntegration(true)
       try {
         result = await call<IntegrationApplyResult>('git.integration.apply',
-          { runId, routeIds: current.ids, fingerprint, ...(current.merge ? { merge: current.merge } : {}),
+          { runId, routeIds: current.ids, fingerprint, ...(current.committedOnly && { committedOnly: true }), ...(current.merge ? { merge: current.merge } : {}),
             ...(current.continueInTarget ? { continueInTarget: true } : {}),
             ...(!current.continueInTarget && current.adoptionDecisionId && { adoptionDecisionId: current.adoptionDecisionId }),
             ...(current.continuationResultId ? { continuationResultId: current.continuationResultId } : {}) })
@@ -4735,7 +5186,7 @@ export function createComparisonWorkbench(React: ReactHost, {
       if (current.adoptionDecisionId && result.receipt) {
         const plan = currentAdoptionCleanup()
         if (plan && plan.decisionId === current.adoptionDecisionId && plan.mergeFingerprint === fingerprint) {
-          rememberAdoptionCleanup({ ...plan, integrationId: result.receipt.id })
+          rememberAdoptionCleanup({ ...plan, awaitingMerge: undefined, integrationId: result.receipt.id })
         }
       }
       let completed: IntegrationReview = { ...current, result }
@@ -4753,10 +5204,16 @@ export function createComparisonWorkbench(React: ReactHost, {
       const updated = refreshed ?? await readWorkbenchAfterGit()
       if (updated) setRun(updated)
       if (continueRequested) {
-        if (result.receipt && current.deleteMergedWorktrees) continuationCleanup.current.add(result.receipt.id)
+        if (result.receipt && current.deleteMergedWorktrees) continuationCleanup.current.set(result.receipt.id, Boolean(current.deleteMergedBranch))
         const liveRun = updated ?? confirmedRun
         if (result.receipt && canRecoverMergeContinuationForRun(result.receipt, liveRun)) await continueIntegrationNow(completed, undefined, liveRun)
         else setIntegration({ ...completed, continuationError: 'Git 已合入，暂时无法确认对话接续。请核对合入回执。' })
+      }
+      // Close only a fully acknowledged adoption. Keep partial results and recovery actions visible.
+      if (current.adoptionDecisionId && !currentAdoptionCleanup()) {
+        setIntegration(active => active && active.adoptionDecisionId === current.adoptionDecisionId && active.result?.receipt &&
+          !active.result.warning && !active.error && !active.continuationError && !active.alternatives?.error &&
+          !active.cleanup?.kept.length && (!continueRequested || active.continuationCompleted) ? null : active)
       }
     }
 
@@ -4780,7 +5237,7 @@ export function createComparisonWorkbench(React: ReactHost, {
           { runId, integrationId: receipt.id, items })
         if (!Array.isArray(results) || results.length !== items.length ||
             !items.every(item => results.some(outcome => outcome.routeId === item.routeId && typeof outcome.directoryRemoved === 'boolean'))) {
-          throw new Error('宿主未返回完整的清理结果。')
+          throw new Error('清理结果不完整，请重新核对。')
         }
         invalidateGitStatus()
         setGroupRevision(previous => previous + 1)
@@ -4795,13 +5252,40 @@ export function createComparisonWorkbench(React: ReactHost, {
       const receipt = review.result?.receipt
       try {
         if (!receipt) throw new Error('未取得合入回执。')
-        const cleanup = await call<MergedWorktreeCleanup>('git.integration.cleanup', { runId, integrationId: receipt.id })
-        continuationCleanup.current.delete(receipt.id)
+        if (directWorktreeCleanupOnly && review.deleteMergedBranch && review.continuationCompleted) {
+          const job = await call<AdoptionCleanupJob>('git.integration.cleanup',
+            {runId, integrationId:receipt.id, deleteSourceBranch:true, followup:'start'})
+          if (job.integrationId !== receipt.id || !job.token) throw new Error('清理状态待核对。')
+          continuationCleanup.current.delete(receipt.id)
+          const plan = currentAdoptionCleanup()
+          if (plan?.deleteSourceBranch && (plan.integrationId === receipt.id || (plan.mergeFingerprint && plan.mergeFingerprint === receipt.fingerprint)))
+            rememberAdoptionCleanup({...plan, deleteSourceBranch:undefined})
+          await refreshWorkbenchAfterGit()
+          if (!review.result?.warning && !review.alternatives?.error && !currentAdoptionCleanup()?.operations.length) {
+            setIntegration(null)
+            setResultNotice({text:'已采纳并回到主线', temporary:true})
+          } else setIntegration({...review,showFullReceipt:true,deleteMergedBranch:false,deleteMergedWorktrees:false})
+          return
+        }
+        const cleanup = await call<MergedWorktreeCleanup>('git.integration.cleanup', { runId, integrationId: receipt.id,
+          ...(review.deleteMergedBranch && {deleteSourceBranch: true}) })
+        if (!cleanup.kept.length) {
+          continuationCleanup.current.delete(receipt.id)
+          const pending = currentAdoptionCleanup()
+          if (review.deleteMergedBranch && pending?.deleteSourceBranch &&
+              (pending.integrationId === receipt.id || pending.mergeFingerprint === receipt.fingerprint)) {
+            rememberAdoptionCleanup({ ...pending, deleteSourceBranch: undefined })
+          }
+        }
         setIntegration({ ...review, cleanup })
       } catch (failure) {
         setIntegration({ ...review, error: `Git 已合入，工作树清理结果待核对。${errorText(failure)}` })
       }
       await refreshWorkbenchAfterGit()
+      if (review.deleteMergedBranch && receipt && !currentAdoptionCleanup()) {
+        setIntegration(active => active && active.result?.receipt?.id === receipt.id && active.cleanup &&
+          !active.cleanup.kept.length && !active.error && !active.alternatives?.error && !active.result?.warning ? null : active)
+      }
     }
 
     async function continueIntegrationNow(review: IntegrationReview, confirmedHead?: string, confirmedRun = currentRun ?? undefined): Promise<boolean> {
@@ -4809,10 +5293,17 @@ export function createComparisonWorkbench(React: ReactHost, {
       if (!receipt || !canRecoverMergeContinuationForRun(receipt, confirmedRun)) return false
       try {
         const continued = await continueToMergeTarget(receipt, confirmedHead)
+        if (review.keepWorktreesOnRetry) {
+          continuationCleanup.current.delete(receipt.id)
+          const pending = currentAdoptionCleanup()
+          if (pending && adoptionRecoveryReceipt(pending, continued.run)?.id === receipt.id) rememberAdoptionCleanup()
+          setIntegration(null)
+          return true
+        }
         if (review.result && 'sources' in receipt && (review.deleteMergedWorktrees || hasWindowCleanupSelection(review.alternatives))) {
           const updatedReceipt = continued.run.integrations?.find(record => record.id === receipt.id) ?? receipt
           let completed: IntegrationReview = { ...review, result: { ...review.result, receipt: updatedReceipt },
-            continuationCompleted: true, continuationError: undefined, continuationHead: undefined }
+            continuationCompleted: true, continuationError: undefined, continuationHead: undefined, continuationHeadMatched: false }
           setIntegration(completed)
           if (review.continueInTarget && hasWindowCleanupSelection(review.alternatives)) {
             completed = await cleanupIntegrationAlternatives(completed)
@@ -4823,10 +5314,8 @@ export function createComparisonWorkbench(React: ReactHost, {
         } else setIntegration(null)
         return true
       } catch (failure) {
-        const outcome = 'sources' in receipt && receipt.continueInTarget && receipt.sources.every(source => source.included)
-          ? '已确认提交在主线。' : 'Git 已合入，'
-        setIntegration({ ...review, continuationHead: undefined,
-          continuationError: `${outcome}对话接续未完成。${review.deleteMergedWorktrees ? '接续成功后再清理工作树。' : ''}${errorText(failure)}` })
+        setIntegration({ ...review, continuationHead: undefined, continuationHeadMatched: false,
+          continuationError: `对话接续未完成。${errorText(failure)}` })
         return false
       }
     }
@@ -4946,7 +5435,7 @@ export function createComparisonWorkbench(React: ReactHost, {
       const selectedForCleanup = removable.filter(item => cleanup.selectedIds.includes(cleanupItemId(item)))
       const close = () => {
         if (busy.current && !cleanupPreviewRead.current) return
-        cancelCleanupPreviewRead()
+        cancelPreview(cleanupPreviewRead)
         setCleanup(null)
         setPurging(null)
         cleanup.projectTarget?.restoreList(false)
@@ -4961,21 +5450,21 @@ export function createComparisonWorkbench(React: ReactHost, {
         const reason = cleanup.error || item?.reason
         const canDeleteBranch = Boolean(projectBranchDeletionFingerprint(cleanup, item))
         const deleteBranch = canDeleteBranch && cleanup.deleteLocalBranch === true
-        const confirmLabel = deleteBranch ? '永久删除目录及分支'
+        const confirmLabel = deleteBranch ? '永久删除工作树和本地分支'
           : directoryOnly ? '永久删除工作树目录' : '永久删除工作树'
         return h(SelectionDialog, { title, onClose: close }, h('section', {
           className: cls('dialog-frame') + ' ' + cls('worktree-delete-dialog'), 'aria-label': '清理预览',
         },
-          h('header', { className: cls('dialog-header') }, h('h2', { ref: cleanupHeading, tabIndex: -1 }, title)),
+          dialogHeading(h, 'cleanup', title, close, working, { ref: cleanupHeading, tabIndex: -1 }),
           h('div', { className: cls('dialog-body') },
             h('div', { className: cls('worktree-delete-target') },
               (item?.branch || item?.title) && h('code', { className: cls('worktree-delete-name') }, item?.branch || item?.title),
               h('code', { className: cls('worktree-delete-path') }, directory),
               item && (item.files > 0 || item.bytes > 0) && h('small', null, `${item.files} 个文件 · ${directorySize(item.bytes)}`)),
             removable.length > 0 && h('p', { className: cls('muted') }, deleteBranch
-              ? '将先永久删除工作树目录，成功后再删除本地分支。聊天记录和原项目会保留。'
-              : directoryOnly && item?.sessionId ? '所选目录将被永久删除。Git 分支、聊天记录和原项目会保留。继续会话时会重建工作树。'
-                : '所选目录将被永久删除。Git 分支、聊天记录和原项目会保留。',
+              ? '将永久删除工作树；勾选分支后，再删除本地分支。聊天记录和项目目录会保留。'
+              : directoryOnly && item?.sessionId ? '所选目录将被永久删除。Git 分支、聊天记录和项目目录会保留；继续会话时会重建工作树。'
+                : '所选目录将被永久删除。Git 分支、聊天记录和项目目录会保留。',
               archives > 0 && ` ${archives} 个关联会话会归档。`),
             canDeleteBranch && h('label', { className: cls('cleanup-option') },
               h('input', { type: 'checkbox', 'aria-label': '同时删除本地分支', checked: deleteBranch, disabled: working,
@@ -4999,12 +5488,16 @@ export function createComparisonWorkbench(React: ReactHost, {
         titleCounts.set(routeTitle, (titleCounts.get(routeTitle) ?? 0) + 1)
         return { item, routeTitle }
       })
-      return h(SelectionDialog, { title, onClose: close }, h('section', { className: cls('dialog-frame'), 'aria-label': '清理预览' },
-        h('header', { className: cls('dialog-header') }, h('h2', { ref: cleanupHeading, tabIndex: -1 }, title)),
+      return h(SelectionDialog, { title, onClose: close }, h('section', { className: cls('dialog-frame'), 'data-form': 'cleanup', 'aria-label': '清理预览' },
+        dialogHeading(h, 'cleanup', title, close, working, { ref: cleanupHeading, tabIndex: -1 }),
         h('div', { className: cls('dialog-body') },
-        removable.length > 0 && h('p', { className: cls('muted') }, '勾选要永久删除的工作树。聊天记录、Git 分支和原项目目录保留。'),
+        removable.length > 0 && h('p', { className: cls('muted') }, '勾选要永久删除的工作树。聊天记录、Git 分支和项目目录保留。'),
         cleanup.loading ? h('p', { role: 'status' }, '正在核对工作树…')
-          : entries.length ? h('ul', { className: cls('cleanup-list') }, ...entries.map(({ item, routeTitle }) => {
+          : entries.length ? h('section', { className: cls('cleanup-files') },
+            h('div', {className: cls('section-caption')},
+              h('strong', null, `可删除 ${removable.length} / ${entries.length}`),
+              h('span', {role: 'status'}, `已选 ${selectedForCleanup.length} 项 · ${directorySize(bytes)}`)),
+            h('ul', { className: cls('cleanup-list') }, ...entries.map(({ item, routeTitle }) => {
           const duplicateTitle = (titleCounts.get(routeTitle) ?? 0) > 1
           const directory = directWorktreeCleanupOnly ? item.quarantinePath ?? item.path : item.path
           const actionTitle = item.worktreeId || duplicateTitle ? `${routeTitle} · ${item.path}` : routeTitle
@@ -5031,7 +5524,9 @@ export function createComparisonWorkbench(React: ReactHost, {
               }), h('strong', null, routeTitle)) : h('strong', null, routeTitle),
               h('span', { className: item.canRemove ? cls('cleanup-ready') : cls('muted') },
                 item.canRemove ? '可删除' : status),
-              item.dirty && h('span', { className: cls('muted') }, '含未提交改动')),
+              item.dirty && h('span', { className: cls('muted') }, '含未提交改动'),
+              showSize && h('span', {className: cls('cleanup-size')}, directorySize(item.bytes))),
+            !item.canRemove && idleRelease(item, () => {void openCleanupPreview(cleanup.projectCwd, cleanup.routeIds)}),
             duplicateTitle && directory && h('code', { className: cls('dialog-path') }, directory),
             archives > 0 && h('p', { className: cls('muted') }, `删除目录时会归档 ${archives} 个关联会话。`),
             (showPathInDetails || showSize || item.branch) && h('details', { className: cls('cleanup-detail') },
@@ -5046,8 +5541,8 @@ export function createComparisonWorkbench(React: ReactHost, {
               canPurge && button(item.purgePending ? '继续永久删除' : '永久删除…', () => setPurging({ item, deleteBranch: false }), { disabled: working || !item.fingerprint,
                 'aria-label': '永久删除 ' + actionTitle + ' 的目录' })),
             purging?.item === item && h('div', { className: cls('purge-confirm'), role: 'group', 'aria-label': '确认永久删除 ' + actionTitle },
-              h('p', null, directWorktreeCleanupOnly ? '将继续永久删除剩余文件。聊天记录、Git 分支和原项目目录保留。'
-                : item.purgePending ? '将继续永久删除剩余文件。目录已不完整，无法恢复。' : '永久删除这棵工作树及未合入的文件，无法恢复。聊天记录和已合入主线的成果保留。'),
+              h('p', null, directWorktreeCleanupOnly ? '将继续永久删除剩余文件。聊天记录、Git 分支和项目目录保留。'
+                : item.purgePending ? '将继续永久删除剩余文件。目录已不完整，无法恢复。' : '永久删除这棵工作树及未合入的文件，无法恢复。聊天记录和已合入主线的成果会保留。'),
               !directWorktreeCleanupOnly && item.quarantinePath && h('code', null, item.quarantinePath),
               item.branch && (!directWorktreeCleanupOnly && item.canDeleteBranch && item.branchFingerprint
                 ? h('label', { className: cls('cleanup-option') }, h('input', { type: 'checkbox', checked: purging.deleteBranch, disabled: working,
@@ -5057,7 +5552,7 @@ export function createComparisonWorkbench(React: ReactHost, {
               h('div', { className: mp('actions') },
                 button('取消', () => setPurging(null), { disabled: working }),
                 dangerButton('确认永久删除', () => changeRecycledRoute(item, true), working))))
-        })) : !cleanup.error && h('p', { className: cls('muted') }, cleanup.projectCwd ? '此项目暂无待清理的工作树。' : '此工作台没有可清理的工作树。'),
+        }))) : !cleanup.error && h('p', { className: cls('muted') }, cleanup.projectCwd ? '此项目暂无待清理的工作树。' : '此工作台没有可清理的工作树。'),
         !cleanup.error && resultStatus && h('p', { className: cls('cleanup-summary'), role: 'status' }, resultStatus),
         cleanup.error && h('p', { role: 'alert', className: mp('alert') }, cleanup.error)),
         h('footer', { className: cls('dialog-footer') },
@@ -5065,7 +5560,7 @@ export function createComparisonWorkbench(React: ReactHost, {
           cleanup.error && !cleanup.projectTarget &&
             dialogButton('重新核对', () => { void openCleanupPreview(cleanup.projectCwd, cleanup.routeIds) }, working),
           removable.length > 0 && dangerButton(cleanup.deleting ? '正在删除…' : selectedForCleanup.length
-            ? `永久删除 ${selectedForCleanup.length} 棵工作树 · ${directorySize(bytes)}` : '永久删除所选工作树',
+            ? `永久删除 ${selectedForCleanup.length} 个目录` : '永久删除所选工作树目录',
             () => deleteSelectedWorktrees(cleanup), working || selectedForCleanup.length === 0)),
       ))
     }
@@ -5074,7 +5569,7 @@ export function createComparisonWorkbench(React: ReactHost, {
       if (!adopted && !mainlineSelected) return
       void mutate(async () => {
         const value = await call<{ run: ComparisonRun; sessionId: string }>('unselect', { runId })
-        if (value.run.id !== runId) throw new Error('宿主返回了不同的对比记录。')
+        if (value.run.id !== runId) throw new Error('返回的对比记录不一致，请重试。')
         setRun(value.run)
         setApplication(null)
         setAdopting(null)
@@ -5115,10 +5610,40 @@ export function createComparisonWorkbench(React: ReactHost, {
     const singleMergeRoutes = integrationCandidates()
     const mergeableRoutes = pendingIntegrationRoutes(currentRun, singleMergeRoutes)
     const allMergeIds = uniqueIntegrationIds(mergeableRoutes)
-    const canPreviewIntegration = integrationCandidates(currentRun, gitFor, true).length > 0
+    const canPreviewIntegration = !workbenchReadOnly && integrationCandidates(currentRun, gitFor, true).length > 0
     const batchNotice = currentRun && (['waiting_source', 'waiting_layout', 'preparing', 'needs_attention', 'cancelled'].includes(currentRun.phase)
       || currentRun.error || currentRun.contextPartial || attachmentProgress
       || currentRun.routes.some((route) => route.phase === 'needs-attachments'))
+
+    function newWorkbenchButton() {
+      return button('新建工作台', () => {
+        if (standalone) switchRun('')
+        else void startTaskWorkbench(false)
+      }, { disabled: working || broadcasting })
+    }
+
+    function recoveryAction(run: ComparisonRun) {
+      if (workbenchReadOnly || run.preparationCancelRequested) return null
+      if (run.dismissedAt) return null
+      if (run.phase === 'cancelled') return newWorkbenchButton()
+      if (run.phase !== 'needs_attention') return null
+      // Before the source snapshot, retry the run. After it, retry requires a route ID.
+      if (run.sourceAtSeq === undefined || (run.restoration && !run.routes[0]?.cwd)) {
+        return button(standalone || run.restoration ? '重新准备窗口' : '从当前进度重新准备',
+          () => mutate(async () => applyRunIfCurrent(run.id, await call('retry', {runId: run.id}))),
+          { disabled: working, className: mp('button') + ' ' + mp('button--primary') })
+      }
+      const candidates = openRoutes.filter(route => !route.releasedWorktree && !route.purgedAt &&
+        route !== nativeMainlineRoute && (retryable.has(route.phase) || route.phase === 'pending'))
+      const retry = candidates.find(route => !run.nativeWorkbench || !route.cwd)
+      if (retry) {
+        if (tab === 'conversation' && !historicalPane && (layout !== 'single' || activePaneId === retry.id)) return null
+        return retryRoute(retry, button, true)
+      }
+      const target = candidates[0] ?? openRoutes.find(route => route.cwd && !route.releasedWorktree && route.error)
+      if (target) return button('查看对话', () => openRoute(target, true), {disabled: working, title: target.title})
+      return newWorkbenchButton()
+    }
 
     function standaloneEmpty(): any {
       if (runId) return h('div', { className: mp('empty'), role: 'status' }, pollError ? '对比暂不可用' : '读取对比…')
@@ -5129,11 +5654,14 @@ export function createComparisonWorkbench(React: ReactHost, {
         if (!groups) return h('div', { className: mp('empty'), role: 'status' }, '读取工作台…')
       }
       return h('div', { className: mp('empty') },
-        checkingWorkspace || working || (!error && !prepare) ? h('span', { role: 'status' }, '准备窗口…')
+        checkingWorkspace || working || (!error && !prepare) ? h('span', { role: 'status', className: cls('window-loading') }, '准备窗口…')
           : prepare?.workspaceRequired || !prepare?.source.cwd
             ? (prepare?.source.cwd ? button('使用此目录', () => selectProject(prepare.source.cwd, true), { title: prepare.source.cwd },
               '使用此目录 · ' + prepare.source.cwd) : h('span', null, '请在顶部选择项目'))
-            : !gitSetup && (error || prepare.worktreeError ? button('重试打开窗口', () => prepareWorkspace(prepare.source.cwd))
+            : !gitSetup && (error || prepare.worktreeError ? h('div', null,
+                button('重试打开窗口', () => prepareWorkspace(prepare.source.cwd)),
+                worktrees.readOnlyStandalone && prepare.nativeWorkbench && prepare.worktreeError &&
+                  button('只读多窗对话', () => { void startStandalone({cwd: prepare.source.cwd, layout: 'dual', nativeWorkbench: true, chatOnly: true}) }))
               : prepare.nativeWorkbench && button('打开多窗口', () => {
                 const preferences = comparisonPreferences(prepare.settings)
                 const preferred = startupLayout(preferences.defaultLayout)
@@ -5224,233 +5752,6 @@ export function createComparisonWorkbench(React: ReactHost, {
       )
     }
 
-    function presetSlotFields(slot: ComparisonSlot, index: number, change: (change: Partial<ComparisonSlot>) => void): any {
-      const number = index + 1
-      const selectedModel = modelKey(slot.model)
-      const modelAvailable = availableModels.some((model) => modelKey(model) === selectedModel)
-      const field = (label: string, control: any, wide = false) =>
-        h('label', { className: wide ? cls('settings-wide') : undefined }, label, control)
-      return h('fieldset', { className: cls('slot'), key: number, disabled: working },
-        h('legend', null, `外援 ${number}`),
-        field('名称', input(`窗口 ${number} 名称`, slot.title, (title) => change({ title }), { required: true })),
-        field('模型', select(`窗口 ${number} 模型`, modelAvailable ? selectedModel : '', (value) => {
-          const model = availableModels.find((entry) => modelKey(entry) === value)
-          if (model) change({ model })
-        }, [option('', slot.model.model ? modelLabel(slot.model) + ' · 不可用' : '选择模型', true),
-          ...availableModels.map((model) => option(modelKey(model), model.name ? `${model.name} · ${modelLabel(model)}` : modelLabel(model)))], working)),
-        field('分工（可选）', input(`窗口 ${number} 分工`, slot.instruction, (instruction) => change({ instruction })), true),
-        !modelAvailable && slot.model.model && h('small', { className: cls('slot-note') }, '启动前请选择可用模型。'))
-    }
-
-    function settingsPanel(draft: ComparisonSettings): any {
-      const preferences = comparisonPreferences(draft, true)
-      const worktree = preferences.worktree
-      const edited = draft.presets.find((preset) => preset.id === editedPresetId)
-      const taskPreset = draft.presets.find(preset => preset.id === preferences.taskPresetId)
-      const presetOptions = draft.presets.map((preset) => option(preset.id, preset.name || '未命名预设'))
-      const settingsTabs: [SettingsPage, string][] = [['workbench', '窗口与模型'], ['agent', 'Agent 发起'], ['worktree', '工作树与分支']]
-      if (onWeb && webSettingsInWorkbench) settingsTabs.push(['web', '网页对话'])
-      function button(label: string, onClick: () => void, props: Record<string, unknown> = {}, content: any = label): any {
-        const primary = String(props.className ?? '').includes(mp('button--primary'))
-        return Button ? h(Button, { type: 'button', size: 'sm', variant: primary ? 'primary' : 'ghost', onClick,
-          ...props, className: cls('settings-button') }, content)
-          : h('button', { type: 'button', onClick, className: mp('button'), ...props }, content)
-      }
-      function worktreeChange(value: Partial<typeof worktree>): void {
-        setSettingsDraft((previous) => previous && { ...previous, worktree: { ...comparisonPreferences(previous).worktree, ...value } })
-        setSettingsError('')
-      }
-      function directoryField(label: string, path: string, update: (path: string) => void): any {
-        return h('div', { className: cls('settings-directory') },
-          h('label', null, label, input(label, path, (value) => { setDirectoryCheck(null); update(value) },
-            { disabled: working, autoComplete: 'off', spellCheck: false })),
-          h('div', { className: mp('actions') },
-            directoryPicker?.() && button('选择目录', () => chooseDirectory((value) => {
-              update(value)
-              checkSettingsDirectory(label, value, update)
-            }, true), { disabled: working, 'aria-label': `选择${label}` }),
-            directoryCheck?.label === label && directoryCheck.path === path && h('span', { role: 'status' }, '目录可用')))
-      }
-      function row(label: string, control: any, note?: string): any {
-        return h('label', { className: cls('settings-row') }, h('span', null, label,
-          note && h('small', { className: cls('settings-note') }, note)), control)
-      }
-      function checkbox(label: string, checked: boolean, change: (checked: boolean) => void): any {
-        return h('label', { className: cls('check') }, h('input', { type: 'checkbox', checked, disabled: working,
-          onChange: (event: any) => change(event.currentTarget.checked) }), label)
-      }
-      function section(title: string | { label: string; action: any }, ...fields: any[]): any {
-        const label = typeof title === 'string' ? title : title.label
-        const heading = h('h3', { className: cls('settings-section-title') }, label)
-        return h('section', { className: cls('settings-section'), 'aria-label': label },
-          typeof title === 'string' ? heading : h('div', { className: cls('settings-section-heading') }, heading, title.action),
-          h('div', { className: cls('settings-group') }, ...fields))
-      }
-
-      function workbenchSettings(): any {
-        const modelCount = PRESETS.find(preset => preset.id === settingsLayout)!.count
-        return [
-          section('新建工作台',
-            !explicitWorkbenchActions && row('打开工作台时',
-              select('打开工作台时', preferences.startupBehavior,
-                value => patchSettings({ startupBehavior: value as ComparisonSettings['startupBehavior'] }),
-                [option('preset', '新建工作台'), option('resume', '回到上次的工作台')], working)),
-            row('首次使用的布局', select('首次使用的布局', startupLayout(preferences.defaultLayout),
-              value => patchSettings({ defaultLayout: value as LayoutPresetId }),
-              PRESETS.map(preset => option(preset.id, preset.label)), working),
-              '每个项目会记住上次使用的布局。')),
-          section('各布局的默认模型',
-            h('div', { className: cls('settings-model-controls') + ' ' + cls('settings-wide') },
-              h('div', { role: 'group', 'aria-label': '配置布局', className: mp('layout') }, ...PRESETS.map(preset =>
-                iconButton(`${preset.label}模型`, () => setSettingsLayout(preset.id), layoutIcon(h, preset.id), {
-                  key: preset.id, 'aria-pressed': settingsLayout === preset.id, disabled: working,
-                }))),
-              h('small', { className: cls('settings-note') }, '在聊天框选过的模型会按布局记住。')),
-            ...Array.from({ length: modelCount }, (_, index) => {
-              const model = preferences.layoutModels[settingsLayout]?.[index]
-              const label = `窗口 ${index + 1} 默认模型`
-              const key = model ? modelKey(model) : ''
-              const unavailable = model && !availableModels.some(entry => modelKey(entry) === key)
-              return h('div', { key: index }, row(`窗口 ${index + 1}`, select(label, key, value =>
-                changeLayoutModel(settingsLayout, index, availableModels.find(entry => modelKey(entry) === value) ?? null),
-                [option('', '留空'), ...(unavailable ? [option(key, modelLabel(model) + ' · 不可用', true)] : []),
-                  ...availableModels.map(entry => option(modelKey(entry), entry.name || modelLabel(entry)))], working)))
-            })),
-          presetSettings(),
-        ]
-      }
-
-      function agentSettings(): any {
-        return section('发起权限',
-            row('Agent 发起', select('Agent 发起', draft.automatic,
-              value => patchSettings({ automatic: value as ComparisonSettings['automatic'] }),
-              [option('manual', '仅手动'), option('explicit', '按明确要求'), option('proactive', '允许主动发起')], working),
-              '设置 Agent 何时可以替你打开外援窗口。'),
-            draft.automatic !== 'manual' && row('Agent 发起时',
-              select('Agent 发起时', preferences.agentAutoLayout === 'ask' ? 'ask' : 'direct',
-                value => patchSettings({ agentAutoLayout: value === 'direct' ? 'direct' : 'ask' }),
-                [option('ask', '先确认窗口数'), option('direct', '直接开始')], working)),
-            draft.automatic !== 'manual' && h('div', { className: cls('settings-linked') },
-              h('span', null, taskPreset ? `默认外援预设：${taskPreset.name}` : draft.automatic === 'proactive'
-                ? '允许主动发起前，请先选择默认外援预设。' : '发起时使用默认窗数。'),
-              button('配置外援预设', () => {
-                setSettingsPage('workbench')
-                setEditingTaskPreset(true)
-              }, { disabled: working })))
-      }
-
-      function presetSettings(): any {
-        const manage = button(editingTaskPreset ? '收起预设编辑' : draft.presets.length ? '管理预设' : '新建预设', () => {
-          if (!editingTaskPreset && !draft.presets.length) addPreset(draft)
-          setEditingTaskPreset(!editingTaskPreset)
-        }, { disabled: working, 'aria-expanded': editingTaskPreset })
-        return h('div', { className: cls('settings-preset-section'), ref: presetSettingsSection },
-          section({ label: '外援预设', action: manage },
-            row('默认外援预设', select('默认外援预设', preferences.taskPresetId,
-              taskPresetId => patchSettings({ taskPresetId, defaultPresetId: taskPresetId,
-                taskWindowCount: undefined }),
-              [option('', '使用默认窗数'), ...presetOptions], working)),
-            !taskPreset && row('首次打开的窗口数',
-              select('首次打开的窗口数', String(preferences.taskWindowCount),
-                value => patchSettings({ taskWindowCount: Number(value) }),
-                [2, 3, 4, 5, 6].map(count => option(String(count), `${count} 个，含主线`)), working)),
-            h('p', { className: cls('settings-note') + ' ' + cls('settings-wide') },
-              '从已有会话请外援时，原会话留在第一窗。手动打开会沿用上次选的窗数。')),
-          editingTaskPreset && section('预设编辑',
-            h('div', { className: cls('settings-preset-toolbar') },
-              edited && h('label', null, '编辑预设', select('编辑预设', edited.id, setEditedPresetId, presetOptions, working)),
-              button('新增预设', () => addPreset(draft), { disabled: working }),
-              edited && button('复制预设', () => addPreset(draft, edited), { disabled: working }),
-              edited && button('删除预设', () => deletePreset(draft, edited),
-                { disabled: working, title: '删除预设配置，保留已创建的会话' })),
-            edited && h('div', { className: cls('settings-preset') },
-              row('预设名称', input('预设名称', edited.name, name => patchPreset(edited.id, { name }), { disabled: working })),
-              row('窗口总数', select('预设窗口数量', String(edited.slots.length),
-                value => patchPreset(edited.id, { slots: Array.from({ length: Number(value) },
-                  (_, index) => edited.slots[index] ?? blankSlot(index, prepare?.source.model)) }),
-                [1, 2, 3, 4, 5].map(count => option(String(count), `${count + 1} 个，含主线`)), working)),
-              ...edited.slots.map((slot, index) => presetSlotFields(slot, index, change => patchPreset(edited.id,
-                { slots: edited.slots.map((entry, position) => index === position ? { ...entry, ...change } : entry) }))),
-              row('验收命令（可选）', input('预设验收命令', edited.testCommand ?? '',
-                value => patchPreset(edited.id, { testCommand: value }), { disabled: working })))))
-      }
-
-      function worktreeSettings(): any {
-        const prefix = worktree.branchPrefix.trim()
-        const example = prefix && prefix + (prefix.endsWith('/') ? '' : '-') + '5f8a2c-1'
-        return [
-          section('存放位置',
-            row('工作树位置', select('工作树位置', worktree.location,
-              value => worktreeChange({ location: value as typeof worktree.location }),
-              [option('managed', '插件管理目录'), option('adjacent', '项目同级目录'), option('custom', '自定义目录')], working)),
-            worktree.location === 'custom' && directoryField('工作树目录', worktree.directory ?? '',
-              directory => worktreeChange({ directory })),
-            h('p', { className: cls('settings-note') },
-              '位置和命名用于新建工作台，已有工作台继续沿用原配置。')),
-          section('命名规则',
-            row('Git 分支前缀', input('Git 分支前缀', worktree.branchPrefix,
-              branchPrefix => worktreeChange({ branchPrefix }), { disabled: working, spellCheck: false })),
-            example && h('small', { className: cls('settings-note') }, '分支名示例 ', h('code', null, example)),
-            h('details', { open: worktreeNamingOpen, className: cls('settings-wide'),
-              onToggle: (event: any) => setWorktreeNamingOpen(event.currentTarget.open) },
-              h('summary', null, '自定义命名'),
-              row('目录名称模板', input('目录名称模板', worktree.nameTemplate,
-                nameTemplate => worktreeChange({ nameTemplate }), { disabled: working, spellCheck: false }),
-                '{project}、{window}、{date}。自动追加唯一后缀。')),
-            h('div', { className: cls('settings-wide') },
-              button('恢复默认', () => { patchSettings({ worktree: { ...defaultWorktreePreferences } }); setDirectoryCheck(null) },
-                { disabled: working }))),
-          ...(!explicitWorkbenchActions ? collaborationSettings() : []),
-        ]
-      }
-
-      function collaborationSettings(): any {
-        return [
-          !keepOtherWindowsOnAdoption && section('采纳结果后',
-            h('div', { className: cls('settings-checks') + ' ' + cls('settings-wide') },
-              checkbox('采纳后取消其他窗口的待发广播', draft.stopOthersOnSelect, stopOthersOnSelect => patchSettings({ stopOthersOnSelect }))),
-            h('small', { className: cls('settings-note') + ' ' + cls('settings-wide') }, '已开始的轮次会继续运行。')),
-          section('工作树清理',
-            checkbox('完成后提醒清理未采纳的工作树', preferences.remindWorktreeCleanup, remindWorktreeCleanup => patchSettings({ remindWorktreeCleanup })),
-            h('small', { className: cls('settings-note') + ' ' + cls('settings-wide') },
-              '未采纳的工作树默认保留，删除前需确认。')),
-        ]
-      }
-
-      const pages = {
-        workbench: workbenchSettings,
-        agent: agentSettings,
-        worktree: worktreeSettings,
-        web: () => section('常用网站', h('div', { className: cls('settings-wide') },
-          h(WebChatSitesEditor, { value: settingsSites, onChange: (sites: WebChatSite[]) => {
-            setSettingsSites(sites)
-            setWebsiteError('')
-            setDiscardSettings(false)
-          } }))),
-      }
-      const websitePage = settingsPage === 'web'
-      const saveError = websitePage ? websiteError : settingsError
-      return h(SettingsOverlay, { onClose: closeSettings },
-      h('section', { className: cls('settings'), 'aria-label': '对比设置' },
-        h('header', { className: cls('settings-heading') }, h('h2', null, '请外援设置'),
-          iconButton('关闭设置', closeSettings, toolIcon('m6 6 12 12M18 6 6 18'), { disabled: working })),
-        h('div', { className: cls('settings-body') },
-          h('nav', { className: cls('settings-navigation'), 'aria-label': '设置分类' },
-            ...settingsTabs.map(([id, label]) => button(label, () => { setSettingsPage(id); setDiscardSettings(false) }, {
-              key: id, disabled: working, 'aria-current': settingsPage === id ? 'page' : undefined,
-            }))),
-          h('div', { key: settingsPage, className: cls('settings-fields') }, pages[settingsPage]())),
-        h('div', { className: cls('settings-actions') },
-          saveError && h('span', { className: mp('alert'), role: 'alert' }, saveError),
-          discardSettings && h('span', { role: 'alert' }, '有未保存的修改。'),
-          discardSettings ? button('放弃修改', () => setSettingsDraft(null), { disabled: working })
-            : button('取消', closeSettings, { disabled: working }),
-          discardSettings && button('继续编辑', () => setDiscardSettings(false), { disabled: working }),
-          button(websitePage ? '保存网站' : working ? '保存中…' : '保存设置',
-            () => websitePage ? saveWebsiteSettings(draft) : saveSettings(draft),
-            { disabled: working, className: mp('button') + ' ' + mp('button--primary') }))))
-    }
-
     function paneViewButton(id: string, title: string): any {
       if (!currentRun || (focusedView ? otherPaneCount === 0 : expandedPaneCount <= 1)) return null
       const label = focusedView ? '还原窗口' : '最大化窗口'
@@ -5481,6 +5782,7 @@ export function createComparisonWorkbench(React: ReactHost, {
     }
 
     function mainlinePane(): any {
+      const context = paneContext(mainlineId)
       return h('article', { key: mainlineId, 'aria-label': mainlineLabel(), tabIndex: -1,
         className: mp('pane'), hidden: Boolean(currentRun && layout === 'single' && activePaneId !== mainlineId),
         ...paneInteraction(mainlineId, () => setFocused(mainlineId)),
@@ -5495,9 +5797,10 @@ export function createComparisonWorkbench(React: ReactHost, {
           readOptions: currentRun ? readProjectWorktrees : undefined, readOptionsScope: currentRun?.id,
           onCreate: currentRun && !workbenchReadOnly && !currentRun.dismissedAt ? createProjectWorktree : undefined,
           onDelete: currentRun && !workbenchReadOnly ? previewWorktreeDeletion : undefined,
-          unconfirmed: mainline?.phase === 'unavailable', onSettings: () => openSettings('worktree') }),
+          onChanges: context?.onChanges, onReview: context?.onReview, unconfirmed: mainline?.phase === 'unavailable', onSettings: () => openSettings('worktree') }),
         h('div', { className: cls('pane-actions') },
           sourceStatus && h('span', { role: 'status', className: cls('pane-status'), 'data-phase': sourcePhase }, sourceStatus),
+          context?.menu(),
           h(ChildTasks, { tasks: mainline?.children ?? prepare?.source.children ?? [], known: mainline?.childrenKnown ?? prepare?.source.childrenKnown }),
           paneViewButton(mainlineId, mainlineLabel()))),
       tab === 'conversation' && (resultStatus || taskCleanupRetry) && h('p', { className: cls('mainline-notice'), role: 'status' }, resultStatus || '采纳的结果已带回主线，未选窗口尚未删完。',
@@ -5505,15 +5808,19 @@ export function createComparisonWorkbench(React: ReactHost, {
       tab === 'conversation' && applicationStatus(sourceSessionId),
       h('div', { className: mp('conversation') },
         h(NativeConversation, { sessionId: sourceSessionId, SessionProvider, renderFactorySlot, nativeLinkSidebar,
-          fallback: button('打开原对话', onExit), historyOnly: workbenchReadOnly,
+          fallback: button('打开原会话', onExit), historyOnly: workbenchReadOnly,
           onReady: workbenchReadOnly ? undefined : onApplicationDraftReady(sourceSessionId) })),
       )
     }
 
-    const selectedBatch = broadcastId === null ? recentBatch : batches.find(batch => batch.id === broadcastId)
+    // An assignment creates one dispatch per window. The last one is not a shared question.
+    const latestIsAssignment = recentBatch && [...recentBatch.dispatches.values()].some(item => item.assignmentFingerprint)
+    const selectedBatch = broadcastId === null ? (latestIsAssignment ? undefined : recentBatch) : batches.find(batch => batch.id === broadcastId)
     const missingBatch = Boolean(broadcastId && !selectedBatch)
-    const resultTitle = selectedBatch ? selectedBatch.question || '附件广播'
-      : missingBatch ? '找不到这轮广播' : '各窗口最新结果'
+    const recordsLabel = broadcastAnalysisOnly ? '工作台记录' : '各窗口最新结果'
+    const batchTitle = (batch: typeof recentBatch) => batch.reviewTargets ? '代码评审' : batch.analysisTarget ? '综合分析' : batch.question || '附件广播'
+    const resultTitle = selectedBatch ? batchTitle(selectedBatch)
+      : missingBatch ? '找不到这轮广播' : recordsLabel
     const batchMainlineResult = mainlineResults.find(result => result.id === selectedBatch?.mainlineResultId)
     const displayedMainline = selectedBatch ? batchMainlineResult : mainlineResult
     const resultRows = tab === 'results' && !missingBatch ? (currentRun?.routes ?? []).flatMap(route => {
@@ -5537,8 +5844,10 @@ export function createComparisonWorkbench(React: ReactHost, {
     }) : []
 
     function openBroadcastResults(id: string): void {
+      if (!id) setVersions({})
       if (toolsMenu.current) toolsMenu.current.open = false
       setBroadcastHistoryOpen(false)
+      if (broadcastAnalysisOnly) setHistoryOpen(false)
       setBroadcastAttention(previous => previous === id ? undefined : previous)
       setBroadcastId(id)
       setApplication(null)
@@ -5547,48 +5856,147 @@ export function createComparisonWorkbench(React: ReactHost, {
       setTab('results')
     }
 
+    const reviewTargets = appendNativeDraft && !workbenchReadOnly && !currentRun?.dismissedAt ? [
+      ...(!standalone && sourceSessionId && mainline?.phase !== 'unavailable' ? [
+        {sessionId:sourceSessionId, title:mainlineLabel(), route:undefined},
+      ] : []),
+      ...openRoutes.filter(route => route.id !== mainlineId && route.sessionId && route.cwd && !route.releasedWorktree &&
+        !route.pendingWorkspace && !route.workspaceTransition && !route.implementationPreparation).map(route => ({
+        sessionId:route.sessionId, title:route.title + (route.model ? ' · ' + modelLabel(route.model) : ''), route,
+      })),
+    ] : []
+    const analysisBatch = tab === 'conversation' ? recentBatch : selectedBatch
+    const answers = broadcastAnalysisOnly && analysisBatch && currentRun
+      ? broadcastAnswers(analysisBatch, currentRun.routes) : []
+    const analysisTargets = (broadcastAnalysisOnly || worktreeReviewOnly) && currentRun && !workbenchReadOnly
+      ? comparisonRecipients(currentRun, null, true).filter(route =>
+          !route.pendingWorkspace && !route.workspaceTransition && !route.observedWorkspace && !route.implementationPreparation &&
+          !busyRoutes.has(route.phase) && (route.id !== mainlineId || !mainlineBusy) &&
+          (!roundDecisionId || (currentRound ? hasPreparedRoundBinding(currentRound, route)
+            : route.id === mainlineId || route.id === currentRun.selection?.routeId)))
+      : []
+    const targetModel = (route: ComparisonRoute) => route.id === mainlineId ? mainline?.model ?? route.model : route.model
+    const firstTarget = analysisTargets.find(route => targetModel(route)) ?? analysisTargets[0]
+    function chooseAnalysisWindow(route: ComparisonRoute | undefined, material: string, answerCount: number, review?: ReviewFiles) {
+      if (!route) {
+        if (review) setAnalysis({runId, sessionId: '', cwd: review.cwd, material, answerCount, review,
+          readOnlyKeys: [], requestId: clientRequestId(), loading: false})
+        return
+      }
+      if (!route.cwd) return
+      const {sessionId, cwd} = route
+      const requestId = clientRequestId()
+      setAnalysis({runId, sessionId, cwd, material, answerCount, requestId, review, loading: true})
+      // Native model changes can be newer than the saved workbench snapshot.
+      void call<{model?: ComparisonModel}>('analysis.model', {runId, routeId: route.id, sessionId}).then(
+        ({model}) => setAnalysis(item => item?.requestId === requestId
+          ? {...item, loading: false, current: model, model} : item),
+        failure => setAnalysis(item => item?.requestId === requestId
+          ? {...item, loading: false, error: errorText(failure)} : item))
+    }
+    function analysisDelivered(requestId: string, updated: ComparisonRun, target: ComparisonRoute, retry?: string) {
+      setRun(updated)
+      setAnalysis(null)
+      if (retry) openBroadcastResults(requestId)
+      else if (target.id === mainlineId) openMainline()
+      else openRoute(target)
+      setResultStatus(retry ?? '')
+      snapshotRefresh.current?.request()
+    }
+    const defaultTarget = analysisTargets.find(route => route.id === (standalone ? firstWindow?.id : mainlineId))
+    const analysisMaterial = () => analysisBatch ? formatComparisonForLlm({synthesis: true, entries: answers,
+      question: analysisBatch.question, round: analysisBatch.createdAt, testCommand: currentRun?.testCommand}) : ''
+    const analysisOptions = () => chooseAnalysisWindow(defaultTarget ?? firstTarget, analysisMaterial(), answers.length)
+    const analyze = analysisBatch && answers.length >= 2 && firstTarget ? () => {
+      if (busy.current || broadcasting) return
+      if (!defaultTarget?.cwd) return analysisOptions()
+      const {sessionId, cwd} = defaultTarget
+      const requestId = clientRequestId()
+      const item: Analysis = {runId, requestId, sessionId, cwd, answerCount: answers.length,
+        material: analysisMaterial(), loading: false}
+      const navigation = resultNavigation.current
+      const active = () => projectMounted.current && activeRunId.current === runId && resultNavigation.current === navigation
+      void mutate(async () => {
+        const {model} = await call<{model?: ComparisonModel}>('analysis.model', {runId, routeId: defaultTarget.id, sessionId})
+        if (!active()) return
+        if (!model) { setAnalysis(item); return }
+        item.model = item.current = model
+        await sendAnalysis(item, defaultTarget, model, active,
+          (updated, target, retry) => analysisDelivered(requestId, updated, target, retry))
+      }, failure => {
+        if (active()) setAnalysis({...item, error: errorText(failure)})
+        snapshotRefresh.current?.request()
+      })
+    } : undefined
     let compare: BroadcastComposerProps['compare']
     if (tab === 'conversation' && composerAvailable && !composerCollapsed) {
-      if (recentBatch && recentBatch.comparableCount >= 2) {
+      if (broadcastAnalysisOnly) {
+        if (analyze && !replyRound?.singleRequest) compare = {scope: 'analysis', onClick: analyze}
+      } else if (recentBatch && recentBatch.comparableCount >= 2) {
         compare = { scope: 'round', onClick: () => openBroadcastResults(recentBatch.id) }
       } else {
-        const windowsWithResults = openRoutes.filter(route => hasComparableResult(route.result) ||
-          (route === nativeMainlineRoute && mainlineResults.some(hasComparableResult)) ||
-          resultVersions(route).some(({ result }) => hasComparableResult(result)))
-        if (windowsWithResults.length + Number(hasMainline && mainlineResults.some(hasComparableResult)) >= 2) {
-          compare = { scope: 'latest', onClick() { setVersions({}); openBroadcastResults('') } }
+        const windowsWithResults = openRoutes.filter(route => {
+          if (busyRoutes.has(route.phase)) return false
+          const latest = resultVersions(route)[0]
+          return (route === nativeMainlineRoute && hasComparableResult(mainline?.result)) ||
+            (latest && !latest.pending && hasComparableResult(latest.result))
+        })
+        const includesMainline = hasMainline && !nativeMainlineRoute && mainline && !['running', 'queued'].includes(mainline.phase) &&
+          hasComparableResult(mainline.result ?? mainlineResults[0])
+        if (windowsWithResults.length + Number(Boolean(includesMainline)) >= 2) {
+          compare = { scope: 'latest', onClick() { openBroadcastResults('') } }
         }
       }
     }
 
-    function broadcastHistoryDialog(): any {
-      if (!broadcastHistoryOpen) return null
-      const close = () => setBroadcastHistoryOpen(false)
-      return h(SelectionDialog, { title: '广播记录', onClose: close },
-        h('div', { className: cls('selection-content') },
-          h('header', { className: cls('dialog-header') }, h('h2', null, '广播记录')),
-          h('div', { className: cls('dialog-body') },
-            h('ul', { className: cls('broadcast-history') }, ...batches.map(batch => {
-              const title = batch.question || '附件广播'
-              const action = batch.comparableCount >= 2 ? '对比本轮' : '查看本轮'
-              return h('li', { key: batch.id },
-                h('div', null, h('p', null, title),
-                  h('time', { dateTime: batch.createdAt, className: cls('muted') },
-                    new Date(batch.createdAt).toLocaleString(), ` · ${batch.comparableCount} 个窗口有结果`)),
-                button(action, () => openBroadcastResults(batch.id), { 'aria-label': `${action} · ${title}` }))
-            }))),
-          h('footer', { className: cls('dialog-footer') }, button('关闭', close))))
+    function historyRounds(): any {
+      return h('ul', { className: cls('broadcast-history') }, ...batches.map(batch => {
+        const title = batchTitle(batch)
+        const action = !broadcastAnalysisOnly && batch.comparableCount >= 2 ? '对比本轮' : '查看本轮'
+        return h('li', { key: batch.id },
+          h('div', null, h('p', null, title),
+            h('time', { dateTime: batch.createdAt, className: cls('muted') },
+              new Date(batch.createdAt).toLocaleString(), ` · ${batch.comparableCount} 个窗口有结果`)),
+          button(action, () => openBroadcastResults(batch.id), { 'aria-label': `${action} · ${title}` }))
+      }))
     }
 
-    function cancelApplicationPreviewRead(): void {
-      const controller = applicationPreviewRead.current
-      applicationPreviewRead.current = null
-      controller?.abort()
+    function openRoundHistory(): void {
+      if (broadcastAnalysisOnly) {
+        dismissSettings()
+        setProjectOpen(false)
+        setHistoryOpen(true)
+      }
+      setBroadcastHistoryOpen(true)
+    }
+
+    const showingRounds = broadcastAnalysisOnly && broadcastHistoryOpen && Boolean(currentRun && batches.length)
+
+    function historyControls(): any {
+      const active = (selected: boolean) => ({
+        'aria-pressed': selected, className: mp('button') + (selected ? ' ' + mp('button--primary') : ''),
+      })
+      return h('div', {className: cls('batch-line'), role: 'group', 'aria-label': '历史记录'},
+        button('工作台列表', () => setBroadcastHistoryOpen(false), active(!showingRounds)),
+        currentRun && batches.length > 0 && button('广播轮次', openRoundHistory, active(showingRounds)),
+        currentRun && button(recordsLabel, () => openBroadcastResults('')),
+        iconButton('关闭历史记录', toggleHistory, toolIcon('M6 6l12 12M18 6L6 18')))
+    }
+
+    function broadcastHistoryDialog(): any {
+      if (broadcastAnalysisOnly || !broadcastHistoryOpen) return null
+      const close = () => setBroadcastHistoryOpen(false)
+      return h(SelectionDialog, { title: '广播记录', onClose: close },
+        h('div', { className: cls('dialog-frame') },
+          dialogHeading(h, 'history', '广播记录', close, false),
+          h('div', { className: cls('dialog-body') },
+            historyRounds()),
+          h('footer', { className: cls('dialog-footer') }, dialogButton('关闭', close, false))))
     }
 
     function closeApplicationReview(): void {
       if (busy.current && !applicationPreviewRead.current) return
-      cancelApplicationPreviewRead()
+      cancelPreview(applicationPreviewRead)
       setApplication(null)
       applicationTrigger.current?.focus?.({ preventScroll: true })
     }
@@ -5654,12 +6062,12 @@ export function createComparisonWorkbench(React: ReactHost, {
 
       const actions: any[] = []
       if (step.kind === 'confirm-layout') {
-        actions.push(button('去确认布局', focusLayoutConfirm, { className: mp('button') + ' ' + mp('button--primary') }))
+        actions.push(button('查看待确认布局', focusLayoutConfirm, { className: mp('button') + ' ' + mp('button--primary') }))
       } else if (step.kind === 'cleanup') {
         actions.push(button('清理工作树', () => previewCleanup(), {
           disabled: working, className: mp('button') + ' ' + mp('button--primary') }))
       } else if (step.kind === 'merge' && adopted) {
-        actions.push(button('合入主线…', () => openIntegration(adopted), {
+        actions.push(button(mergeLabel, () => openIntegration(adopted), {
           disabled: working, className: mp('button') + ' ' + mp('button--primary') }))
       } else if (step.kind === 'choose') {
         actions.push(button('查看各窗口结果', () => {
@@ -5669,7 +6077,7 @@ export function createComparisonWorkbench(React: ReactHost, {
         }, {className: mp('button')}))
       }
       return h('div', { className: cls('next-step'), 'data-kind': step.kind, role: 'status' },
-        h('span', { className: cls('next-step-text') }, step.text),
+        h('span', { className: cls('next-step-text'), title: step.text }, step.text),
         actions.length > 0 && h('span', { className: cls('next-step-action') }, ...actions))
     }
 
@@ -5694,7 +6102,7 @@ export function createComparisonWorkbench(React: ReactHost, {
           ...paths.map(path => h('div', { className: cls('diff-matrix-row'), role: 'row', key: path },
             h('code', { role: 'cell', className: cls('diff-matrix-path'), title: path }, path),
             ...columns.map(column => h('span', { role: 'cell', key: column.id, className: cls('diff-matrix-cell'),
-              'data-changed': column.diff?.files?.includes(path) || undefined }, roundChangeCell(column.diff, path)))))))
+              'data-changed': roundDiffHasFile(column.diff, path) || undefined }, roundChangeCell(column.diff, path)))))))
     }
 
     function mainlineCard(): any {
@@ -5736,6 +6144,7 @@ export function createComparisonWorkbench(React: ReactHost, {
       autoOpen.current = false
       if (group.id === currentRun?.id) {
         setHistoryOpen(false)
+        if (group.dismissedAt) setTab('results')
         return
       }
       if (standalone ? group.entry === 'standalone' : group.entry === 'task' && group.sourceSessionId === sourceSessionId) {
@@ -5749,7 +6158,7 @@ export function createComparisonWorkbench(React: ReactHost, {
 
     async function renameGroup(id: string, title: string): Promise<void> {
       const renamed = await call<WorkbenchGroup>('workbench.rename', { runId: id, title })
-      if (renamed.id !== id) throw new Error('宿主返回了不同的工作台。')
+      if (renamed.id !== id) throw new Error('返回的工作台不一致，请重试。')
       updateGroupLists(groups => groups.map(group => group.id === id ? renamed : group))
     }
 
@@ -5765,26 +6174,32 @@ export function createComparisonWorkbench(React: ReactHost, {
     }
 
     async function setGroupArchived(group: WorkbenchGroup, archived: boolean): Promise<void> {
-      const result = await call<{ id: string; archivedAt?: string }>(
-        archived ? 'workbench.archive' : 'workbench.unarchive', { runId: group.id })
-      if (result?.id !== group.id || (archived ? typeof result.archivedAt !== 'string' || !result.archivedAt : result.archivedAt !== undefined)) {
-        throw new Error(archived ? '宿主未确认归档工作台。' : '宿主未确认恢复工作台。')
-      }
-      updateGroupLists((groups, filter) => filter === 'all' || (filter === 'archived') === archived
-        ? groups.map(item => item.id === group.id ? { ...item, archivedAt: result.archivedAt } : item)
-        : groups.filter(item => item.id !== group.id))
-      if (group.id === runId) {
-        requestVersion.current++
-        setRun(previous => previous?.id === group.id ? { ...previous, archivedAt: result.archivedAt } : previous)
-      }
-      if (G.dispatchEvent && G.addEventListener) G.dispatchEvent(new G.Event(WORKBENCHES_CHANGED_EVENT))
-      else refreshGroupLists()
+      const result = await changeArchive(group.id, archived)
       if (archived && result.archivedAt) onWorkbenchArchived?.(group, result.archivedAt)
     }
 
+    async function changeArchive(id: string, archived: boolean) {
+      const result = await call<{ id: string; archivedAt?: string }>(
+        archived ? 'workbench.archive' : 'workbench.unarchive', { runId: id })
+      if (result?.id !== id || (archived ? typeof result.archivedAt !== 'string' || !result.archivedAt : result.archivedAt !== undefined)) {
+        throw new Error(archived ? '未能确认工作台已归档，请重试。' : '未能确认工作台已恢复，请重试。')
+      }
+      updateGroupLists((groups, filter) => filter === 'all' || (filter === 'archived') === archived
+        ? groups.map(item => item.id === id ? { ...item, archivedAt: result.archivedAt } : item)
+        : groups.filter(item => item.id !== id))
+      if (id === runId) {
+        requestVersion.current++
+        setRun(previous => previous?.id === id ? { ...previous, archivedAt: result.archivedAt } : previous)
+      }
+      if (G.dispatchEvent && G.addEventListener) G.dispatchEvent(new G.Event(WORKBENCHES_CHANGED_EVENT))
+      else refreshGroupLists()
+      return result
+    }
+
     function toggleHistory(): void {
-      setSettingsDraft(null)
+      dismissSettings()
       setProjectOpen(false)
+      if (broadcastAnalysisOnly) setBroadcastHistoryOpen(false)
       setHistoryOpen(previous => !previous)
     }
 
@@ -5794,13 +6209,269 @@ export function createComparisonWorkbench(React: ReactHost, {
     }
 
     function recoverArchiveState(): void {
+      const targetRunId = runId
       void mutate(async () => {
-        await call('workbench.archive.recover', { runId })
-        setRun(await call('get', { runId, view: 'workbench' }))
+        await call('workbench.archive.recover', { runId: targetRunId })
+        applyRunIfCurrent(targetRunId, await call('get', { runId: targetRunId, view: 'workbench' }))
         if (G.dispatchEvent && G.addEventListener) G.dispatchEvent(new G.Event(WORKBENCHES_CHANGED_EVENT))
         else refreshGroupLists()
       })
     }
+
+    const comparableEntries: Parameters<typeof formatComparisonForLlm>[0]['entries'] = tab === 'results' && !missingBatch ? [
+      ...(mainline && (selectedBatch || !['running', 'queued'].includes(mainline.phase)) && !nativeMainlineRoute && displayedMainline && hasComparableResult(displayedMainline) ? [{
+        title: selectedBatch ? '主线参考' : mainlineLabel(),
+        model: displayedMainline.model,
+        status: mainlineStatus[displayedMainline.status],
+        result: displayedMainline,
+      }] : []),
+      ...resultRows.flatMap(({ route, mainlineReference, version, currentProgress, evidence }) =>
+        !currentProgress && version && !version.pending && hasComparableResult(version.result) ? [{
+          title: mainlineReference ? '主线参考' : route.title,
+          model: version.result.model,
+          status: routeLabel[version.result.status] + (!selectedBatch && version !== evidence[0] ? ' · 历史版本' : ''),
+          question: version.question,
+          result: version.result,
+        }] : []),
+    ] : []
+
+    const baselineNotice = comparisonBaselineNotice(comparableEntries)
+    function reviewDraftDialog(draft: NonNullable<typeof reviewDraft>) {
+      const target = reviewTargets.find(item => item.sessionId === draft.sessionId)
+      const close = () => setReviewDraft(null)
+      const title = '让模型对比'
+      const targetLabel = '评审窗口'
+      return h(SelectionDialog, {title, onClose:close},
+        h('div', {className:cls('dialog-frame')},
+          dialogHeading(h, 'review', title, close),
+          h('div', {className:cls('dialog-body')},
+            h('section', {className:cls('dialog-group')},
+              h('label', null, targetLabel, select(targetLabel,target?.sessionId ?? '',
+                sessionId => setReviewDraft({...draft,sessionId,error:undefined}),
+                [...(!target ? [option('', '请选择窗口')] : []), ...reviewTargets.map(item => option(item.sessionId,item.title))],working)),
+              h('p',{className:cls('muted')}, '将问题、各窗回复、改动和测试记录追加到所选窗口的草稿。核对后手动发送。')),
+            h('details', {className:cls('dialog-group')},
+              h('summary',null,`预览材料 · ${draft.material.length} 字`), h('pre',null,draft.material)),
+            (!target || draft.error) && h('p',{role:'alert'},draft.error || '窗口已变化，请重新核对。')),
+          h('footer', {className:cls('dialog-footer')},
+            dialogButton('取消',close,working),
+            dialogButton(target && !target.route ? '填入主线评审草稿' : '填入所选窗口草稿', () => {
+              if (!target || activeRunId.current !== draft.runId) return
+              if (!appendSessionDraft(target.sessionId, draft.material)) {
+                setReviewDraft({...draft,error:'草稿暂时无法写入，请稍后再试或改用复制。'})
+                return
+              }
+              close()
+              if (target.route) openRoute(target.route)
+              else openMainline()
+            },working || !target,true))))
+    }
+
+    function comparisonMaterial(): string {
+      return formatComparisonForLlm({
+        question: selectedBatch?.question, round: selectedBatch?.createdAt,
+        testCommand: currentRun?.testCommand,
+        entries: comparableEntries,
+        review: comparableEntries.length === 1,
+      })
+    }
+
+    async function copyComparisonForLlm(): Promise<void> {
+      const navigation = resultNavigation.current
+      const material = comparisonMaterial()
+      let message: string
+      try {
+        await G.navigator.clipboard.writeText(material)
+        message = '已复制对比材料，可粘贴给任意模型评审。'
+      } catch {
+        if (projectMounted.current && activeRunId.current === runId && navigation === resultNavigation.current) setManualCopy(material)
+        return
+      }
+      if (projectMounted.current && activeRunId.current === runId && navigation === resultNavigation.current) setResultStatus(message)
+    }
+
+    const [reviewFiles, setReviewFiles] = React.useState<ReviewFiles | null>(null)
+    type ReviewReturn = {runId: string; error?: string; items: {title:string; text:string; selected:boolean}[]}
+    const [returnedReview, setReturnedReview] = React.useState<ReviewReturn | null>(null)
+    // Bind each action to its own pane. Focus can change while the user checks files.
+    function paneSource(routeId: string) {
+      if (!currentRun || workbenchReadOnly || currentRun.dismissedAt || currentRun.gitSetupRequired ||
+        historicalPane || tab !== 'conversation') return
+      const route = routesById.get(routeId)
+      const original = !standalone && routeId === mainlineId
+      const sessionId = original ? sourceSessionId : route?.sessionId
+      const cwd = original ? currentRun.sourceCwd : route?.cwd
+      if (!sessionId || !cwd || route?.releasedWorktree || route?.pendingWorkspace || route?.workspaceTransition ||
+        route?.observedWorkspace || route?.implementationPreparation || (original && mainline?.phase === 'unavailable')) return
+      const result = original ? mainline?.result ?? route?.result : route?.result
+      const latest = route?.dispatches.at(-1)
+      const phase = original && mainline ? mainline.phase : route?.phase
+      const busy = (original && mainlineBusy) || (route && busyRoutes.has(route.phase)) ||
+        (latest?.pendingReply && !latest.result)
+      const ready = !busy && (phase === 'completed' || phase === 'idle') && result?.status === 'completed'
+      const git = gitFor(sessionId)
+      const changed = Boolean(git?.changed || git?.conflicts)
+      const canAsk = worktreeReviewOnly ? analysisTargets.some(route => route.id !== routeId)
+        : composerAvailable && recipients.some(recipient => recipient.id !== routeId)
+      const canIsolate = Boolean(worktrees.readOnlyStandalone && onReadOnlyRun && currentRun.nativeWorkbench)
+      return {routeId, sessionId, cwd, title: original ? mainlineLabel() : route!.title, changed,
+        result: ready ? result : undefined, canAsk, canIsolate,
+        canReview: !busy && (canAsk || canIsolate) && (changed || (!worktreeReviewOnly && ready && hasComparableResult(result)))}
+    }
+
+    function paneContext(routeId: string) {
+      const source = paneSource(routeId)
+      if (!currentRun || !source) return
+      const native = paneActions?.(currentRun, source.sessionId)
+      const review = source.canReview && (worktreeReviewOnly || source.canIsolate || !broadcastDraftLocked(broadcast))
+        ? () => prepareReview(source) : undefined
+      return {
+        onChanges: native?.changes,
+        onReview: worktreeReviewOnly || !source.result ? review : undefined,
+        menu(extra: any[] = []) {
+          if (worktreeReviewOnly || !source.result || !review) return actionMenu('窗口操作 · ' + source.title, '窗口操作', extra, false)
+          const item = windowMenuButton('交叉评审', review, {
+            'aria-label': '交叉评审' + ' · ' + source.title, 'aria-haspopup': 'dialog',
+            title: '让其他窗口检查此窗口的改动或回复',
+          })
+          return actionMenu((extra.length ? '窗口操作 · ' : '回复操作 · ') + source.title, '交叉评审', [item, ...extra])
+        },
+      }
+    }
+
+    function prepareReview(source: NonNullable<ReturnType<typeof paneSource>>, choice?: ReviewFiles, readOnly = false): void {
+      if (!currentRun || !source.canReview) return
+      const {sessionId: reviewSession, title, cwd, routeId, result} = source
+      const navigation = resultNavigation.current
+      let draft: string | undefined
+      void mutate(async () => {
+        const diff = currentRun.nativeWorkbench && reviewSession
+          ? await call<ReviewDiff>(
+            'git.review', {runId, sessionId: reviewSession, paths: choice?.selected ?? []}) : undefined
+        if (!projectMounted.current || activeRunId.current !== runId || navigation !== resultNavigation.current) return
+        if (!choice) {
+          const files = {runId, routeId, sessionId: reviewSession, cwd, resultId: result?.id,
+            tracked: Boolean(diff?.patch), paths: diff?.untracked ?? [], selected: [], overflow: diff?.overflow}
+          if (worktreeReviewOnly) {
+            const targets = analysisTargets.filter(route => route.id !== routeId)
+            const target = source.canIsolate ? undefined : targets.find(route => targetModel(route)) ?? targets[0]
+            chooseAnalysisWindow(target, reviewPrompt(diff), 0, files)
+          } else setReviewFiles(files)
+          return
+        }
+        const prompt = reviewPrompt(diff) || (result && title && hasComparableResult(result)
+            ? formatComparisonForLlm({review: true, testCommand: currentRun.testCommand,
+              entries: [{title, status: routeLabel[result.status], model: result.model, result}]})
+            : '')
+        if (!prompt) throw new Error('请选择要评审的文件，或等窗口完成回复。')
+        if (readOnly) {
+          if (!source.canIsolate || !onReadOnlyRun) return
+          const created = await openStandaloneWorkspace({cwd, layout: 'dual', nativeWorkbench: true,
+            requireGitChoice: true, chatOnly: true, reviewFromRunId: runId, reviewFromSessionId: reviewSession})
+          if (!created.chatOnly) throw new Error('未能确认只读权限，未填入评审草稿。')
+          updateBroadcast(keyForBroadcast(created), previous => ({...previous, draft: {text: prompt, files: []}}))
+          if (projectMounted.current && activeRunId.current === runId) onReadOnlyRun(cwd, created.id)
+        } else draft = prompt
+        setReviewFiles(null)
+      }, failure => {
+        if (choice) setReviewFiles({...choice, error: errorText(failure)})
+        else setResultStatus(errorText(failure))
+      }).then(() => {
+        if (draft && projectMounted.current && activeRunId.current === runId && navigation === resultNavigation.current) fillReviewDraft(draft, routeId)
+      })
+    }
+
+    function reviewFilesDialog(choice: ReviewFiles) {
+      const close = () => { if (!working) setReviewFiles(null) }
+      const source = paneSource(choice.routeId)
+      const label = '交叉评审'
+      const title = source ? label + ' · ' + source.title : label
+      const outdated = !source?.canReview || source.sessionId !== choice.sessionId ||
+        source.cwd !== choice.cwd || source.result?.id !== choice.resultId
+      const hasChanges = choice.tracked || choice.selected.length > 0
+      const noMaterial = !hasChanges && (worktreeReviewOnly || !hasComparableResult(source?.result))
+      const unavailable = working || outdated || noMaterial
+      return h(SelectionDialog, {title, onClose: close},
+        h('div', {className: cls('dialog-frame')},
+          dialogHeading(h, 'review', title, close, working),
+          h('div', {className: cls('dialog-body')},
+            !outdated && h('p', {className: cls('muted'), role: 'status'},
+              hasChanges ? '将评审当前文件改动。请排除密钥和私密文件。'
+                : !noMaterial ? '将评审此窗口最近完成的回复。'
+                  : choice.paths.length ? '请勾选要评审的新文件。' : '没有可评审的文本改动。'),
+            ...reviewFileFields(choice, working || outdated, selected => setReviewFiles({...choice, selected, error:undefined})),
+            source?.canAsk && h('section', {className: cls('dialog-group')},
+              h('p', null, '追加到广播草稿，保留现有窗口的读写权限。核对收件窗口后再发送。'),
+              dialogButton('填入评审草稿', () => prepareReview(source, choice),
+                unavailable || broadcastDraftLocked(broadcast), true)),
+            source?.canIsolate && h('section', {className: cls('dialog-group')},
+              h('p', null, '另开两个只读窗口，不会修改文件。核对评审草稿后再发送。'),
+              dialogButton('新开只读交叉评审', () => prepareReview(source, choice, true), unavailable, false, true)),
+            (choice.error || outdated) && h('p', {role:'alert'}, outdated ? '窗口已变化，请重新选择。' : choice.error)),
+          h('footer', {className: cls('dialog-footer')}, dialogButton('取消', close, working))))
+    }
+
+    function returnReviewDialog(review: ReviewReturn) {
+      const text = review.items.filter(item => item.selected && item.text.trim())
+        .map(item => `【${item.title}】\n${item.text.trim()}`).join('\n\n')
+      function change(index: number, patch: {text?: string; selected?: boolean}) {
+        setReturnedReview({...review, items:review.items.map((item,i) => index === i ? {...item, ...patch} : item)})
+      }
+      const close = () => { if (!working) setReturnedReview(null) }
+      const title = '带回评审意见'
+      function carryBack() {
+        const origin = currentRun?.reviewOrigin
+        if (!origin || !onReturnReview || working || !text.trim()) return
+        void mutate(async () => {
+          const original = await call<ComparisonRun>('get', {runId: origin.runId, view: 'workbench'})
+          if (!projectMounted.current || activeRunId.current !== review.runId) return
+          const target = reviewWindow(original, origin.sessionId)
+          if (original.id !== origin.runId || !target || target.cwd !== currentRun?.sourceCwd) {
+            throw new Error('原工作台或窗口已变化，请复制所选意见后手动带回。')
+          }
+          onReturnReview(original, {...target, text: text.trim()})
+        }, error => setReturnedReview({...review, error: errorText(error)}))
+      }
+      return h(SelectionDialog, {title, onClose: close, wide: true},
+        h('div', {className: cls('dialog-frame')},
+          dialogHeading(h, 'transfer', title, close, working),
+          h('div', {className: cls('dialog-body')},
+            h('p', {className:cls('muted')}, '保留需要采纳的意见，返回原工作台后可核对并填入草稿。'),
+            review.error && h('p', {role:'alert'}, review.error),
+            ...review.items.map((item,index) => h('section', {key:index,className:cls('dialog-group')},
+              h('label',{className:cls('check-row')},
+                h('input',{type:'checkbox',checked:item.selected,onChange:(event:any) => change(index,{selected:event.currentTarget.checked})}),
+                item.title),
+              item.selected && h('textarea', {'aria-label':item.title,rows:6, value:item.text,
+                onChange:(event:any) => change(index,{text:event.currentTarget.value})})))),
+          h('footer', {className: cls('dialog-footer')}, dialogButton('取消', close, working),
+            dialogButton('返回原工作台', carryBack, !text.trim() || working, true))))
+    }
+
+    function fillReviewDraft(prompt: string, author: string): void {
+      const current = broadcastDrafts.get(broadcastKey) ?? emptyBroadcast
+      if (!appendBroadcastDraft(prompt)) {
+        setResultStatus('请先核对上一条广播。')
+        return
+      }
+      // A fresh review targets the other windows. Do not redirect an existing
+      // draft, its attachments or an explicitly chosen audience.
+      if (!broadcastHasDraft(current) && current.recipients === null) {
+        setSelected(recipients.filter(route => route.id !== author).map(route => route.id))
+      }
+    }
+
+    function webProjectMaterial(): WebProjectMaterial | undefined {
+      if (comparableEntries.length) return { kind: 'results', text: comparisonMaterial() }
+      if (tab !== 'conversation' || !composerAvailable || composerCollapsed) return
+      const current = broadcastDrafts.get(broadcastKey)
+      if (current?.draft.text.trim() && !broadcastDraftLocked(current)) return { kind: 'draft', text: current.draft.text }
+    }
+
+    const assignmentRoutes = windowAssignments ? recipients.filter(route => route.id !== mainlineId && route.cwd && !route.workspaceTransition &&
+      !route.pendingWorkspace && !route.implementationPreparation && (!roundDecisionId || Boolean(preparedRound))) : []
+    const fileOverlaps = currentRun && tab === 'conversation' && !workbenchReadOnly && !currentRun.dismissedAt
+      ? overlappingWorktreeFiles(openRoutes, gitFor) : []
 
     const closeToolsMenu = () => {
       const menu = toolsMenu.current
@@ -5811,8 +6482,27 @@ export function createComparisonWorkbench(React: ReactHost, {
     // One action list for both the host menu and the local fallback, so DSH can
     // render its own overflow trigger without the workbench forking the items.
     const toolActions: ToolsMenuAction[] = []
-    if (currentRun && tab === 'conversation') toolActions.push({ label: '各窗口最新结果', run: () => openBroadcastResults('') })
-    if (currentRun && tab === 'conversation' && recentBatch && (!composerAvailable || composerCollapsed)) {
+    // Keep version history and merge receipts accessible independently of broadcast analysis.
+    if (!broadcastAnalysisOnly && currentRun && tab === 'conversation' && compare?.scope !== 'latest') {
+      toolActions.push({ label: recordsLabel, run: () => openBroadcastResults('') })
+    }
+    function assignmentControl() {
+      const items = []
+      if (compare?.scope === 'analysis') {
+        items.push(windowMenuButton('选择窗口和模型', analysisOptions, {disabled: working || broadcasting, 'aria-haspopup': 'dialog'}))
+      }
+      if (windowAssignments && appendNativeDraft &&
+          (assignmentRoutes.length >= 2 || assignmentRoutes.some(windowAssignments.failedAssignment))) {
+        const labels = windowAssignments.assignmentLabels
+        const open = () => setAssigning(true)
+        const props = {disabled: working || broadcasting || preparingWindows, 'aria-haspopup': 'dialog', title: labels.hint}
+        if (!compare) return button(labels.name, open, {...props, className: mp('button') + ' dsh-broadcast__assignment'})
+        items.push(windowMenuButton(labels.name, open, props))
+        if (compare.scope !== 'analysis') return actionMenu(labels.options, labels.name, items)
+      }
+      return actionMenu('分析选项', '分析选项', items)
+    }
+    if (!broadcastAnalysisOnly && currentRun && tab === 'conversation' && recentBatch && (!composerAvailable || composerCollapsed)) {
       toolActions.push({ label: '广播记录', run: () => setBroadcastHistoryOpen(true) })
     }
     if (canPreviewCleanup) toolActions.push({ label: '清理工作树', dialog: true, disabled: working, run: () => { closeToolsMenu(); previewCleanup() } })
@@ -5821,17 +6511,79 @@ export function createComparisonWorkbench(React: ReactHost, {
       toolActions.push({ label: endComparisonLabel, dialog: supportsEndCleanup, run: requestEndComparison,
         disabled: working || broadcasting || currentRun.phase === 'waiting_source' || currentRun.phase === 'preparing' })
     }
+    const inConversation = Boolean(currentRun && tab === 'conversation')
+    const showLayout = inConversation && !workbenchReadOnly && !currentRun?.dismissedAt &&
+      (standalone || expandedPaneCount > 1 || canManageWindows || showDetachedWindows)
+    const showOther = inConversation && focusedView && otherPaneCount > 0
+    const showRound = showOther && roundDecisionId && !currentRound && manuallyFocusedDecision !== roundDecisionId &&
+      !historicalPane && activePaneId === currentRun?.selection?.routeId
+    const restoreLabel = `显示其他 ${otherPaneCount} 个窗口`
+    const restoreLayout = () => restoreWindowLayout(true)
+    const historyLabel = broadcastAnalysisOnly ? '历史记录' : groupedHistory ? '工作台列表' : '历史'
+    const toggleSettings = () => { if (settingsOpen) closeSettings(); else openSettings() }
+    const openWeb = () => onWeb?.(runId, { layout, choice: layoutChoice, defaultLayout, focused, manuallyFocusedDecision,
+      tab, broadcastId, versions, historicalPane, maximized }, webProjectMaterial())
+    const narrow = header.width < 680
+    const minimal = header.width < 480
+    const compact = header.width < 800 || (showDetachedWindows && header.width < 970)
+    const sourceInMenu = header.width < 820 || (inConversation && (showOther || showRound || partialRound || showDetachedWindows))
+    const mergeInMenu = header.width < 380 && (showOther || showRound || partialRound || tab === 'results')
+    const layoutInMenu = showLayout && header.width < 430 && showDetachedWindows
+    const layoutChoices = PRESETS.map(preset => ({
+      label: preset.id === 'single' ? '单窗口布局' : `${preset.label}布局`, run: () => switchLayout(preset),
+    }))
+    // One contextual action. Resuming a partially prepared round takes priority
+    // over restoring the other panes, which remains available in More.
+    function headerAction() {
+      if (!currentRun) return
+      const props = { className: mp('button') + ' ' + cls('header-action') }
+      if (tab === 'results') return button('返回对话', () => {
+        if (applicationPreviewRead.current) closeApplicationReview()
+        setTab('conversation')
+        workbenchHeading.current?.focus({ preventScroll: true })
+      }, props)
+      if (!showOther && workbenchArchiving && currentRun.archivedAt && !archiveRollbackPending && !currentRun.workbenchDeletion) {
+        return button('恢复工作台', () => mutate(async () => { await changeArchive(currentRun.id, false) }),
+          {...props, disabled: working})
+      }
+      if (roundDecisionId && (partialRound || showRound)) {
+        const decisionId = roundDecisionId
+        const label = partialRound ? '继续准备本轮窗口' : '新一轮'
+        return button(narrow && partialRound ? '继续准备' : label, () => partialRound
+          ? openNextRound(decisionId) : setRoundConfirm({key: roundKey!}), {
+          ...props, title: label, 'aria-label': label, 'aria-busy': preparingRound, disabled: working || broadcasting || Boolean(roundBlocker),
+        })
+      }
+      if (showOther) return button(minimal ? '显示全部' : restoreLabel, restoreLayout, {
+        ...props, title: restoreLabel, 'aria-label': restoreLabel, 'aria-expanded': false, disabled: working,
+      })
+    }
+    if (inConversation && roundKey && !showRound && !currentRound) toolActions.push({
+      label: '新一轮', run: () => setRoundConfirm({key: roundKey}), disabled: working || broadcasting || Boolean(roundBlocker), dialog: true,
+    })
+    if (showOther && partialRound) toolActions.push({ label: restoreLabel, run: restoreLayout, disabled: working })
+    if (!standalone && sourceInMenu) toolActions.push({ label: '返回来源 · ' + sourceLabel, run: onExit })
+    if (mergeInMenu && canPreviewIntegration) toolActions.push({ label: mergeLabel, run: () => openIntegration(), disabled: working, dialog: true })
+    if (narrow && onWeb) toolActions.push({ label: '网页对话', run: openWeb, disabled: working })
+    toolActions.push({ label: historyLabel, run: toggleHistory, disabled: working })
+    if (minimal) toolActions.push({ label: '设置', run: toggleSettings, disabled: working || !settings, dialog: true })
+    if (layoutInMenu) toolActions.push(...layoutChoices.map(choice => ({ ...choice, disabled: working || !canManageWindows })))
     const toolsMenuFallback = toolActions.length > 0 && h('details', { className: cls('more-tools'), ref: toolsMenu },
       h('summary', { className: mp('button') + ' ' + mp('button--icon'), title: '更多操作', 'aria-label': '更多操作' },
         toolIcon('M5 12h.01M12 12h.01M19 12h.01')),
-      h('div', { className: mp('popover') }, ...toolActions.map(action => button(action.label, action.run, {
+      h('div', { className: mp('popover') }, ...toolActions.map(action => button(action.label, () => { closeToolsMenu(); action.run() }, {
         key: action.label, disabled: action.disabled,
+        'aria-expanded': action.run === toggleHistory ? historyOpen : undefined,
         'aria-label': action.label, 'aria-haspopup': action.dialog ? 'dialog' : undefined,
         className: mp('button') + ' ' + mp('popover-action'),
       }))))
     const toolsTrigger = toolsMenuFallback && (renderToolsTrigger?.(toolActions, '更多操作', toolsMenuFallback) || toolsMenuFallback)
 
     const currentError = (!projectOpen && (error || (!runId && !checkingWorkspace && prepare?.worktreeError))) || pollError
+    if (storageRecovery) return h('section', {className: 'dsh-multipane dsh-comparison', 'aria-label': '请外援工作台'},
+      h('header', {className: mp('header')}, h('h1', {className: mp('title')}, '恢复工作台存储'),
+        dialogButton('关闭工作台', () => onExit?.(), false)),
+      renderRecovery())
     return h('section', { className: 'dsh-multipane dsh-comparison', 'aria-label': '请外援工作台',
       onKeyDownCapture: (event: any) => {
         if (event.key !== 'Tab') return
@@ -5842,21 +6594,22 @@ export function createComparisonWorkbench(React: ReactHost, {
       'data-comparison-run': runId || undefined,
       'data-native-link-sidebar': nativeLinkSidebar || undefined,
       'data-maximized': maximized ? 'true' : undefined, 'data-view': tab },
-    h('header', { className: mp('header') },
+    h('header', { className: mp('header'), ref: header.ref,
+      'data-narrow': narrow || undefined, 'data-minimal': minimal || undefined },
       h('div', { className: mp('header-leading') },
-        h('h1', { className: mp('title'), ref: workbenchHeading, tabIndex: -1 }, currentGroup
+        h('h1', { className: mp('title'), ref: workbenchHeading, tabIndex: -1 }, showGroupTitleInHeader && currentGroup
           ? h('span', { className: cls('group-title'), title: currentGroup.title }, currentGroup.title)
           : localizeLabel(BRAND_NAME)),
         currentRun?.archivedAt && h('span', { className: cls('muted'), title: '恢复工作台后可继续操作' }, '已归档'),
-        currentRun && tab === 'conversation' && (standalone || expandedPaneCount > 1 || canManageWindows || showDetachedWindows) &&
-          h('div', { className: cls('window-controls') },
+        showLayout && !layoutInMenu && (compact ? compactLayouts(h, multiplePreset.id, working || !canManageWindows, layoutChoices)
+          : h('div', { className: cls('window-controls') },
           h('div', { role: 'group', 'aria-label': '窗口布局', className: mp('layout') },
-          ...PRESETS.map((preset) =>
-            iconButton(preset.id === 'single' ? '单窗口布局' : `${preset.label}布局`, () => switchLayout(preset), layoutIcon(h, preset.id), {
+          ...PRESETS.map((preset, index) =>
+            iconButton(layoutChoices[index].label, layoutChoices[index].run, layoutIcon(h, preset.id), {
               key: preset.id, 'data-layout-preset': preset.id,
               'aria-pressed': multiplePreset.id === preset.id && expandedPaneCount === preset.count,
-              disabled: working || workbenchReadOnly || !canManageWindows,
-            })))),
+              disabled: working || !canManageWindows,
+            }))))),
         projectControl(),
         currentRun && tab === 'conversation' && showDetachedWindows && h('details', {
           ref: detachedMenu, className: cls('more-tools') + ' ' + cls('detached-windows'),
@@ -5875,45 +6628,25 @@ export function createComparisonWorkbench(React: ReactHost, {
                 !route.cleanedAt && onOpenSession && button('打开', () => onOpenSession(route.sessionId), {
                   'aria-label': `打开 ${route.title}`, title: '在原生会话中打开', disabled: working, className: mp('button') + ' ' + cls('detached-open'),
                 }),
-                canManageWindows && !route.cleanedAt && button('加回', () => reattachWindow(route), {
-                  'aria-label': `加回 ${route.title}`, title: '把这个窗口放回布局', disabled: working || openRoutes.length >= 6,
+                canManageWindows && !route.cleanedAt && button('重新添加', () => reattachWindow(route), {
+                  'aria-label': `重新添加 ${route.title}`, title: '将此窗口重新添加到布局', disabled: working || openRoutes.length >= 6,
                   className: mp('button') + ' ' + cls('detached-attach'),
                 }))
             }), currentRun.sourceCwd && detachedRoutes.some(route => !route.releasedWorktree && (route.branch || route.quarantinePath)) && h('li', { key: 'cleanup' },
               button('管理工作树…', () => previewProjectCleanup(currentRun.sourceCwd), { disabled: working,
                 className: mp('button') + ' ' + mp('popover-action') }))))),
-        partialRound && tab === 'conversation' &&
-          button('继续准备本轮窗口', () => openNextRound(partialRound.decisionId),
-            { 'aria-busy': preparingRound, disabled: working || broadcasting }),
-        currentRun && tab === 'conversation' && !focusedView && !currentRound && roundDecisionId &&
-          button(currentRun.chatOnly ? '继续多窗口对话' : '在此分支上继续多窗口对话', () => openNextRound(roundDecisionId),
-            { 'aria-busy': preparingRound, disabled: working || broadcasting }),
-        currentRun && tab === 'conversation' && focusedView && otherPaneCount > 0 &&
-          (roundDecisionId && !partialRound && manuallyFocusedDecision !== roundDecisionId && !historicalPane && activePaneId === currentRun.selection?.routeId
-            ? button(currentRun.chatOnly || (currentRound && !currentRound.baseCommit)
-              ? '继续多窗口对话' : '在此分支上继续多窗口对话', () => openNextRound(roundDecisionId),
-              { 'aria-expanded': false, 'aria-busy': preparingRound, disabled: working || broadcasting })
-            : button(`显示其他 ${otherPaneCount} 个窗口`, () => restoreWindowLayout(true),
-              { 'aria-expanded': false, disabled: working })),
-        currentRun && tab === 'results' && button('返回对话', () => {
-          if (applicationPreviewRead.current) closeApplicationReview()
-          setTab('conversation')
-          workbenchHeading.current?.focus({ preventScroll: true })
-        }),
-        !standalone && button(sourceLabel, onExit, { className: mp('button') + ' ' + cls('source'), title: '返回来源 · ' + sourceLabel }),
+        headerAction(),
+        !standalone && !sourceInMenu && button(sourceLabel, onExit, { className: mp('button') + ' ' + cls('source'), title: '返回来源 · ' + sourceLabel }),
       ),
       h('div', { className: mp('toolbar') },
-        onWeb && button('网页对话', () => onWeb(runId, { layout, choice: layoutChoice, defaultLayout, focused, manuallyFocusedDecision,
-          tab, broadcastId, versions, historicalPane, maximized }), { disabled: working }),
-        canPreviewIntegration && button('合入…', () => openIntegration(), {
-          disabled: working, 'aria-label': '合入提交到目标分支',
-          'aria-description': '选择要合入的窗口和目标分支',
-          'aria-expanded': Boolean(integration), title: '合入提交到目标分支',
+        canPreviewIntegration && !mergeInMenu && button(mergeLabel, () => openIntegration(), {
+          className: mp('button') + ' ' + cls('merge-trigger'),
+          disabled: working, 'aria-label': mergeLabel,
+          'aria-expanded': Boolean(integration), title: mergeHint, 'aria-description': mergeHint,
         }),
-        iconButton(groupedHistory ? '工作台列表' : '历史', toggleHistory, toolIcon('M3 11a9 9 0 1 1 2.7 7M3 4v7h7m2-5v6l4 2'),
-          { 'aria-expanded': historyOpen, disabled: working }),
-        iconButton('设置', () => { if (settingsDraft) closeSettings(); else openSettings() }, toolIcon('M4 7h16M4 17h16M8 4v6m8 4v6'),
-          { 'aria-expanded': Boolean(settingsDraft), disabled: working || !settings }),
+        onWeb && !narrow && button('网页对话', openWeb, { disabled: working }),
+        !minimal && iconButton('设置', toggleSettings, toolIcon('M4 7h16M4 17h16M8 4v6m8 4v6'),
+          { 'aria-expanded': settingsOpen, disabled: working || !settings }),
         toolsTrigger,
         iconButton(maximizeLabel, () => setMaximized((previous) => !previous), maximizeIcon(maximized)),
         iconButton('关闭工作台', () => closeWorkbench(), h('svg', { className: mp('icon'), viewBox: '0 0 24 24', fill: 'none',
@@ -5925,10 +6658,10 @@ export function createComparisonWorkbench(React: ReactHost, {
           className: cls('launch-notice-close'), ref: gitLaunchNoticeClose,
           'aria-label': '关闭未提交改动提示', title: '关闭提示',
         }, toolIcon('m6 6 12 12M18 6 6 18')))),
-    settingsDraft && settingsPanel(settingsDraft),
+    renderSettings(),
     closeDraftReview && h(SelectionDialog, { title: '保留未发送的草稿？', onClose: () => setCloseDraftReview(false) },
       h('div', { className: cls('dialog-frame') },
-        h('header', { className: cls('dialog-header') }, h('h2', null, '保留未发送的草稿？')),
+        dialogHeading(h, 'review', '保留未发送的草稿？', () => setCloseDraftReview(false), working),
         h('div', { className: cls('dialog-body') },
           h('p', null, '放弃后，未发送的内容会丢失。保留后，下次打开这个工作台时可以继续编辑。')),
         h('footer', { className: cls('dialog-footer') },
@@ -5936,18 +6669,81 @@ export function createComparisonWorkbench(React: ReactHost, {
           dialogButton('保留草稿并关闭', () => closeWorkbench('keep'), working, true)))),
     endComparisonDialog(),
     broadcastHistoryDialog(),
-    !workbenchReadOnly && resizeDialog(),
+    analysis && analysis.runId === runId && analysisDialog(analysis, {
+      source: analysis.review ? paneSource(analysis.review.routeId) : undefined,
+      reloadModels: () => setReload(value => value + 1),
+      analysisTargets, availableModels, prepare, standalone, working, broadcasting,
+      active: () => projectMounted.current && activeRunId.current === analysis.runId,
+      busy: () => busy.current, setAnalysis, chooseAnalysisWindow, mutate, onReadOnlyRun,
+      delivered: (updated, target, retry) => analysisDelivered(analysis.requestId, updated, target, retry),
+      refresh: () => snapshotRefresh.current?.request(),
+    }),
+    reviewDraft && reviewDraft.runId === runId && reviewDraftDialog(reviewDraft),
+    manualCopy && h(SelectionDialog, {title: '手动复制评审材料', onClose: () => setManualCopy(''), wide: true},
+      h('div', {className: cls('dialog-frame')},
+        dialogHeading(h, 'review', '手动复制评审材料', () => setManualCopy(''), working),
+        h('div', {className: cls('dialog-body')},
+          h('p', null, '当前环境无法写入剪贴板。'),
+          h('div', {className: cls('question')}, h('textarea', {readOnly: true, rows: 10,
+            'aria-label': '评审材料', value: manualCopy, onFocus: (event: any) => event.currentTarget.select()}))),
+        h('footer', {className: cls('dialog-footer')}, dialogButton('关闭', () => setManualCopy(''), false)))),
+    reviewFiles?.runId === runId && reviewFiles && reviewFilesDialog(reviewFiles),
+    returnedReview?.runId === runId && returnedReview && returnReviewDialog(returnedReview),
+    assigning && windowAssignments && AssignmentDialog && h(AssignmentDialog, {key:runId, runId, models:availableModels,
+      preview: (routeIds:string[]) => call<AssignmentPreview[]>('assignment.preview',{runId, routeIds}),
+      chooseModel: async (sessionId:string, selection:ComparisonModel) => {
+        await call(standalone ? 'layout.model.select' : 'task.model.select', {sessionId, selection})
+        snapshotRefresh.current?.request()
+      },
+      routes: assignmentRoutes, disabled: working || broadcasting || preparingWindows || !composerAvailable,
+      requestId: clientRequestId,
+      dispatch: async (row: ComparisonRoute, text: string, requestId: string, assignmentFingerprint: string) => {
+        const delivered = await call<ComparisonRun>('followup', {runId, clientRequestId:requestId, text, mode:'queue',
+          routeIds:[row.id], recipientSessionId:row.sessionId, recipientCwd:row.cwd, assignmentFingerprint, roundDecisionId})
+        const result = delivered.routes.find(item => item.id === row.id && item.sessionId === row.sessionId)
+          ?.dispatches.find(item => item.broadcastId === requestId)
+        if (!result || ['not-sent','uncertain','cancelled'].includes(result.phase)) throw new Error(result?.error || '请核对投递记录。')
+      },
+      append: appendSessionDraft, close: () => setAssigning(false), completed: (sent?: boolean) => {
+        setAssigning(false)
+        if (sent) snapshotRefresh.current?.request()
+        setResultNotice({text: sent ? windowAssignments.assignmentLabels.sent : windowAssignments.assignmentLabels.drafted, temporary: true})
+      }}),
+    !workbenchReadOnly && !(launchDirty?.launch.entry === 'resize') && resizeDialog(),
+    !workbenchReadOnly && roundDialog(),
     !workbenchReadOnly && taskAdoptionDialog(),
-    !workbenchReadOnly && paneAdoptionDialog(),
+    !workbenchReadOnly && !(commitWindow && commitWindow.runId === runId) && (paneAdoptionDialog() ?? integrationDialog()),
     forgetDialog(),
-    !workbenchReadOnly && !(commitWindow && commitWindow.runId === runId) && integrationDialog(),
     !workbenchReadOnly && commitWindow && commitWindow.runId === runId && h(WindowCommitDialog, {
-      key: commitWindow.route.sessionId, runId, route: commitWindow.route, close: () => setCommitWindow(null),
-      completed: () => { setCommitWindow(null); gitRefresh.current?.request(); if (integration) readIntegration(integration) },
+      key: commitWindow.route.sessionId, runId, route: commitWindow.route, ...(commitWindow.defaultMessage && { defaultMessage: commitWindow.defaultMessage }),
+      close: () => setCommitWindow(null),
+      completed: () => {
+        const returning = commitWindow.returnsToAdoption
+        setCommitWindow(null)
+        if (integration) readIntegration(integration.only ? integration : {
+          ...integration, opening: { mainlineOnly: false, preserveSelection: !integration.empty },
+        })
+        if (!returning) {
+          gitRefresh.current?.request()
+          return
+        }
+        // Hand control back to the adoption dialog with a fresh Git preview, the same read
+        // the dialog's own recheck button runs, so the merge becomes confirmable.
+        invalidateGitStatus()
+        const review = paneAdoption
+        if (review && review.runId === runId) setAdoptionMerge({ ...review, error: undefined }, review.merge)
+      },
     }),
     gitSetupDialog(),
+    launchDirty && h(LaunchDirtyDialog, {
+      key: launchDirty.cwd, review: launchDirty, close: closeLaunchDirty,
+      retry: () => setLaunchDirty(previous => previous && { ...previous, error: undefined }),
+      choose: (choice: 'commit' | 'head', fingerprint?: string) => resolveLaunchDirty(launchDirty, choice, fingerprint),
+    }),
     !workbenchReadOnly && cleanupReview(),
-    historyOpen && (groupedHistory ? h('div', { className: cls('group-history') },
+    historyOpen && broadcastAnalysisOnly && historyControls(),
+    historyOpen && (showingRounds ? h('div', {className: cls('group-history'), role: 'region', 'aria-label': '广播轮次'},
+      historyRounds()) : groupedHistory ? h('div', { className: cls('group-history') },
       h(WorkbenchGroupList, {
         groups: visibleGroups?.status === 'ready' ? visibleGroups.groups : [], currentId: runId, loading: !visibleGroups,
         error: visibleGroups?.status === 'error' ? visibleGroups.message : undefined, disabled: working,
@@ -5963,9 +6759,10 @@ export function createComparisonWorkbench(React: ReactHost, {
         onSetArchived: workbenchArchiving ? setGroupArchived : undefined,
       }),
       visibleGroups?.status === 'error' && button('重新加载', reloadGroups, { disabled: working }),
+      renderRecoveredWorkbenches?.(() => openSettings('recovery')),
     ) : h('div', { className: cls('history'), 'aria-label': '对比历史' },
       button('新建工作台', () => switchRun(''), { disabled: working }),
-      history.length ? h('ul', null, ...history.map((entry) => h('li', { key: entry.id },
+      history?.length ? h('ul', null, ...history.map((entry) => h('li', { key: entry.id },
         button(entry.question || '空白工作台', () => openHistory(entry), {
           disabled: working, 'aria-current': entry.id === runId ? 'true' : undefined, title: entry.question || undefined }),
         h('span', { className: cls('muted') }, entry.dismissedAt ? '对比已结束' : entry.selectedRouteId === mainlineId ? '已保留主线'
@@ -5976,40 +6773,53 @@ export function createComparisonWorkbench(React: ReactHost, {
       ))) : h('div', { className: cls('history-empty') },
         h('p', { className: cls('muted') }, '还没有对比记录')),
     )),
+    !workbenchReadOnly && currentRun?.adoptionCleanups?.map(job => h(AdoptionCleanupStatus, {
+      key: job.token, runId, job, working, mutate, refresh: refreshWorkbenchAfterGit,
+      receipt: currentRun.integrations?.find(item => item.id === job.integrationId),
+      showReceipt(receipt: ComparisonIntegrationRecord) {
+        showMergeContinuation(receipt)
+        setIntegration(previous => previous && {...previous, showFullReceipt:true, deleteMergedBranch:false, deleteMergedWorktrees:false})
+      },
+    })),
     h('div', { role: 'status', 'aria-live': 'polite', 'aria-atomic': true,
-      'data-round-progress': showRoundProgress ? true : undefined, className: showRoundProgress ? cls('round-progress') : undefined },
-      roundStatus && h('span', null, roundStatus),
+      'data-round-progress': showRoundProgress ? true : undefined, className: showRoundProgress || showRoundBlocker ? cls('round-progress') : undefined },
+      showRoundBlocker && h('span', { title: roundBlocker }, roundBlocker),
+      showRoundBlocker && roundBlocker && adopted && pendingAdoptionCleanup && button(adoptionRecoveryLabel(pendingAdoptionCleanup),
+        () => openAdoptionCleanupRecovery(adopted, pendingAdoptionCleanup), { disabled: working, 'aria-haspopup': 'dialog' }),
+      roundStatus && h('span', { title: roundStatus }, roundStatus),
       countedRound && h('progress', { max: countedRound.total, value: countedRound.readyCount, 'aria-hidden': true }),
-      countedRound && h('span', null, `已就绪 ${countedRound.readyCount}/${countedRound.total} 个窗口`),
-      waitingRoundTitles && h('span', null, `等待「${waitingRoundTitles}」完成当前任务或工作树操作。`)),
+      countedRound && h('span', { className: cls('round-count') }, `已就绪 ${countedRound.readyCount}/${countedRound.total} 个窗口`),
+      waitingRoundLabel && h('span', { title: waitingRoundLabel }, waitingRoundLabel)),
     currentError && h('div', { role: 'alert', className: mp('alert') }, currentError,
       onOpenSession && draftRecovery?.runId === runId && draftRecovery.message === currentError &&
         button('打开原会话', () => {
           if (onOpenSession(draftRecovery.sessionId) === false) setError('暂时无法打开此窗口的对话。')
         }, { disabled: working }),
+      standalone && !runId && !prepare?.source.cwd && button('重新查询', () => prepareWorkspace(workspace), {disabled: working}),
       !standalone && !runId && button('重新打开工作台', () => {
         if (prepare && !prepare.worktreeError) void startTaskWorkbench(retryTaskStart.current === 'resume')
         else { autoTask.current = retryTaskStart.current; setReload(value => value + 1) }
       }, { disabled: working }),
       pollError && button('重新查询', () => setReload((value) => value + 1), { disabled: working }),
-      standalone && pollError && button('新建工作台', () => switchRun(''), { disabled: working })),
+      pollError && (standalone || sourceSessionId) && newWorkbenchButton()),
     unconfirmedBroadcast && !broadcasting && button('核对并继续本次广播', () => {
       const attempt = broadcastDrafts.get(broadcastKey)?.attempt
       if (attempt) sendBroadcast(view => submitBroadcast(attempt, view), 'registering')
     }, { disabled: working }),
     broadcastAttention && h('div', { className: cls('workbench-notice') },
-      h('span', { role: 'status' }, '有一轮广播待核对。'),
+      h('span', { role: 'status', title: '有一轮广播待核对。' }, '有一轮广播待核对。'),
       button('查看本次广播', () => openBroadcastResults(broadcastAttention), { disabled: working })),
     archiveRollbackPending && h('div', { className: cls('workbench-notice') },
-      h('span', { role: 'status' }, '部分窗口的归档状态尚未恢复，暂时只能查看对话。'),
+      h('span', { role: 'status', title: '部分窗口的归档状态尚未恢复，暂时只能查看对话。' }, '部分窗口的归档状态尚未恢复，暂时只能查看对话。'),
       button('重试恢复归档状态', recoverArchiveState, { disabled: working })),
     !workbenchReadOnly && currentRun?.gitSetupRequired && currentRun.phase !== 'cancelled' && !currentRun.dismissedAt && h('div', { className: cls('workbench-notice') },
-      h('span', { role: 'status' }, '外援等待 Git 设置'),
+      h('span', { role: 'status', title: '外援等待 Git 设置' }, '外援等待 Git 设置'),
       h('div', { className: mp('actions') },
         dialogButton('取消准备', cancelWorkbenchPreparation, working || Boolean(currentRun.preparationCancelRequested)),
         dialogButton(requireWorkbenchWorktrees ? '准备工作树' : '选择如何打开', () => openTaskGitSetup(currentRun), working, true))),
-    currentRun?.chatOnly && !currentRun.selection && h('div', { className: cls('workbench-notice') },
-      h('span', { role: 'status', className: cls('muted') }, standalone ? '窗口只读 · 共用项目目录' : '外援窗口只读 · 共用项目目录'),
+    currentRun?.chatOnly && !workbenchReadOnly && !currentRun.dismissedAt && currentRun.phase !== 'cancelled' && !currentRun.selection && h('div', { className: cls('workbench-notice') },
+      h('span', { role: 'status', className: cls('muted'), title: standalone ? '窗口只读 · 共用项目目录' : '外援窗口只读 · 共用项目目录' },
+        standalone ? '窗口只读 · 共用项目目录' : '外援窗口只读 · 共用项目目录'),
       dialogButton('新建并行修改工作台', () => {
         if (standalone) void startStandalone({ cwd: currentRun.sourceCwd, layout: currentRun.layout ?? 'dual', nativeWorkbench: true }, true)
         else void startTaskWorkbench()
@@ -6047,7 +6857,7 @@ export function createComparisonWorkbench(React: ReactHost, {
         const pending = currentRun.taskAdoption!
         requestTaskAdoptionPreview({runId, routeId: pending.routeId, resultId: pending.resultId}, true)
       }, { disabled: working })),
-    currentRun && batchNotice && !currentRun.gitSetupRequired
+    currentRun && batchNotice && (!currentRun.gitSetupRequired || currentRun.phase === 'cancelled')
       && h('div', { className: cls('batch-line') },
       h('span', { role: 'status', className: cls('muted'), title: runLabel[currentRun.phase] },
         currentRun.preparationCancelRequested ? '正在取消准备…'
@@ -6066,22 +6876,26 @@ export function createComparisonWorkbench(React: ReactHost, {
         button('取消等待', cancelWorkbenchPreparation, { disabled: working }),
       !workbenchReadOnly && !currentRun.preparationCancelRequested && currentRun.phase === 'preparing' &&
         button('取消准备', cancelWorkbenchPreparation, { disabled: working }),
-      !workbenchReadOnly && currentRun.phase === 'needs_attention'
-        && button(currentRun.sourceAtSeq === undefined ? (standalone ? '重新准备窗口' : '从当前进度重新准备') : '重新检查',
-          async () => {
-            if (currentRun.sourceAtSeq === undefined) void mutate(async () => setRun(await call('retry', { runId })))
-            else await mutate(async () => setRun(await call('retry', { runId })))
-          }, { disabled: working, className: mp('button') + ' ' + mp('button--primary') }),
+      recoveryAction(currentRun),
       !workbenchReadOnly && currentRun.routes.some((route) => route.phase === 'needs-attachments') && !sourceFiles.length
         && h('label', { className: cls('check') }, '选择原附件 ',
           h('input', { type: 'file', multiple: true, 'aria-label': '选择原附件', disabled: working,
             onChange: (event: any) => { void restoreFiles(event.currentTarget.files).catch(failure => setError(errorText(failure))); event.currentTarget.value = '' } })),
     ),
     h('div', { className: cls('conversations'), hidden: tab !== 'conversation' },
+      reviewTextPreview(),
+      fileOverlaps.length > 0 && h('div', { className: cls('workbench-notice') },
+        h('span', { role: 'status', title: fileOverlaps.map(item => item.path + ' · ' + item.windows.join(', ')).join('\n') },
+          `有 ${fileOverlaps.length} 个文件在多个工作树中改动，合入时可能冲突。`,
+          ' ', fileOverlaps.slice(0, 3).map(item => item.path + ' (' + item.windows.join(', ') + ')').join(' · '),
+          fileOverlaps.length > 3 && '…')),
       h('div', { className: mp('grid'), 'data-layout': layoutPreset.id, ref: paneGrid, inert: closingWorkbench || undefined,
         style: { '--qask-columns': gridGeometry.columns, '--qask-rows': gridGeometry.rows } },
         showMainline && mainlinePane(),
         !currentRun && standalone && standaloneEmpty(),
+        !currentRun && !standalone && taskLaunchCancelled && h('div', { className: mp('empty'), role: 'status' },
+          '已取消打开工作台。',
+          button('重新打开工作台', () => { void startTaskWorkbench(false) }, { disabled: working })),
         ...(currentRun ? visibleRoutes.map((route) => {
           const isNativeMainline = route.id === nativeMainlineRoute?.id
           const prior = historicalPane?.routeId === route.id
@@ -6103,7 +6917,8 @@ export function createComparisonWorkbench(React: ReactHost, {
           const awaitingRoundWorktree = Boolean(!prior && !isNativeMainline && !released && partialRound &&
             !hasPreparedRoundBinding(partialRound, route))
           const cleaned = attempt.cleanedAt ? attempt.purgedAt ? '窗口目录已永久删除' : unavailableWorktree : ''
-          const canEditWorktree = !workbenchReadOnly && !historicalPane && !cleaned
+          const readOnlyChat = Boolean(worktrees.readOnlyStandalone && standalone && currentRun.chatOnly && !route.implementationEnabled)
+          const canEditWorktree = !readOnlyChat && !workbenchReadOnly && !historicalPane && !cleaned
           const canSwitch = canEditWorktree && !released && !currentRun.restoration && !route.implementationPreparation
             && !currentRun.dismissedAt && route.id !== mainlineId && !busyRoutes.has(route.phase)
           const hasWorktree = Boolean(route.workspaceSnapshot || isolatedWorktree || route.allocatedWorktree ||
@@ -6140,6 +6955,7 @@ export function createComparisonWorkbench(React: ReactHost, {
           const showMergeInHeader = !reviewPaneAdoption && singleConversation && canMergeAdoptedWindow
           const onMainlineCheckout = standalone && currentRun.mergeTarget?.cwd === route.cwd &&
             currentRun.mergeTarget?.branch === route.branch
+          const context = !prior && !awaitingRoundWorktree ? paneContext(route.id) : undefined
           const paneMenuActions: PaneMenuAction[] = []
           const paneMenuButton: typeof windowMenuButton = (label, action, props) => {
             if (!nativePaneMenu) return windowMenuButton(label, action, props)
@@ -6149,7 +6965,7 @@ export function createComparisonWorkbench(React: ReactHost, {
           const routeReceipt = prior ? undefined : pendingMergeReceipts.find(receipt =>
             (receipt.continuationSource?.routeId ?? ('routeId' in receipt ? receipt.routeId : undefined)) === route.id)
           const mergeAction = !workbenchReadOnly && !prior && (conflictHandoff?.runId === runId && conflictHandoff.sessionId === route.sessionId
-            ? paneMenuButton('重新预检合并', () => readIntegration({ ...conflictHandoff,
+            ? paneMenuButton('重新预检合入', () => readIntegration({ ...conflictHandoff,
               continuationResultId: conflictHandoff.continuationResultId && (route.result?.status === 'completed' ? route.result.id : conflictHandoff.continuationResultId) }),
             { disabled: working || paneBusy })
             : reviewPaneAdoption && canMergeAdoptedWindow && adoptionStatus !== 'eligible'
@@ -6164,17 +6980,20 @@ export function createComparisonWorkbench(React: ReactHost, {
           const canResumeRequest = !workbenchReadOnly && !currentRun.dismissedAt && recoverable && route.cwd
           const canViewBroadcast = !currentRun.dismissedAt && recoverable && !compactModelRequest
           const preparationNotice = !cleaned && !released && !hasConversation && (prior || !deliveryDetail)
-            ? !prior && (route.phase === 'pending' || route.phase === 'preparing') ? '准备窗口…'
+            ? !prior && currentRun.phase === 'needs_attention' && route.phase === 'pending' ? '窗口准备中断。'
+              : !prior && (route.phase === 'pending' || route.phase === 'preparing') ? '准备窗口…'
               : !prior && route.phase === 'cancelled' ? '此窗口的准备已取消。' : '此窗口没有可打开的会话。'
             : undefined
           const showDelivery = cleaned || preparationNotice || !prior && !released && (deliveryDetail || canUploadAttachments || canResumeRequest || canViewBroadcast)
           const canRetryPane = !workbenchReadOnly && !prior && !cleaned && !released && !currentRun.dismissedAt &&
-            !currentRun.gitSetupRequired && !currentRun.preparationCancelRequested && (!recoverable || !route.cwd) &&
+            !currentRun.gitSetupRequired && !currentRun.preparationCancelRequested && currentRun.phase !== 'cancelled' &&
+            currentRun.phase !== 'waiting_layout' && (currentRun.phase !== 'needs_attention' || currentRun.sourceAtSeq !== undefined) &&
+            !route.purgedAt && (!recoverable || !route.cwd) &&
             (!currentRun.nativeWorkbench || !route.cwd && !isNativeMainline) &&
-            (retryable.has(route.phase) || route.phase === 'pending' && currentRun.phase === 'needs_attention' && currentRun.sourceAtSeq !== undefined)
+            (retryable.has(route.phase) || route.phase === 'pending' && currentRun.phase === 'needs_attention')
           const paneMenuFallback = [mergeAction,
             canMergeAdoptedWindow && canBringBackHere && paneMenuButton(bringBackLabel, () => requestAdoption(route, paneResult?.id)),
-            !workbenchReadOnly && routeReceipt && paneMenuButton('查看对话接续', () => showMergeContinuation(routeReceipt)),
+            !workbenchReadOnly && routeReceipt && paneMenuButton('查看接续记录', () => showMergeContinuation(routeReceipt)),
             canPrepareWorktree && paneMenuButton('准备工作树', () => prepareSelectedWorktree(route), { disabled: working || paneBusy }),
             canRetryPane && !showDelivery && retryRoute(route, paneMenuButton),
           ].filter(Boolean)
@@ -6214,12 +7033,13 @@ export function createComparisonWorkbench(React: ReactHost, {
             selection: prior ? undefined : route.workspace,
             projectDirectory: currentRun.sourceCwd, currentAllowed: true,
             currentReadOnly: true, busy: working,
-            readOptions: readProjectWorktrees,
+            readOptions: readOnlyChat ? undefined : readProjectWorktrees,
             readGitStatus: !prior && route.cwd && !route.cleanedAt && !route.detachedAt && !route.releasedWorktree
               ? (signal: AbortSignal) => readWorktreeGitStatus(route, signal) : undefined,
             readOptionsScope: JSON.stringify([currentRun.id, route.sessionId, route.attempt, route.cwd, route.repoRoot, route.branch]),
-            onCreate: !canSwitch && canEditWorktree && !released && !currentRun.dismissedAt ? createProjectWorktree : undefined,
-            onCommit: !workbenchReadOnly && !prior && !isNativeMainline && !currentRun.dismissedAt && !paneBusy &&
+            onCreate: !canSwitch && !(worktrees.readOnlyStandalone && standalone && currentRun.chatOnly) && canEditWorktree && !released && !currentRun.dismissedAt ? createProjectWorktree : undefined,
+            onChanges: context?.onChanges, onReview: context?.onReview,
+            onCommit: canEditWorktree && !prior && !isNativeMainline && !currentRun.dismissedAt && !paneBusy &&
               canCommitWindow(route) ? () => setCommitWindow({runId: currentRun.id, route}) : undefined,
             onDelete: canEditWorktree ? previewWorktreeDeletion : undefined,
             onChoose: canSwitch ? (workspace: ComparisonWorkspaceChoice) => updateRouteWorkspace(route.id, 'set', {workspace}) : undefined,
@@ -6236,7 +7056,7 @@ export function createComparisonWorkbench(React: ReactHost, {
               h('span', { className: cls('pane-permission'), role: 'status',
                 'aria-label': `${route.title} 的权限`, title: '这个窗口实际生效的写入权限' },
                 route.permissionMode ? permissionLabel[route.permissionMode] ?? route.permissionMode : undefined),
-            reviewPaneAdoption && adoptedHere && !prior && !canAdoptHere ? h('span', { className: cls('pane-status'), role: 'status' }, '已采纳')
+            reviewPaneAdoption && adoptedHere && !prior && !canAdoptHere && !paneBusy && !checkingReply ? h('span', { className: cls('pane-status'), role: 'status' }, '已采纳')
               : adoptionStatus === 'old' && !cleaned && (hasCompletedReply || inheritedReply) ? h('span', { className: cls('pane-status'), role: 'status',
                 title: '继续对话，完成新回复后可以采纳。' }, '本轮未采纳')
               : !reviewPaneAdoption && singleConversation && adoptedWindowReady ? showMergeInHeader ? button('合入主线…', () => openIntegration(route, true), {
@@ -6256,29 +7076,21 @@ export function createComparisonWorkbench(React: ReactHost, {
                 title: implementation && adopted?.id === route.id ? '已请求启动实施团队。' : (roundDispatch?.error || route.error || paneStatus) },
                 paneStatus),
             reviewPaneAdoption && adoptedHere && !prior && !workbenchReadOnly && pendingAdoptionCleanup?.routeId === route.id &&
-              button('核对剩余清理', () => openAdoptionCleanupRecovery(route, pendingAdoptionCleanup), {
+              button(adoptionRecoveryLabel(pendingAdoptionCleanup), () => openAdoptionCleanupRecovery(route, pendingAdoptionCleanup), {
                 disabled: working, 'aria-haspopup': 'dialog', className: mp('button') + ' ' + cls('pane-decision'),
               }),
             canBringBackHere && !canMergeAdoptedWindow && button(bringBackLabel, () => requestAdoption(route, paneResult?.id), {
               className: mp('button') + ' ' + cls('pane-decision'), disabled: working,
               'aria-label': `${bringBackLabel} · ${route.title}`, title: bringBackHint,
             }, paneDecisionText(bringBackLabel)),
+            context ? context.menu(paneMenuFallback) : actionMenu('窗口操作 · ' + route.title, '窗口操作', paneMenuFallback, false),
             isNativeMainline && h(ChildTasks, { tasks: mainline?.children ?? prepare?.source.children ?? [],
               known: mainline?.childrenKnown ?? prepare?.source.childrenKnown }),
             !workbenchReadOnly && !cleaned && !prior && (cancellable || (!latestDispatch && ['pending', 'needs-attachments'].includes(route.phase))) && route.sessionId
               && iconButton('取消待发 · ' + route.title, () => {
-              void mutate(async () => setRun(await call('cancel', { runId, routeId: route.id, dispatchId: latestDispatch?.id })))
+              const targetRunId = runId
+              void mutate(async () => applyRunIfCurrent(targetRunId, await call('cancel', { runId: targetRunId, routeId: route.id, dispatchId: latestDispatch?.id })))
             }, toolIcon('M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM6 18 18 6'), { disabled: working }),
-            paneMenuFallback.length > 0 &&
-              h('details', { className: cls('more-tools') + ' ' + cls('window-menu'), onToggle: (event: any) => {
-                const menu = event.currentTarget as HTMLDetailsElement
-                if (menu.open) {
-                  if (windowMenu.current && windowMenu.current !== menu) windowMenu.current.open = false
-                  windowMenu.current = menu
-                } else if (windowMenu.current === menu) windowMenu.current = null
-              } }, h('summary', { className: mp('button') + ' ' + mp('button--icon'), 'aria-label': '窗口操作 · ' + route.title, title: '窗口操作' },
-                toolIcon('M5 12h.01M12 12h.01M19 12h.01')),
-              h('div', { className: mp('popover') }, ...paneMenuFallback)),
             paneViewButton(route.id, route.title),
             showRemovePane && iconButton('移出此窗口 · ' + route.title, () => detachWindow(route),
               toolIcon('M6 6l12 12M18 6 6 18'), { disabled: working || Boolean(detachBlocked),
@@ -6292,7 +7104,8 @@ export function createComparisonWorkbench(React: ReactHost, {
           button('取消', () => setAdopting(null), { disabled: working })),
         showDelivery && h('div', { className: mp('delivery') },
           cleaned && h('span', { role: 'status' }, cleaned),
-          preparationNotice && h('span', { role: 'status' }, preparationNotice),
+          preparationNotice && h('span', { role: 'status',
+            className: preparingWindows && !prior && !route.cwd ? cls('window-loading') : undefined }, preparationNotice),
           ...(prior || cleaned ? [] : [
           deliveryDetail && h('span', { className: mp('delivery-detail'),
             title: deliveryDetail }, compactModelRequest && missingModel ? '请选择模型' : deliveryDetail),
@@ -6309,7 +7122,7 @@ export function createComparisonWorkbench(React: ReactHost, {
           h('summary', null, '上次准备的目录'),
           ...route.implementationPreparationHistory.filter(previous => previous.allocated).map(previous =>
             h('div', { key: previous.attempt }, h('code', null, previous.allocated!.path),
-              openWorkspaceDirectory && button('打开目录', () => {
+              openWorkspaceDirectory && canOpenWorkspaceDirectory() && button('打开目录', () => {
                 void openWorkspaceDirectory(previous.allocated!.path).catch(failure => setError(errorText(failure)))
               }, { disabled: working, 'aria-label': '打开上次准备的目录 ' + previous.allocated!.path })))),
         !prior && tab === 'conversation' && (resultStatus || (isNativeMainline && taskCleanupRetry))
@@ -6323,11 +7136,13 @@ export function createComparisonWorkbench(React: ReactHost, {
           button('返回当前窗口', () => route.cleanedAt ? setHistoricalPane(null) : openRoute(route), { disabled: working })),
         !cleaned && hasConversation && h('div', { className: mp('conversation') },
           h(NativeConversation, { sessionId: attempt.sessionId, SessionProvider, renderFactorySlot, nativeLinkSidebar,
-            ...(isNativeMainline ? { fallback: button('打开原对话', onExit) } : {}),
+            fallback: isNativeMainline ? button('打开原会话', onExit)
+              : button('查看结果', () => setTab('results')),
             historyOnly: Boolean(prior) || released || awaitingRoundWorktree || workbenchReadOnly || (preparingToolQuestion && !isNativeMainline),
             onReady: !workbenchReadOnly && !prior && !released && !awaitingRoundWorktree && (!preparingToolQuestion || isNativeMainline)
               ? onApplicationDraftReady(attempt.sessionId) : undefined,
             layoutManaged: standalone && Boolean(currentRun.layout),
+            modelRestoreFailure: route.modelRestoreFailure,
             taskModelManaged: currentRun.entry === 'task' && !isNativeMainline })),
         awaitingRoundWorktree && !cleaned && h('p', { className: cls('muted'), role: 'status' }, '本轮工作树准备好后即可继续输入。',
           paneBusy && onOpenSession && button('打开原会话', () => onOpenSession(route.sessionId), { disabled: working })),
@@ -6340,7 +7155,8 @@ export function createComparisonWorkbench(React: ReactHost, {
           )
         }) : []),
         currentRun && !paneCount && h('div', { className: mp('empty') },
-          h('p', null, '此工作台没有打开的窗口'), button('查看结果', () => setTab('results'))),
+          h('p', null, '此工作台没有打开的窗口'), button('查看结果', () => setTab('results')),
+          !workbenchReadOnly && !batchNotice && !currentRun.dismissedAt && !currentRun.gitSetupRequired && newWorkbenchButton()),
       ),
       composerAvailable && (composerCollapsed
         ? h('footer', { className: mp('footer') + ' ' + cls('composer-collapsed') },
@@ -6351,11 +7167,11 @@ export function createComparisonWorkbench(React: ReactHost, {
         : h('footer', { className: mp('footer') },
             h(WorkbenchBroadcastComposer, { key: broadcastKey, draftKey: broadcastKey,
               busy: working || broadcastDraftLocked(broadcast), recipients, selectedPaneIds: selectedIds, attachmentProgress,
-              sendBlocked: preparingWindows ? '窗口准备完成后可以广播' : broadcasting ? '上一条广播仍在发送' : undefined,
+              sendBlocked: roundBlocker || (preparingWindows ? '窗口准备完成后可以广播' : broadcasting ? '上一条广播仍在发送' : undefined),
               audienceLabel: hasMainline ? '新增窗口' : undefined,
               onCollapse: toggleComposer,
-              compare,
-              onOpenBroadcastHistory: recentBatch ? () => setBroadcastHistoryOpen(true) : undefined,
+              compare, assignmentControl: assignmentControl(),
+              onOpenBroadcastHistory: recentBatch ? openRoundHistory : undefined,
               onSelectRecipient: setRecipient,
               onTextChange: (text: string) => editBroadcast({ text }),
               onFilesChange: (files: BroadcastFile[]) => editBroadcast({ files }),
@@ -6367,9 +7183,21 @@ export function createComparisonWorkbench(React: ReactHost, {
         h('div', { className: cls('results-toolbar') },
           h('h2', { ref: resultHeading, tabIndex: -1, title: resultTitle }, resultTitle),
           (standalone || supportsEndCleanup) && currentRun.dismissedAt && h('span', { role: 'status', className: cls('muted') }, '对比已结束'),
+          currentRun.dismissedAt && !workbenchReadOnly && newWorkbenchButton(),
+          onReturnReview && currentRun.chatOnly && currentRun.reviewOrigin && comparableEntries.length > 0 && button('带回评审意见', () =>
+            setReturnedReview({runId, items: comparableEntries.map(entry => ({
+              title:entry.title, text:entry.result.replies.join('\n'), selected:true}))}), {disabled:working || !comparableEntries.some(entry => entry.result.replies.some(text => text.trim()))}),
+          analyze && button('综合分析', analyze, {disabled:working || broadcasting, title:'使用默认窗口的当前模型综合分析'}),
+          analyze && actionMenu('分析选项', '分析选项', [
+            windowMenuButton('选择窗口和模型', analysisOptions, {disabled: working || broadcasting, 'aria-haspopup': 'dialog'})]),
+          !broadcastAnalysisOnly && comparableEntries.length >= 2 && reviewTargets.length > 0 && button('让模型对比', () =>
+            setReviewDraft({runId, sessionId:reviewTargets[0].sessionId, material:comparisonMaterial()}),
+            {disabled:working, 'aria-haspopup':'dialog', className:mp('button') + ' ' + mp('button--primary')}),
+          !broadcastAnalysisOnly && comparableEntries.length >= 2 && button('复制供模型对比', () => { void copyComparisonForLlm() }, { disabled: working }),
           canReviewEndedCleanup && button(endedCleanupLabel, requestEndComparison, {
             disabled: working, 'aria-haspopup': 'dialog',
           })),
+        baselineNotice && h('div',{role:'status', className:cls('baseline-notice')},baselineNotice),
         standalone && h('div', { className: cls('result-context') + ' ' + cls('muted') },
           h('span', null, '独立工作台'),
           currentRun.baseCommit && h('span', null, '组合原起点 ', h('code', { title: currentRun.baseCommit }, currentRun.baseCommit.slice(0, 10))),
@@ -6381,8 +7209,8 @@ export function createComparisonWorkbench(React: ReactHost, {
         (batches.length > 0 || missingBatch) && h('label', { className: cls('result-batches') }, '广播记录',
           select('广播记录', selectedBatch?.id ?? broadcastId ?? '', openBroadcastResults,
             [...(missingBatch ? [option(broadcastId!, '找不到这轮广播')] : []), ...batches.map((batch, index) => option(batch.id,
-            `${index === 0 ? '最新一轮' : new Date(batch.createdAt).toLocaleString()} · ${(batch.question || '附件广播').slice(0, 60)}`)),
-            option('', '各窗口最新结果')], working)),
+            `${index === 0 ? '最新一轮' : new Date(batch.createdAt).toLocaleString()} · ${batchTitle(batch).slice(0, 60)}`)),
+            option('', recordsLabel)], working)),
         !explicitWorkbenchActions && !workbenchReadOnly && shouldRemindCleanup(currentRun) && h('p', { className: cls('muted') }, '本次对比已完成，可在「清理工作树」预览未采纳的工作树。'),
         !workbenchReadOnly && applicationStatus(),
         mergeReceipt(currentRun.merges?.at(-1), !workbenchReadOnly),
@@ -6407,6 +7235,11 @@ export function createComparisonWorkbench(React: ReactHost, {
         ...resultRows.map(({ route, isNativeMainline, evidence, batchDispatch, mainlineReference, version, currentProgress, displayedPhase }) => {
           const adoptedResult = adopted?.id === route.id ? currentRun.selection?.resultId : undefined
           const appliedResult = currentRun.appliedResult?.routeId === route.id ? currentRun.appliedResult.resultId : undefined
+          const original = selectedBatch && currentRun.broadcasts?.find(item => item.id === selectedBatch.id)
+          const canExtend = original && !original.analysisTarget && !original.reviewTargets && !batchDispatch && !route.cleanedAt && !route.detachedAt && !isNativeMainline &&
+            !workbenchReadOnly && !currentRun.dismissedAt && recipients.some(item => item.id === route.id) &&
+            original.selectionDecisionId === (currentRun.selection?.decisionId ?? currentRun.selection?.selectedAt) &&
+            original.roundDecisionId === roundDecisionId
           const currentBatchTarget = !workbenchReadOnly && batchDispatch && !route.cleanedAt && !currentRun.dismissedAt &&
             route.dispatches.some(dispatch => dispatch.id === batchDispatch.id)
           const canResendBatchTarget = currentBatchTarget && !route.detachedAt && !batchDispatch.result && !batchDispatch.pendingReply && resendableBroadcast.has(batchDispatch.phase)
@@ -6467,9 +7300,10 @@ export function createComparisonWorkbench(React: ReactHost, {
             currentBatchTarget && !batchDispatch.result && !batchDispatch.pendingReply && h('div', { className: mp('actions') },
               canResendBatchTarget && button(batchDispatch.phase === 'uncertain' ? '核对并补发此窗口' : '补发此窗口',
                 () => retryBroadcast(route, batchDispatch), { disabled: working || broadcasting, 'aria-label': `补发本次广播 · ${route.title}` }),
-              cancellableBroadcast.has(batchDispatch.phase) && button('取消本次待发', () => {
-                void mutate(async () => setRun(await call('cancel', { runId, routeId: route.id, dispatchId: batchDispatch.id })))
-              }, { disabled: working, 'aria-label': `取消本次待发 · ${route.title}` }),
+              cancellableBroadcast.has(batchDispatch.phase) && button('取消排队发送', () => {
+                const targetRunId = runId
+                void mutate(async () => applyRunIfCurrent(targetRunId, await call('cancel', { runId: targetRunId, routeId: route.id, dispatchId: batchDispatch.id })))
+              }, { disabled: working, 'aria-label': `取消排队发送 · ${route.title}` }),
               retryAttachmentTarget === batchDispatch.id && currentRun.broadcasts?.find(batch => batch.id === batchDispatch.broadcastId)?.attachments?.some(file => !file.sha256)
                 && h('p', { className: cls('muted') }, '旧记录无法校验附件内容，请确认选择的是当时的原文件。'),
               retryAttachmentTarget === batchDispatch.id && h('label', null, '重新选择原附件 ',
@@ -6481,6 +7315,13 @@ export function createComparisonWorkbench(React: ReactHost, {
                   } }))),
             removed && h('p', { className: cls('muted') }, purged ? '窗口目录已永久删除。'
               : directWorktreeCleanupOnly ? '原工作树不可用。' : '窗口目录已回收，可在清理预览中查看。'),
+            canExtend && button('补发本轮给此窗口', () => extendBroadcast(route), {
+              disabled: working || broadcasting || Boolean(unconfirmedBroadcast), 'aria-label': '补发本轮给 ' + route.title }),
+            canExtend && retryAttachmentTarget === 'extend:' + route.id && h('label', null, '重新选择原附件 ',
+              h('input', {type: 'file', multiple: true, disabled: working || broadcasting, onChange: (event: any) => {
+                if (event.currentTarget.files?.length) extendBroadcast(route, event.currentTarget.files)
+                event.currentTarget.value = ''
+              }})),
             !selectedBatch && evidence.length > 1 && version && select(`${route.title} 的结果版本`, version.result.id,
               (id) => {
                 setVersions((previous) => ({ ...previous, [route.id]: id }))
@@ -6561,4 +7402,5 @@ export function createComparisonWorkbench(React: ReactHost, {
     ),
     )
   }
+  return Object.assign(ComparisonWorkbench, {forgetLocal})
 }

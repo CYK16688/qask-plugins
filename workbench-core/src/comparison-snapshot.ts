@@ -1,15 +1,20 @@
 import { workbenchDataPaths } from './data-home.js'
+import { syncDirectory, syncDirectoryChain } from './storage-durability.js'
 import { platformName } from './platform.js'
 import { createHash, randomUUID } from 'node:crypto'
+import { promisify } from 'node:util'
+import { deflate } from 'node:zlib'
 import {
   constants, linkSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, rmdirSync, unlinkSync,
   type BigIntStats, type Stats,
 } from 'node:fs'
-import { chmod, link, lstat, mkdir, mkdtemp, open, readFile, readlink, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
+const deflateAsync = promisify(deflate)
+import { chmod, link, lstat, mkdir, mkdtemp, open, readdir, readFile, readlink, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path'
 import { TextDecoder } from 'node:util'
 import { runGit } from './safe-git.js'
 import { lfFromCrlf, readCheckoutPolicy } from './git-checkout.js'
+import { containsPath as contains, isAbsentError as isAbsent } from './path-utils.js'
 import { ComparisonError } from './comparison-helpers.js'
 import type { ComparisonWorktreePreferences } from './comparison-types.js'
 
@@ -143,11 +148,6 @@ function gitRecords(buffer: Buffer): string[] {
   return records
 }
 
-function contains(root: string, path: string): boolean {
-  const delta = relative(root, path)
-  return delta !== '..' && !delta.startsWith('..' + sep) && !isAbsolute(delta)
-}
-
 function validatePath(path: string): void {
   if (!path || isAbsolute(path) || win32.isAbsolute(path) || /[\\\0]/.test(path) ||
       path.split('/').some((part) => !part || part === '.' || part === '..' || /^\.git$/i.test(part))) {
@@ -163,11 +163,6 @@ function fileMode(mode: string, path: string): FileMode {
   if (mode === '160000') throw new Error('Submodule is unsupported in comparison snapshots: ' + path)
   if (mode === '100644' || mode === '100755' || mode === '120000') return mode
   throw new Error('Unsupported Git file mode at ' + path)
-}
-
-function isAbsent(error: unknown): boolean {
-  const code = (error as NodeJS.ErrnoException)?.code
-  return code === 'ENOENT' || code === 'ENOTDIR'
 }
 
 async function existingStat(path: string): Promise<Stats | undefined> {
@@ -321,15 +316,22 @@ async function safeSymlink(root: string, file: string, data: Buffer): Promise<st
   return target
 }
 
-async function locateSourceFile(root: string, path: string): Promise<{absolute: string; stat: Stats} | undefined> {
+async function locateSourceFile(root: string, path: string, dirCache?: Map<string, Promise<boolean>>): Promise<{absolute: string; stat: Stats} | undefined> {
   const components = path.split('/')
   const absolute = join(root, path)
   let directory = root
   for (const component of components.slice(0, -1)) {
     directory = join(directory, component)
-    const parent = await existingStat(directory)
-    if (parent?.isSymbolicLink()) throw new Error('Snapshot path traverses a symlink: ' + path)
-    if (!parent?.isDirectory()) return undefined
+    let okPromise = dirCache?.get(directory)
+    if (!okPromise) {
+      const targetDir = directory
+      okPromise = existingStat(targetDir).then(parent => {
+        if (parent?.isSymbolicLink()) throw new Error('Snapshot path traverses a symlink: ' + path)
+        return Boolean(parent?.isDirectory())
+      })
+      dirCache?.set(targetDir, okPromise)
+    }
+    if (!await okPromise) return undefined
   }
 
   const stat = await existingStat(absolute)
@@ -371,19 +373,45 @@ async function readSourceFile(root: string, path: string, {absolute, stat: befor
   }
 }
 
-export async function readWorkbenchFile(root: string, path: string) {
+export async function readWorkbenchFile(root: string, path: string, dirCache?: Map<string, Promise<boolean>>) {
   validatePath(path)
-  const located = await locateSourceFile(root, path)
+  const located = await locateSourceFile(root, path, dirCache)
   return located && readSourceFile(root, path, located)
+}
+
+/** Write a Git loose blob object directly via zlib without spawning git hash-object per file. */
+export async function writeLooseGitBlob(gitDir: string, oid: string, data: Buffer, createdDirs?: Set<string>): Promise<void> {
+  const dir = join(gitDir, 'objects', oid.slice(0, 2))
+  const target = join(dir, oid.slice(2))
+  if (await existingStat(target)) return
+  const compressed = await deflateAsync(Buffer.concat([Buffer.from(`blob ${data.length}\0`), data]))
+  if (!createdDirs?.has(dir)) {
+    await mkdir(dir, { recursive: true })
+    createdDirs?.add(dir)
+  }
+  const temporary = join(dir, `.tmp-obj-${randomUUID()}`)
+  try {
+    const object = await open(temporary, 'wx', 0o444)
+    try {
+      await object.writeFile(compressed)
+      await object.sync()
+    } finally { await object.close() }
+    await link(temporary, target).catch(error => {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+    })
+  } finally {
+    await rm(temporary, { force: true })
+  }
 }
 
 async function* readSourceFiles(root: string, paths: readonly string[]) {
   // Keep one large file's worth of buffers, even when several windows inspect snapshots.
-  const readBatchSize = 4
+  const readBatchSize = 32
   const byteBudget = comparisonSnapshotLimits.fileBytes + 1
+  const dirCache = new Map<string, Promise<boolean>>()
   for (let offset = 0; offset < paths.length; offset += readBatchSize) {
     const batch = await Promise.all(paths.slice(offset, offset + readBatchSize).map(async path =>
-      ({path, file: await locateSourceFile(root, path)})))
+      ({path, file: await locateSourceFile(root, path, dirCache)})))
     const read = ({path, file}: typeof batch[number]) => file
       ? readSourceFile(root, path, file).then(contents => ({path, contents}))
       : {path, contents: undefined}
@@ -507,12 +535,86 @@ export async function scanComparisonWorktree(cwd: string, visit: (file: Snapshot
   return { repoRoot: result.repoRoot, head: result.head }
 }
 
+// Git flushes its newly written object/pack/ref payloads before installing them.
+// Directory entries (including loose object fan-outs created by fetch/write-tree)
+// still need a separate barrier. This bounds the scan independently of vault history.
+const durableGit = ['-c', 'core.fsync=all', '-c', 'core.fsyncMethod=fsync']
+
+let gitSupportsFsync: Promise<boolean> | undefined
+
+// Older Git accepts unknown -c keys silently. On those versions explicitly
+// flush private object, pack, and ref files as well as their directory entries.
+async function syncLegacyGitFiles(directory: string, names: readonly string[]): Promise<void> {
+  for (let start = 0; start < names.length; start += 16) {
+    await Promise.all(names.slice(start, start + 16).map(async name => {
+      const file = await open(join(directory, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+      try {
+        if (!(await file.stat()).isFile()) throw new Error('Unexpected file in comparison vault')
+        await file.sync()
+      } finally { await file.close() }
+    }))
+  }
+}
+
+async function syncVaultDirectories(archive: string): Promise<void> {
+  if (process.platform === 'win32') return
+  const objects = join(archive, 'objects')
+  const fanouts = (await readdir(objects)).filter(name => /^[a-f0-9]{2}$/.test(name))
+  gitSupportsFsync ??= gitLine(archive, ['help', '--config']).then(list => /^core\.fsync$/m.test(list), () => false)
+  if (!await gitSupportsFsync) {
+    for (const name of fanouts) {
+      const dir = join(objects, name)
+      await syncLegacyGitFiles(dir, (await readdir(dir)).filter(file => /^(?:[0-9a-f]{38}|[0-9a-f]{62})$/.test(file)))
+    }
+    const pack = join(objects, 'pack')
+    await syncLegacyGitFiles(pack, (await readdir(pack)).filter(name => /^pack-[0-9a-f]+\.(?:pack|idx|rev)$/.test(name)))
+    for (const name of ['commits', 'checkout-trees']) {
+      const dir = join(archive, 'refs', 'dsh-comparison', name)
+      if (await existingStat(dir)) await syncLegacyGitFiles(dir, (await readdir(dir)).filter(ref => isOid(ref, 'sha1') || isOid(ref, 'sha256')))
+    }
+    if (await existingStat(join(archive, 'packed-refs'))) await syncLegacyGitFiles(archive, ['packed-refs'])
+  }
+  for (let i = 0; i < fanouts.length; i += 16) {
+    await Promise.all(fanouts.slice(i, i + 16).map(name => syncDirectory(join(objects, name))))
+  }
+  await syncDirectory(join(objects, 'pack'))
+  await syncDirectory(objects)
+  // An empty ref namespace can be removed by update-ref during collection.
+  for (const relative of ['refs/dsh-comparison/commits', 'refs/dsh-comparison/checkout-trees', 'refs/dsh-comparison', 'refs']) {
+    await syncDirectory(join(archive, relative)).catch(error => { if (error.code !== 'ENOENT') throw error })
+  }
+  await syncDirectoryChain(archive)
+}
+
+async function initPrivateGitRepository(path: string, format: ObjectFormat, bare = false): Promise<void> {
+  // Git's numeric sharing mode overrides the caller's umask for its own files
+  // and directories, including ref updates made after initialization.
+  await git(path, ['init', ...(bare ? ['--bare'] : []), '--template=', '--shared=0600', '--object-format=' + format])
+  // --shared also installs a receive policy. Keep the original push behavior.
+  await git(path, ['config', '--local', '--unset', 'receive.denyNonFastforwards'])
+}
+
 async function vault(store: string, format: ObjectFormat): Promise<string> {
   const path = join(store, format + '.git')
   if (!await existingStat(path)) {
     const temporary = await mkdtemp(join(store, 'vault-'))
     try {
-      await git(temporary, ['init', '--bare', '--template=', '--object-format=' + format])
+      await initPrivateGitRepository(temporary, format, true)
+      // Flush siblings together, always children before parents. Drain failed
+      // groups too, so cleanup never races outstanding handles on Windows.
+      const flush = async (writes: Promise<void>[]) => {
+        const failure = (await Promise.allSettled(writes)).find(result => result.status === 'rejected')
+        if (failure) throw failure.reason
+      }
+      const syncFile = async (name: string) => {
+        const file = await open(join(temporary, name), 'r+')
+        try { await file.sync() } finally { await file.close() }
+      }
+      const syncChild = (name: string) => syncDirectory(join(temporary, name))
+      await flush([syncFile('HEAD'), syncFile('config'),
+        ...['objects/info', 'objects/pack', 'refs/heads', 'refs/tags'].map(syncChild)])
+      await flush([syncChild('objects'), syncChild('refs')])
+      await syncDirectory(temporary)
       await rename(temporary, path).catch(async (error) => {
         if (!await existingStat(path)) throw error
       })
@@ -525,11 +627,12 @@ async function vault(store: string, format: ObjectFormat): Promise<string> {
 }
 
 async function fetchCommit(cwd: string, from: string, commit: string): Promise<void> {
-  await git(cwd, ['fetch', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head',
+  await git(cwd, [...durableGit, 'fetch', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head',
     '--no-auto-gc', '--', from, commit])
 }
 
 async function storeSnapshot(store: string, snapshot: ComparisonSnapshot): Promise<ComparisonSnapshot> {
+  await syncVaultDirectories(join(store, snapshot.objectFormat + '.git'))
   const directory = join(store, 'snapshots')
   await privateDirectory(directory)
   const temporary = join(directory, '.snapshot-' + randomUUID())
@@ -541,6 +644,7 @@ async function storeSnapshot(store: string, snapshot: ComparisonSnapshot): Promi
       await file.sync()
     } finally { await file.close() }
     await link(temporary, destination)
+    await syncDirectoryChain(directory)
     return snapshot
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
@@ -552,6 +656,7 @@ async function storeSnapshot(store: string, snapshot: ComparisonSnapshot): Promi
         JSON.stringify(existing.includedUntracked) !== JSON.stringify(snapshot.includedUntracked)) {
       throw new Error('Snapshot ID already belongs to a different source capture')
     }
+    await syncDirectoryChain(directory)
     return existing
   } finally {
     await rm(temporary, { force: true })
@@ -579,6 +684,21 @@ export function parseComparisonSnapshot(id: string, raw: string): ComparisonSnap
       (snapshot.checkoutTree !== undefined ? !Array.isArray(snapshot.checkoutFiles) : snapshot.checkoutFiles !== undefined) ||
       !Array.isArray(snapshot.files)) {
     throw new Error('Comparison snapshot manifest is invalid: ' + id)
+  }
+  if (typeof snapshot.createdAt !== 'string' || typeof snapshot.fingerprint !== 'string' ||
+      !Array.isArray(snapshot.includedUntracked) || !snapshot.includedUntracked.every(path => typeof path === 'string') ||
+      snapshot.contentFingerprint !== hashInventory(snapshot.files) || !isAbsolute(snapshot.repoRoot)) {
+    throw new Error('Comparison snapshot inventory is invalid: ' + id)
+  }
+  if (snapshot.cwdRelative !== '.') validatePath(snapshot.cwdRelative)
+  const paths = new Set<string>()
+  for (const file of snapshot.files) {
+    validatePath(file.path)
+    fileMode(file.mode, file.path)
+    if (paths.has(file.path) || !isOid(file.oid, snapshot.objectFormat) || !Number.isSafeInteger(file.bytes) || file.bytes < 0) {
+      throw new Error('Comparison snapshot file is invalid: ' + id)
+    }
+    paths.add(file.path)
   }
   if (snapshot.checkoutFiles) {
     const rawFiles = new Map(snapshot.files.map(file => [file.path, file]))
@@ -620,31 +740,47 @@ async function capture(cwd: string, options: ComparisonSnapshotOptions,
       await fetchCommit(archive, inventory.repoRoot, inventory.head)
     }
     const stored = new Set([...inventory.base.values()].map((file) => file.oid))
+    const objectDirs = new Set<string>()
+    const pendingWrites: {oid: string; data: Buffer}[] = []
+    let pendingBytes = 0
+    const flushWrites = async () => {
+      if (!pendingWrites.length) return
+      const batch = pendingWrites.splice(0, pendingWrites.length)
+      pendingBytes = 0
+      const results = await Promise.allSettled(batch.map(({oid, data}) => writeLooseGitBlob(archive, oid, data, objectDirs)))
+      for (const result of results) {
+        if (result.status === 'rejected') throw result.reason
+      }
+    }
     const source = await scanSource(inventory, selected, async (file, data) => {
       if (stored.has(file.oid)) return
-      const oid = await gitLine(archive, ['hash-object', '-w', '--stdin'], { input: data })
-      if (oid !== file.oid) throw new Error('Snapshot blob hash mismatch at ' + file.path)
-      stored.add(oid)
+      if (pendingBytes + data.length > comparisonSnapshotLimits.fileBytes) await flushWrites()
+      stored.add(file.oid)
+      pendingWrites.push({oid: file.oid, data})
+      pendingBytes += data.length
+      if (pendingWrites.length >= 32) await flushWrites()
     })
+    await flushWrites()
     if (options.expectedFingerprint !== undefined && options.expectedFingerprint !== source.fingerprint) {
       throw new Error('The source changed since snapshot inspection')
     }
 
     const index = join(temporary, 'index')
-    await git(archive, ['read-tree', '--empty'], { index })
-    await git(archive, ['update-index', '-z', '--index-info'], {
+    await git(archive, [...durableGit, 'update-index', '-z', '--index-info'], {
       index, input: source.files.map((file) => `${file.mode} ${file.oid}\t${file.path}\0`).join(''),
     })
-    const tree = await gitLine(archive, ['write-tree'], { index })
+    const [tree, initialTree] = await Promise.all([
+      gitLine(archive, [...durableGit, 'write-tree'], { index }),
+      gitLine(archive, ['rev-parse', inventory.head + '^{tree}']),
+    ])
     let checkoutTree: string | undefined
     if (source.checkoutFiles.length) {
-      await git(archive, ['update-index', '-z', '--index-info'], {
+      await git(archive, [...durableGit, 'update-index', '-z', '--index-info'], {
         index, input: source.checkoutFiles.map(file => `${file.mode} ${file.oid}\t${file.path}\0`).join(''),
       })
-      checkoutTree = await gitLine(archive, ['write-tree'], { index })
+      checkoutTree = await gitLine(archive, [...durableGit, 'write-tree'], { index })
     }
-    const initialTree = await gitLine(archive, ['rev-parse', inventory.head + '^{tree}'])
-    const commit = tree === initialTree ? inventory.head : await gitLine(archive, [
+    const commit = tree === initialTree ? inventory.head : await gitLine(archive, [...durableGit,
       '-c', 'user.name=DSH Comparison', '-c', 'user.email=comparison@localhost',
       '-c', 'commit.gpgSign=false', 'commit-tree', tree, '-p', inventory.head, '-m', platformName() + ' comparison snapshot',
     ])
@@ -656,8 +792,8 @@ async function capture(cwd: string, options: ComparisonSnapshotOptions,
         hashInventory(confirmed.checkoutFiles) !== hashInventory(source.checkoutFiles)) {
       throw new Error('The source changed during snapshot capture')
     }
-    await git(archive, ['update-ref', 'refs/dsh-comparison/commits/' + commit, commit])
-    if (checkoutTree) await git(archive, ['update-ref', 'refs/dsh-comparison/checkout-trees/' + checkoutTree, checkoutTree])
+    await git(archive, [...durableGit, 'update-ref', 'refs/dsh-comparison/commits/' + commit, commit])
+    if (checkoutTree) await git(archive, [...durableGit, 'update-ref', 'refs/dsh-comparison/checkout-trees/' + checkoutTree, checkoutTree])
     return await storeSnapshot(store, {
       id, repoRoot: source.repoRoot, repositoryIdentity: inventory.repositoryIdentity,
       ...(projectRoot ? { projectRoot } : {}), cwdRelative: source.cwdRelative, baseCommit: inventory.head,
@@ -763,7 +899,7 @@ export async function captureCommittedComparisonSnapshot(cwd: string, {id, ref =
     if (current.head !== head || current.repositoryIdentity !== repositoryIdentity) {
       throw new Error('固定共同起点期间，主线提交或仓库发生变化。')
     }
-    await git(archive, ['update-ref', 'refs/dsh-comparison/commits/' + head, head])
+    await git(archive, [...durableGit, 'update-ref', 'refs/dsh-comparison/commits/' + head, head])
   }
   if (id === undefined) {
     const existing = await readComparisonSnapshot(snapshotId)
@@ -773,6 +909,8 @@ export async function captureCommittedComparisonSnapshot(cwd: string, {id, ref =
         throw new Error('保存的共同起点与当前项目不一致。')
       }
       await pin()
+      await syncVaultDirectories(join(store, format + '.git'))
+      await syncDirectoryChain(join(store, 'snapshots'))
       return existing
     }
   }
@@ -789,6 +927,39 @@ export async function captureCommittedComparisonSnapshot(cwd: string, {id, ref =
     id: snapshotId, repoRoot, repositoryIdentity, ...(projectRoot ? { projectRoot } : {}), cwdRelative, baseCommit: head, tree, commit: head,
     createdAt: new Date().toISOString(), files, includedUntracked: [], fingerprint, contentFingerprint, objectFormat: format,
   })
+}
+
+/** Recovery must work from private storage even after the source checkout has disappeared. */
+export async function verifySnapshotForRestore(id: string): Promise<ComparisonSnapshot> {
+  const snapshot = await readComparisonSnapshot(id)
+  if (!snapshot) throw new Error('Missing snapshot manifest: ' + id)
+  const manifest = join(configuredStore(), 'snapshots', id + '.json')
+  const archive = join(configuredStore(), snapshot.objectFormat + '.git')
+  if (await realpath(manifest) !== manifest || await realpath(archive) !== archive ||
+      await existingStat(join(archive, 'objects', 'info', 'alternates'))) throw new Error('Unexpected snapshot storage: ' + id)
+  await git(archive, ['merge-base', '--is-ancestor', snapshot.baseCommit, snapshot.commit])
+  const roots = [snapshot.commit, snapshot.baseCommit, ...(snapshot.checkoutTree ? [snapshot.checkoutTree] : [])]
+  // Standard reachability mostly walks trees. Explicit missing-object reporting
+  // also detects missing leaf blobs and missing history below the recorded base.
+  const reachable = await gitLine(archive, ['rev-list', '--objects', '--no-object-names', '--missing=print', ...roots])
+  const tree = await gitLine(archive, ['rev-parse', snapshot.commit + '^{tree}'])
+  if (/^\?/m.test(reachable) || tree !== snapshot.tree) throw new Error('Incomplete snapshot object graph: ' + id)
+  const verifyTree = async (oid: string, files: readonly SnapshotFile[]) => {
+    const stored = await committedWorkbenchFiles(archive, '.', oid)
+    const byPath = new Map(files.map(file => [file.path, file]))
+    if (stored.length !== files.length || stored.some(file => {
+      const expected = byPath.get(file.path)
+      return expected?.oid !== file.oid || expected.mode !== file.mode || expected.bytes !== file.bytes
+    })) throw new Error('Snapshot tree and manifest disagree: ' + id)
+  }
+  await verifyTree(tree, snapshot.files)
+  for await (const _ of verifiedBlobBatches(archive, snapshot.files, snapshot.objectFormat)) { /* consume verified bytes */ }
+  if (snapshot.checkoutTree) {
+    const replacements = new Map(snapshot.checkoutFiles!.map(file => [file.path, file]))
+    await verifyTree(snapshot.checkoutTree, snapshot.files.map(file => replacements.get(file.path) ?? file))
+    for await (const _ of verifiedBlobBatches(archive, snapshot.checkoutFiles!, snapshot.objectFormat)) { /* additional Git objects */ }
+  }
+  return snapshot
 }
 
 export function captureResultSnapshot(cwd: string, options: ComparisonSnapshotOptions = {}): Promise<ComparisonSnapshot> {
@@ -811,65 +982,81 @@ function worktreeDirectory(root: string, subdir: string): string {
   return join(root, subdir)
 }
 
-export { configuredStore as comparisonStorageRoot, gitLine as comparisonStorageGit, gitRecords as comparisonGitRecords,
+export { syncVaultDirectories, configuredStore as comparisonStorageRoot, gitLine as comparisonStorageGit, gitRecords as comparisonGitRecords,
   validateId as validateComparisonStorageId, worktreeDirectory as comparisonWorktreeDirectory }
+
+// Materialization and recovery both verify the bytes returned by Git, in
+// bounded batches. An object with the correct name and size may still be corrupt.
+async function* verifiedBlobBatches(path: string, files: readonly SnapshotFile[], format: ObjectFormat) {
+  let index = 0
+  let total = 0
+  while (index < files.length) {
+    let bytes = 0
+    const batch: SnapshotFile[] = []
+    while (index < files.length && batch.length < 1000) {
+      const file = files[index]
+      validatePath(file.path)
+      if (!Number.isSafeInteger(file.bytes) || file.bytes < 0 || file.bytes > comparisonSnapshotLimits.fileBytes) {
+        throw new Error('Invalid comparison snapshot file: ' + file.path)
+      }
+      if (batch.length && bytes + file.bytes > 16 * 1024 * 1024) break
+      bytes += file.bytes
+      batch.push(file)
+      index++
+    }
+    total += bytes
+    if (total > comparisonSnapshotLimits.totalBytes) throw new Error('Comparison snapshot exceeds the total byte limit')
+    const {output} = await git(path, ['cat-file', '--batch'], {
+      input: batch.map(file => file.oid + '\n').join(''), maxBytes: bytes + batch.length * 100,
+    })
+    let offset = 0
+    const parsed = batch.map(file => {
+      const newline = output.indexOf(10, offset)
+      if (newline === -1 || output.toString('ascii', offset, newline) !== `${file.oid} blob ${file.bytes}`) {
+        throw new Error('Invalid snapshot blob at ' + file.path)
+      }
+      const data = output.subarray(newline + 1, newline + 1 + file.bytes)
+      offset = newline + 2 + file.bytes
+      if (data.length !== file.bytes || output[offset - 1] !== 10) throw new Error('Incomplete snapshot blob at ' + file.path)
+      const oid = createHash(format).update(`blob ${file.bytes}\0`).update(data).digest('hex')
+      if (oid !== file.oid) throw new Error('Snapshot blob contents do not match at ' + file.path)
+      return {file, data}
+    })
+    if (offset !== output.length) throw new Error('Comparison snapshot blob output is incomplete')
+    yield parsed
+  }
+}
 
 async function hydrateFiles(path: string, snapshot: ComparisonSnapshot): Promise<void> {
   const tree = treeEntries((await git(path, ['ls-tree', '-r', '-z', snapshot.commit])).output)
   if (tree.size !== snapshot.files.length || snapshot.contentFingerprint !== hashInventory(snapshot.files)) {
     throw new Error('Comparison snapshot inventory does not match the stored tree')
   }
-  let total = 0
-  const batch: SnapshotFile[] = []
-  let batchBytes = 0
-
-  async function hydrateBatch(): Promise<void> {
-    if (batch.length === 0) return
-    const { output } = await git(path, ['cat-file', '--batch'], {
-      input: batch.map((file) => file.oid + '\n').join(''),
-      maxBytes: batchBytes + batch.length * 100,
-    })
-    let offset = 0
-    for (const file of batch) {
-      const newline = output.indexOf(10, offset)
-      if (newline === -1 || output.toString('ascii', offset, newline) !== `${file.oid} blob ${file.bytes}`) {
-        throw new Error('Invalid snapshot blob at ' + file.path)
-      }
-      offset = newline + 1
-      const data = output.subarray(offset, offset + file.bytes)
-      offset += file.bytes + 1
-      if (data.length !== file.bytes || output[offset - 1] !== 10) throw new Error('Incomplete snapshot blob at ' + file.path)
-      const oid = createHash(snapshot.objectFormat).update(`blob ${file.bytes}\0`).update(data).digest('hex')
-      if (oid !== file.oid) throw new Error('Snapshot blob contents do not match at ' + file.path)
-      const destination = join(path, file.path)
-      await mkdir(dirname(destination), { recursive: true, mode: 0o755 })
-      if (file.mode === '120000') {
-        await symlink(await safeSymlink(path, destination, data), destination)
-      } else {
+  for (const file of snapshot.files) {
+    const entry = tree.get(file.path)
+    if (entry?.oid !== file.oid || entry.mode !== file.mode) throw new Error('Invalid comparison snapshot file: ' + file.path)
+  }
+  const createdDirs = new Set<string>()
+  for await (const batch of verifiedBlobBatches(path, snapshot.files, snapshot.objectFormat)) {
+    const parsed = batch.map(({file, data}) => ({file, data, destination: join(path, file.path)}))
+    const dirsToCreate: string[] = []
+    for (const {destination} of parsed) {
+      const dir = dirname(destination)
+      if (!createdDirs.has(dir)) { createdDirs.add(dir); dirsToCreate.push(dir) }
+    }
+    if (dirsToCreate.length) await Promise.all(dirsToCreate.map(dir => mkdir(dir, { recursive: true, mode: 0o755 })))
+    const regular = parsed.filter(item => item.file.mode !== '120000')
+    for (let i = 0; i < regular.length; i += 32) {
+      await Promise.all(regular.slice(i, i + 32).map(async ({ file, data, destination }) => {
         const mode = file.mode === '100755' ? 0o755 : 0o644
         await writeFile(destination, data, { mode, flag: 'wx' })
         await chmod(destination, mode)
-      }
+      }))
     }
-    if (offset !== output.length) throw new Error('Comparison snapshot blob output is incomplete')
-    batch.length = 0
-    batchBytes = 0
-  }
-
-  for (const file of snapshot.files) {
-    validatePath(file.path)
-    const entry = tree.get(file.path)
-    if (entry?.oid !== file.oid || entry.mode !== file.mode || !Number.isSafeInteger(file.bytes) ||
-        file.bytes < 0 || file.bytes > comparisonSnapshotLimits.fileBytes) {
-      throw new Error('Invalid comparison snapshot file: ' + file.path)
+    for (const { file, data, destination } of parsed) {
+      if (file.mode === '120000') await symlink(await safeSymlink(path, destination, data), destination)
     }
-    total += file.bytes
-    if (total > comparisonSnapshotLimits.totalBytes) throw new Error('Comparison snapshot exceeds the total byte limit')
-    if (batchBytes + file.bytes > 16 * 1024 * 1024 || batch.length >= 1000) await hydrateBatch()
-    batch.push(file)
-    batchBytes += file.bytes
   }
-  await hydrateBatch()
   // Check again after all links exist so link chains cannot leave the checkout.
   for (const file of snapshot.files) {
     if (file.mode !== '120000') continue
@@ -1056,7 +1243,7 @@ async function prepareCheckout(temporary: string, worktreeName: string, branch: 
   marker: string, snapshot: ComparisonSnapshot, archive: string): Promise<void> {
   const checkout = join(temporary, worktreeName)
   await mkdir(checkout, { mode: 0o700 })
-  await git(checkout, ['init', '--template=', '--object-format=' + snapshot.objectFormat])
+  await initPrivateGitRepository(checkout, snapshot.objectFormat)
   await fetchCommit(checkout, archive, snapshot.commit)
   await git(checkout, ['update-ref', 'refs/heads/' + branch, snapshot.commit])
   await git(checkout, ['symbolic-ref', 'HEAD', 'refs/heads/' + branch])

@@ -37,6 +37,7 @@ test('macOS WebKit restores broadcasts and retries interrupted sites only after 
   await exec(program,[state,adapter,'--restore-broadcast'],{timeout:15000})
   await exec(program,[state,adapter,'--restore-completed'],{timeout:15000})
   await exec(program,[state,adapter,'--restore-draft'],{timeout:15000})
+  await exec(program,[state,adapter,'--restore-legacy-broadcast'],{timeout:15000})
   const legacy = join(root, 'empty-legacy')
   await mkdir(legacy)
   await writeFile(join(legacy, 'web-chat.json'), JSON.stringify({sites:[], layout:'quad'}))

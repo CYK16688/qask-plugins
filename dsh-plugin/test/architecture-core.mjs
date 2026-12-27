@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, realpath, writeFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, writeFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import test from 'node:test'
-import { ComparisonStore, comparisonDataRoot } from '../lib/comparison-store.js'
+import {savedRun, savedRoute} from './fixtures/persisted-comparison.mjs'
+import { ComparisonStore, emptyComparisons } from '../lib/comparison-store.js'
 import { createWorkbenchDataScope, workbenchDataPaths } from '../lib/data-home.js'
 import { comparisonStorageRoot } from '../lib/comparison-snapshot.js'
 import { dshWorkbenchData } from '../lib/workbench-data.js'
@@ -16,9 +17,10 @@ test('legacy database reads do not migrate or discard histories and unknown meta
     const legacy = {
       version: 1,
       settings: { automatic: 'explicit', defaultPresetId: '', presets: [], stopOthersOnSelect: false },
-      runs: [{ id: 'existing-workbench', sourceSessionId: 'original-mainline',
-        routes: [{ id: 'existing-route', sessionId: 'original-session',
-          dispatches: [{ id: 'original-dispatch', requestId: 'original-request', phase: 'queued' }] }],
+      runs: [{...savedRun('existing-workbench'), taskId: 'task', sourceSessionId: 'original-mainline',
+        routes: [{...savedRoute('existing-route'), sessionId: 'original-session',
+          dispatches: [{id: 'original-dispatch', requestId: 'original-request', phase: 'queued',
+            mode: 'queue', question: 'Compare', text: 'Compare', createdAt: '2025-01-01'}] }],
         hostMetadata: { preserveMe: true } }],
       continuations: { task: { sessionId: 'original-session', runId: 'existing-workbench', routeId: 'existing-route' } },
       futureMetadata: { preserveMe: true },
@@ -41,8 +43,9 @@ test('legacy empty archive receipts do not lock conversations or rewrite saved r
   try {
     const file = join(directory, 'state.json')
     const original = JSON.stringify({
-      version: 1, settings: { automatic: 'explicit', defaultPresetId: '', presets: [] }, continuations: {},
-      runs: [{ id: 'empty-receipt', workbenchArchiveRollback: [] }, { id: 'pending-recovery', workbenchArchiveRollback: ['session'] }],
+      ...emptyComparisons(),
+      runs: [savedRun('empty-receipt', {workbenchArchiveRollback: []}),
+        savedRun('pending-recovery', {workbenchArchiveRollback: ['session']})],
     })
     await writeFile(file, original)
     const store = new ComparisonStore(directory)
@@ -62,18 +65,19 @@ test('overlapping hosts keep independent data paths and a store keeps its assign
       snapshotVault: join(root, 'other', 'vault'),
       sessionDeletionDirectory: join(root, 'other', 'jobs'),
     })
-    assert.equal(dsh.paths.stateDirectory, join(root, 'dsh', 'plugin-data', 'dsh-multipane', 'comparisons'))
-    assert.equal(dsh.paths.snapshotVault, join(root, 'dsh', 'plugin-data', 'dsh-multipane', 'comparison'))
+    assert.equal(dsh.paths.stateDirectory, join(root, 'dsh', 'plugin-data', 'qask', 'workbench'))
+    assert.equal(dsh.paths.snapshotVault, join(root, 'dsh', 'plugin-data', 'qask', 'snapshot-vault'))
     const contexts = [dsh, other]
     const stores = await Promise.all(contexts.map((data, index) => data.run(async () => {
       await new Promise(resolve => setTimeout(resolve, index ? 5 : 15))
       assert.equal(comparisonStorageRoot(), data.paths.snapshotVault)
-      assert.equal(comparisonDataRoot(), data.paths.stateDirectory)
       const store = new ComparisonStore()
+      assert.equal(store.directory, data.paths.stateDirectory)
       return store
     })))
     await Promise.all(stores.map((store, index) => contexts[1 - index].run(() => store.update(db => {
       assert.equal(comparisonStorageRoot(), contexts[index].paths.snapshotVault)
+      db.runs.push(savedRun('run', {taskId: 'task', routes: [savedRoute('route', {sessionId: `host-${index}`})]}))
       db.continuations.task = {sessionId: `host-${index}`, runId: 'run', routeId: 'route'}
     }))))
     for (const [index, store] of stores.entries()) {
@@ -92,6 +96,33 @@ test('shared storage fails closed without host paths and rejects overlapping dir
     snapshotVault: join(stateDirectory, 'vault'),
     sessionDeletionDirectory: join(tmpdir(), 'qask-unconfigured-jobs'),
   }), /separate directories/)
+})
+
+test('upgraded profiles reuse their old state and vault while allocating new worktrees under Qask', async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'qask-legacy-paths-')))
+  try {
+    const legacy = join(home, 'plugin-data', 'dsh-multipane')
+    const canonical = join(home, 'plugin-data', 'qask')
+    const state = join(legacy, 'comparisons')
+    const vault = join(legacy, 'comparison')
+    const oldCheckout = join(state, 'worktrees', 'project')
+    await Promise.all([mkdir(oldCheckout, {recursive:true}), mkdir(vault, {recursive:true})])
+    const oldState = {...emptyComparisons(), runs: [savedRun('saved')]}
+    await writeFile(join(state, 'state.json'), JSON.stringify(oldState))
+    const data = dshWorkbenchData(home)
+    assert.equal(data.paths.stateDirectory, state)
+    assert.equal(data.paths.snapshotVault, vault)
+    assert.equal(data.paths.managedWorktrees, join(canonical, 'worktrees'))
+    await mkdir(data.paths.managedWorktrees, {recursive:true})
+    assert.deepEqual(dshWorkbenchData(home).paths, data.paths)
+    const upgraded = data.run(() => new ComparisonStore())
+    assert.deepEqual((await upgraded.readMetadata()).runs.map(run => run.id), ['saved'])
+    await writeFile(join(oldCheckout, 'local.txt'), 'preserved checkout')
+    await mkdir(join(canonical, 'workbench'))
+    assert.throws(() => dshWorkbenchData(home), /两套工作台存储/)
+    assert.equal(await readFile(join(oldCheckout, 'local.txt'), 'utf8'), 'preserved checkout')
+    assert.equal(await readFile(join(state, 'state.json'), 'utf8'), JSON.stringify(oldState))
+  } finally { await rm(home, {recursive:true, force:true}) }
 })
 
 test('normalized context boundaries reject partial turns and unfinished tools', () => {

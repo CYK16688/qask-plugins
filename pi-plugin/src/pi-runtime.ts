@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, realpathSync, renameSync, unlinkSync, writeFileSync, type BigIntStats } from 'node:fs'
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync, type BigIntStats } from 'node:fs'
 import { realpath, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
@@ -174,7 +174,7 @@ const opaqueId = /^[A-Za-z0-9_-]{1,128}$/
 const sdkLogFilename = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z_[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.jsonl$/i
 const allowedImages = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp'])
 const effortLevels = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh'])
-const attachmentLimit = 30 * 1024 * 1024
+const attachmentLimit = 20 * 1024 * 1024
 const maxEvidenceFiles = 16
 const maxEvidenceBytes = 64 * 1024
 const maxBufferedEvidenceBytes = 8 * 1024 * 1024
@@ -294,7 +294,7 @@ export function createPiRuntime(options: PiRuntimeOptions) {
   const writers = createPiSessionWriter(canonicalSessionsDir)
   const acquireWriter = writers.acquire
   const sessions = new Map<string, Live>()
-  const creating = new Map<string, { cwd: string; workingDirectory: string }>()
+  const creating = new Map<string, { cwd: string; workingDirectory: string; seed?: WorkbenchEvent[] }>()
   const eventListeners = new Set<(session: PiRuntimeSession, event: WorkbenchEvent) => unknown>()
   const createdListeners = new Set<(event: { agent: PiRuntimeAgent }) => unknown>()
   let serviceLookup: (key: string, session: PiRuntimeSession) => unknown = () => undefined
@@ -619,7 +619,7 @@ export function createPiRuntime(options: PiRuntimeOptions) {
 
   async function storeAttachment(sessionId: string, input: { name: string; mimeType: string; bytes: Uint8Array }) {
     openStored(sessionId)
-    if (!input.bytes.length || input.bytes.length > attachmentLimit) throw new Error('附件大小必须介于 1 字节和 30 MiB 之间')
+    if (!input.bytes.length || input.bytes.length > attachmentLimit) throw new Error('附件须为非空文件，每个附件最多 20 MiB。')
     const id = randomUUID()
     const name = basename(input.name.replaceAll('\\', '/')).replace(/[\u0000-\u001f\u007f]/g, '_').slice(0, 200) || 'attachment'
     const dir = join(filesDir, id)
@@ -1334,7 +1334,7 @@ export function createPiRuntime(options: PiRuntimeOptions) {
     if (creating.has(id)) throw new Error('会话正在创建')
     const cwd = options.meta?.cwd ?? process.cwd()
     const seededCwd = options.seed?.findLast(event => event.type === 'working-directory/change')?.data?.cwd
-    creating.set(id, { cwd: resolve(cwd), workingDirectory: typeof seededCwd === 'string' ? resolve(seededCwd) : resolve(cwd) })
+    creating.set(id, { cwd: resolve(cwd), workingDirectory: typeof seededCwd === 'string' ? resolve(seededCwd) : resolve(cwd), seed: options.seed })
     return doCreate(id, options).finally(() => creating.delete(id))
   }
 
@@ -1378,18 +1378,41 @@ export function createPiRuntime(options: PiRuntimeOptions) {
     }
   }
 
+  const sessionSummaryCache = new Map<string, { revision: string; data: Pick<StoredSession, 'header' | 'cwd' | 'title' | 'archived' | 'selection' | 'runningOwnerPid' | 'runningWriter'> }>()
+
   function listSessions() {
-    return readdirSync(sessionsDir).filter(name => name.endsWith('.json')).flatMap(name => {
+    const names = readdirSync(sessionsDir).filter(name => name.endsWith('.json'))
+    const present = new Set<string>()
+    const result = names.flatMap(name => {
       const id = name.slice(0, -5)
+      present.add(id)
       const agent = get(id)
-      const data = sessions.get(id)?.data ?? readStoredSnapshot(id)?.data
+      let data: Pick<StoredSession, 'header' | 'cwd' | 'title' | 'archived' | 'selection' | 'runningOwnerPid' | 'runningWriter'> | undefined = sessions.get(id)?.data
+      if (!data) {
+        const rev = revisionOf(pathFor(id))
+        const cached = rev ? sessionSummaryCache.get(id) : undefined
+        if (cached && cached.revision === rev) {
+          data = cached.data
+        } else {
+          const loaded = readStoredSnapshot(id)
+          if (loaded) {
+            const { header, cwd, title, archived, selection, runningOwnerPid, runningWriter } = loaded.data
+            data = { header, cwd, title, archived, selection, runningOwnerPid, runningWriter }
+            sessionSummaryCache.set(id, { revision: loaded.revision, data })
+          }
+        }
+      }
       if (!data) return []
       return [{
         id, cwd: data.header.cwd, workingDirectory: data.cwd, title: data.title, archived: data.archived,
         origin: data.header.origin, parentSession: data.header.parentSession, model: data.selection,
-        status: agent?.status ?? (hasRunningOwner(data) ? 'running' as const : 'idle' as const),
+        status: agent?.status ?? (writers.ownerActive(data.header.id, data.runningOwnerPid, data.runningWriter) ? 'running' as const : 'idle' as const),
       }]
     })
+    for (const id of sessionSummaryCache.keys()) {
+      if (!present.has(id)) sessionSummaryCache.delete(id)
+    }
+    return result
   }
 
   async function importSession(file: string, cwd: string, leafId?: string) {
@@ -1664,6 +1687,78 @@ export function createPiRuntime(options: PiRuntimeOptions) {
     return withWriter(sessionId, () => removeSessionUnderWriter(sessionId, options, hasPendingApproval))
   }
 
+  function collectMessageAttachmentIds(content: unknown, refs: Set<string>) {
+    if (!Array.isArray(content)) return
+    for (const block of content) {
+      if (!block || typeof block !== 'object') continue
+      const attachmentId = (block as { attachment?: { attachmentId?: unknown } }).attachment?.attachmentId
+      if (typeof attachmentId === 'string' && opaqueId.test(attachmentId)) refs.add(attachmentId)
+      const receiptId = (block as { receiptId?: unknown }).receiptId
+      if (typeof receiptId === 'string' && opaqueId.test(receiptId)) refs.add(receiptId)
+    }
+  }
+
+  function collectSessionAttachmentIds(data: Pick<StoredSession, 'events' | 'nextTurn' | 'nextStep'> & { sdkMessages?: unknown[] }, refs: Set<string>) {
+    for (const event of data.events) {
+      collectMessageAttachmentIds(event?.data?.message?.content, refs)
+      collectMessageAttachmentIds(event?.data?.piMessage?.content, refs)
+    }
+    for (const prompt of [...data.nextTurn, ...data.nextStep]) {
+      collectMessageAttachmentIds(prompt?.content, refs)
+    }
+    if (Array.isArray(data.sdkMessages)) {
+      for (const message of data.sdkMessages) {
+        if (message && typeof message === 'object') {
+          collectMessageAttachmentIds((message as { content?: unknown }).content, refs)
+        }
+      }
+    }
+  }
+
+  function pruneUnreferencedAttachments(deletedSessionId: string) {
+    try {
+      const liveSessionIds = new Set<string>()
+      const referenced = new Set<string>()
+      for (const [id, pending] of creating) {
+        liveSessionIds.add(id)
+        if (pending.seed) collectSessionAttachmentIds({ events: pending.seed, nextTurn: [], nextStep: [] }, referenced)
+      }
+      for (const [id, live] of sessions) {
+        liveSessionIds.add(id)
+        collectSessionAttachmentIds(live.data, referenced)
+      }
+      for (const file of readdirSync(deletionDirectory())) {
+        if (!file.endsWith('.json')) continue
+        const id = file.slice(0, -5)
+        const saved = readDeletionState(id)
+        if (!saved) throw invalidDeletionStorage()
+        liveSessionIds.add(id)
+        collectSessionAttachmentIds(saved.data, referenced)
+      }
+      for (const entry of readdirSync(filesDir)) {
+        if (!entry.endsWith('.json')) continue
+        const id = entry.slice(0, -5)
+        if (!opaqueId.test(id)) continue
+        const metaPath = join(filesDir, entry)
+        const info = lstatSync(metaPath, { throwIfNoEntry: false })
+        if (!info || !info.isFile() || info.nlink !== 1) continue
+        let raw: string
+        const fd = openSync(metaPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+        try { raw = readFileSync(fd, 'utf8') } finally { closeSync(fd) }
+        const meta = JSON.parse(raw) as Partial<Attachment> | null
+        if (!meta || meta.id !== id || typeof meta.sessionId !== 'string') continue
+        if ((meta.sessionId === deletedSessionId || !liveSessionIds.has(meta.sessionId)) && !referenced.has(id)) {
+          rmSync(join(filesDir, id), { recursive: true, force: true })
+          try { unlinkSync(metaPath) } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+          }
+        }
+      }
+    } catch (error) {
+      console.warn('[pi-runtime] attachment cleanup skipped:', error instanceof Error ? error.message : String(error))
+    }
+  }
+
   function removeSessionUnderWriter(sessionId: string, options: NativeSessionDeletionOptions, hasPendingApproval: () => boolean) {
     const target = deletionTarget(sessionId, options)
     if (!target) return // The shared deletion service may be retrying after the record was removed.
@@ -1677,6 +1772,7 @@ export function createPiRuntime(options: PiRuntimeOptions) {
     if (nativePath) unlinkSync(nativePath)
     unlinkSync(target.path)
     sessions.delete(sessionId)
+    pruneUnreferencedAttachments(sessionId)
   }
 
   function sessionDescendants(sessionId: string) {

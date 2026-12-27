@@ -121,3 +121,31 @@ export async function loadBroadcastAttachments(id: string): Promise<readonly Bro
     database?.close()
   }
 }
+
+export async function clearBroadcastAttachments(keys: readonly {runKey: string; batchPrefix: string}[]): Promise<void> {
+  if (override || !browser.indexedDB || !keys.length) return
+  let database: IDBDatabase | undefined
+  try {
+    const db: IDBDatabase = await openCache()
+    database = db
+    await new Promise<void>((resolve, reject) => {
+      const transaction = db.transaction(storeName, 'readwrite')
+      transaction.oncomplete = () => resolve()
+      transaction.onabort = transaction.onerror = () => reject(transaction.error)
+      const store = transaction.objectStore(storeName)
+      const scan = store.openKeyCursor()
+      scan.onsuccess = () => {
+        const cursor = scan.result
+        if (!cursor) return
+        const id = cursor.key
+        if (typeof id === 'string' && keys.some(({runKey, batchPrefix}) =>
+          id === runKey || id.startsWith(batchPrefix))) store.delete(id)
+        cursor.continue()
+      }
+    })
+  } catch {
+    // The host has already deleted the workbench. The cache may be offline.
+  } finally {
+    database?.close()
+  }
+}

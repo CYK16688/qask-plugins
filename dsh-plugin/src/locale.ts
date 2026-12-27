@@ -8,8 +8,11 @@ const errors = typeof __QASK_EN_ERRORS__ === 'undefined' ? {} : __QASK_EN_ERRORS
 const placeholder = /\{(\d+)\}/g
 let readHostLanguage: (() => string | undefined) | undefined
 
-export function setWorkbenchLanguage(readLanguage: () => string | undefined): void {
+export function setWorkbenchLanguage(readLanguage: () => string | undefined): () => void {
   readHostLanguage = readLanguage
+  return () => {
+    if (readHostLanguage === readLanguage) readHostLanguage = undefined
+  }
 }
 
 export function isWorkbenchEnglish(): boolean {
@@ -31,24 +34,28 @@ function escapePattern(value: string): string {
   return value.replace(/[.*+?^$\{\}()|[\]\\]/g, '\\$&')
 }
 
-const errorPatterns = Object.entries(errors).flatMap(([source, target]) => {
-  const variables = [...source.matchAll(placeholder)]
-  if (!variables.length) return []
-  let position = 0
-  let pattern = '^'
-  for (const variable of variables) {
-    pattern += escapePattern(source.slice(position, variable.index)) + '([\\s\\S]*?)'
-    position = variable.index + variable[0].length
-  }
-  pattern += escapePattern(source.slice(position)) + '$'
-  return [{ pattern: new RegExp(pattern), target, indices: variables.map(variable => Number(variable[1])) }]
-})
+let errorPatterns: { pattern: RegExp; target: string; indices: number[] }[] | undefined
+
+function compileErrorPatterns() {
+  return Object.entries(errors).flatMap(([source, target]) => {
+    const variables = [...source.matchAll(placeholder)]
+    if (!variables.length) return []
+    let position = 0
+    let pattern = '^'
+    for (const variable of variables) {
+      pattern += escapePattern(source.slice(position, variable.index)) + '([\\s\\S]*?)'
+      position = variable.index + variable[0].length
+    }
+    pattern += escapePattern(source.slice(position)) + '$'
+    return [{ pattern: new RegExp(pattern), target, indices: variables.map(variable => Number(variable[1])) }]
+  })
+}
 
 export function translateDiagnostic(message: string): string {
   if (!isWorkbenchEnglish() || !/\p{Script=Han}/u.test(message)) return message
   if (Object.hasOwn(messages, message)) return messages[message]
   if (Object.hasOwn(errors, message)) return errors[message]
-  for (const { pattern, target, indices } of errorPatterns) {
+  for (const { pattern, target, indices } of (errorPatterns ??= compileErrorPatterns())) {
     const match = pattern.exec(message)
     if (!match) continue
     const values: string[] = []
