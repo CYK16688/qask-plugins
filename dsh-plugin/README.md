@@ -8,15 +8,25 @@
 
 ## 安装和升级
 
-**在 DSH 里安装**　打开 **插件 → 添加插件**，选择 npm 官方源。把 [npm 当前 latest](https://www.npmjs.com/package/dsh-qask) 的数字版本填在 `dsh-qask@` 后面。安装完成后核对实际版本，点 **立即启用**。搜索结果里的版本仅供预览。
+### 在 DSH 里安装
 
-**命令行安装或升级**　先启动一次 DSH Desktop，再完全退出。用 Desktop 随附的命令安装或更新插件。
+1. 打开 **插件 → 添加插件**，选择 **npm 官方源**。
+2. 输入 `dsh-qask`，点击 **安装**。
+3. 在安装完成页核对版本，点击 **立即启用**，从侧栏打开 **请外援**。
+
+**提示版本不兼容，或实际装到了旧版？** 搜索结果展示的版本可能与安装结果不同。请查看 [npm 的 latest 版本](https://www.npmjs.com/package/dsh-qask)，在包名后加上 `@` 和该版本号重新安装，或使用下方命令自动获取最新版。直接输入 `dsh-qask@latest` 也可能受发布时间限制。
+
+### 通过插件市场更新
+
+如果已安装 DSHMarket，打开 **已安装**，找到 **请外援**，有新版时点击 **更新**。按提示完成更新后，在插件详情页核对版本。没有安装 DSHMarket，或更新后仍是旧版时，可直接使用下面的命令。
+
+### 用命令行安装或升级
+
+先启动一次 DSH Desktop，再完全退出。以下命令需要 npm 和 Desktop 随附的 `dsh`。每次执行都会先查询 npm 的 `latest` 版本，再将具体版本号交给 DSH 安装。
 
 ```sh
 dsh plugin --profile desktop add "dsh-qask@$(npm view dsh-qask@latest version)"
 ```
-
-这条命令需要 npm。每次运行都会先查询 npm 的 `latest` 版本，再交给 DSH 安装。直接让 DSH 解析 `@latest` 时，随附的 pnpm 可能因发布时间限制选到旧版。
 
 如果终端里的 `dsh` 版本不同，macOS 可直接执行以下命令。
 
@@ -24,7 +34,11 @@ dsh plugin --profile desktop add "dsh-qask@$(npm view dsh-qask@latest version)"
 "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add "dsh-qask@$(npm view dsh-qask@latest version)"
 ```
 
-**从 GitHub 安装**　下载 [install-desktop.mjs](https://raw.githubusercontent.com/CYK16688/qask-plugins/main/dsh-plugin/scripts/install-desktop.mjs)，完全退出 DSH，在下载目录运行 `node install-desktop.mjs --latest`（Node.js 22.12+）。脚本从 npm 官方源查询最新版，通过 Desktop CLI 安装，核对插件注册和实际版本。查询或核对失败会报错。
+### 从 GitHub 下载安装脚本
+
+下载 [install-desktop.mjs](https://raw.githubusercontent.com/CYK16688/qask-plugins/main/dsh-plugin/scripts/install-desktop.mjs)，完全退出 DSH，在下载目录运行 `node install-desktop.mjs --latest`（Node.js 22.12+）。脚本从 npm 官方源查询最新版，通过 Desktop CLI 安装，核对插件注册和实际版本。查询或核对失败会报错。
+
+### 安装后
 
 重新打开 DSH，在侧栏点 **请外援**，选择项目和各窗口的模型。已有会话可从输入区动作列表进入，第一窗保留原对话。升级后可在 **设置 → 备份与恢复 → 宿主接口检查** 查看当前能力。
 

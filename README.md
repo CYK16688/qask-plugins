@@ -24,9 +24,11 @@
 
 支持 **DSH Desktop 0.4 系列**（从 0.4.0-rc.1 起）。
 
-**桌面安装**　从 [npm](https://www.npmjs.com/package/dsh-qask) 查看 latest 版本，在 **插件 → 添加插件** 填入 `dsh-qask@版本号`，安装后点 **立即启用**。只填包名或 `@latest` 可能装到旧版。
+**首次安装**　打开 **插件 → 添加插件**，选择 **npm 官方源**，输入 `dsh-qask`。安装后核对版本，点 **立即启用**，再从侧栏打开 **请外援**。
 
-**命令行安装或升级**　先打开一次 DSH，再完全退出。用 Desktop 随附的 `dsh` 和 npm 执行以下命令。
+**更新插件**　如果已安装 DSHMarket，在 **已安装** 中找到 **请外援**，有新版时点 **更新**。
+
+**确保安装最新版**　只填包名或 `@latest` 有时会选到旧版。如果提示不兼容，或安装结果与 [npm 的 latest 版本](https://www.npmjs.com/package/dsh-qask) 不符，请先完全退出 DSH，再用 Desktop 随附的 `dsh` 和 npm 执行以下命令。
 
 ```sh
 dsh plugin --profile desktop add "dsh-qask@$(npm view dsh-qask@latest version)"
