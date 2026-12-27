@@ -302,9 +302,34 @@ async function installSnapshot(cli, dshHome, snapshot) {
   }
 }
 
+// Resolve before invoking pnpm. A bare name or @latest can silently select
+// an older release, or leave an existing link: development build in place.
+async function installLatest(dshHome) {
+  const response = await fetch(`https://registry.npmjs.org/${pluginName}/latest`, {
+    cache: 'no-cache', signal: AbortSignal.timeout(15000),
+  })
+  if (!response.ok) throw new Error(`npm latest lookup failed (HTTP ${response.status})`)
+  const { name, version } = await response.json()
+  if (name !== pluginName || typeof version !== 'string' || !/^\d+\.\d+\.\d+(?:-[0-9a-zA-Z.-]+)?$/.test(version)) {
+    throw new Error('Invalid npm latest manifest for dsh-qask')
+  }
+  const target = `${pluginName}@${version}`
+  const directory = join(dshHome, 'profiles', 'desktop')
+  const cli = await findDshCli()
+  runPluginCommand(cli, dshHome, 'add', target)
+  const profile = await desktopProfile(directory)
+  const installed = await desktopProfile(join(directory, 'node_modules', pluginName))
+  const spec = profile.dependencies?.[pluginName]
+  if (!bundlesPlugin(profile, pluginName) || ![version, '^' + version, '~' + version].includes(spec) ||
+      installed.name !== name || installed.version !== version) {
+    throw new Error(`Expected ${target} in Desktop, found ${installed.name ?? 'missing'}@${installed.version ?? 'unknown'} (${spec ?? 'unregistered'})`)
+  }
+  console.log(`Verified ${target} in Desktop`)
+}
+
 async function main(args) {
-  if (args.length > 1 || (args.length === 1 && args[0] !== '--prepare-only')) {
-    throw new Error('Usage: node scripts/install-desktop.mjs [--prepare-only]')
+  if (args.length > 1 || (args.length === 1 && !['--prepare-only', '--latest'].includes(args[0]))) {
+    throw new Error('Usage: node scripts/install-desktop.mjs [--prepare-only | --latest]')
   }
   const dshHome = resolve(process.env.DSH_HOME || defaultHome())
   if (args[0] !== '--prepare-only' && await isDefaultHome(dshHome)) {
@@ -313,9 +338,10 @@ async function main(args) {
       : ['ps', ['-axww', '-o', 'command=']]
     const { stdout } = await execFileAsync(command, argv, { maxBuffer: 8 * 1024 * 1024, windowsHide: true })
     if (dailyDesktopRunning(stdout)) {
-      throw new Error('DeepSeek Harness Desktop is running. Fully quit the app before installing this snapshot.')
+      throw new Error('DeepSeek Harness Desktop is running. Fully quit the app before installing the plugin.')
     }
   }
+  if (args[0] === '--latest') return installLatest(dshHome)
   const snapshot = await prepareSnapshot({ dshHome })
   console.log(snapshot)
   if (args[0] === '--prepare-only') return

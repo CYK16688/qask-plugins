@@ -157,6 +157,44 @@ fs.writeFileSync(manifest, JSON.stringify(profile))
   }
 }
 
+test('latest resolves a concrete registry version and rejects stale installs, links and failed lookups', async t => {
+  if (process.platform === 'win32') return t.skip('POSIX CLI fixture')
+  const { script, root, env, dshHome, capture } = await cliFixture(t)
+  const registry = join(root, 'registry.mjs')
+  await writeFile(registry, `globalThis.fetch = async url => {
+    if (url !== 'https://registry.npmjs.org/dsh-qask/latest') throw new Error('unexpected registry URL')
+    return Response.json({name:'dsh-qask', version:'1.2.3'}, {status:Number(process.env.HTTP_STATUS)})
+  }`)
+  const profile = join(dshHome, 'profiles', 'desktop')
+  const module = join(profile, 'node_modules', 'dsh-qask')
+  await mkdir(module, {recursive:true})
+  const run = async (spec, version, status = 200) => {
+    await Promise.all([
+      writeFile(join(profile, 'package.json'), JSON.stringify({
+        dependencies:{'dsh-qask':spec}, dsh:{profile:{bundles:['dsh-qask']}},
+      })),
+      writeFile(join(module, 'package.json'), JSON.stringify({name:'dsh-qask',version})),
+    ])
+    return spawnSync(process.execPath, ['--import', registry, script, '--latest'], {
+      env:{...env, DSH_HOME:dshHome, DSH_TEST_ADD_MODE:'noop', HTTP_STATUS:String(status)}, encoding:'utf8',
+    })
+  }
+  const offline = await run('1.2.2','1.2.2',503)
+  assert.equal(offline.status, 1)
+  await assert.rejects(stat(capture), {code:'ENOENT'})
+  for (const [spec, version] of [['1.2.3','1.2.2'], ['link:dev','1.2.3']]) {
+    const result = await run(spec, version)
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /Expected dsh-qask@1.2.3/)
+  }
+  const result = await run('1.2.3','1.2.3')
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /Verified dsh-qask@1.2.3/)
+  const calls = JSON.parse(await readFile(capture, 'utf8'))
+  assert.equal(calls.length, 3)
+  for (const {args} of calls) assert.deepEqual(args, ['plugin','--profile','desktop','add','dsh-qask@1.2.3'])
+})
+
 test('prepares without calling the CLI and installs into a custom home via the desktop profile', async (t) => {
   const { capture, dshHome, env, root, script } = await cliFixture(t)
   const isolatedEnv = { ...env, DSH_HOME: 'isolated' }

@@ -22,7 +22,11 @@
 
 ## 安装或更新到最新版
 
-支持 **DSH Desktop 0.4 系列**（从 0.4.0-rc.1 起）。先打开一次 DSH，再完全退出。在已安装 npm 的终端里，使用 Desktop 自带的 `dsh` 执行以下命令。
+支持 **DSH Desktop 0.4 系列**（从 0.4.0-rc.1 起）。
+
+**桌面安装**　从 [npm](https://www.npmjs.com/package/dsh-qask) 查看 latest 版本，在 **插件 → 添加插件** 填入 `dsh-qask@版本号`，安装后点 **立即启用**。只填包名或 `@latest` 可能装到旧版。
+
+**命令行安装或升级**　先打开一次 DSH，再完全退出。用 Desktop 随附的 `dsh` 和 npm 执行以下命令。
 
 ```sh
 dsh plugin --profile desktop add "dsh-qask@$(npm view dsh-qask@latest version)"

@@ -18,6 +18,10 @@ dsh plugin --profile desktop add "dsh-qask@$(npm view dsh-qask@latest version)"
 "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add "dsh-qask@$(npm view dsh-qask@latest version)"
 ```
 
+从仓库根目录运行 `node dsh-plugin/scripts/install-desktop.mjs --latest` 也可安装 npm 正式版。它会校验 Desktop 配置和实际安装的模块，避免把遗留的 `link:` 开发快照误认成同版本的正式包。安装后在插件详情页核对版本和运行状态。开发快照和手动指定的旧 tarball 仍对应各自构建时的版本。
+
+DSH 图形界面的 **添加插件** 由宿主解析包名。新版本刚发布时，搜索结果可能显示最新版本，安装器却选中更早的包。已有安装还可能沿用旧的版本范围。升级时建议使用上面的命令或脚本。请使用 npm 官方源并填写 `dsh-qask@版本号`，版本号以 [npm latest](https://www.npmjs.com/package/dsh-qask) 为准。若所在环境有发布时间限制，请遵守本地策略，无需关闭全局检查或强行允许不兼容的旧版。
+
 此前通过 `add github:CYK16688/dsh-qask` 安装的用户，升级时请改用上述 npm 命令，或把 `add` 后的整个参数换成经过验证的本地 `.tgz` 路径。GitHub 的 `main` 现在同时存放两个插件的源码。使用其他 profile 时，将 `desktop` 换成相应名称。旧包 `dsh-multipane` 的用户可在新版安装成功后，在同一 profile 执行 `dsh plugin --profile desktop remove dsh-multipane`。
 
 **Pi**　从源码安装见 [Pi 安装与用法](https://github.com/CYK16688/qask-plugins/tree/main/pi-plugin#readme)。拿到 Actions 构建的 Pi tarball 后，也可以将它解压到长期保留的空目录，安装运行依赖，再把该目录交给 Pi。例如在存放 tarball 的目录运行以下命令，将文件名换成实际版本：

@@ -8,7 +8,9 @@
 
 ## 安装和升级
 
-先启动一次 DSH Desktop，再完全退出。用 Desktop 随附的命令安装或更新插件。
+**在 DSH 里安装**　打开 **插件 → 添加插件**，选择 npm 官方源。把 [npm 当前 latest](https://www.npmjs.com/package/dsh-qask) 的数字版本填在 `dsh-qask@` 后面。安装完成后核对实际版本，点 **立即启用**。搜索结果里的版本仅供预览。
+
+**命令行安装或升级**　先启动一次 DSH Desktop，再完全退出。用 Desktop 随附的命令安装或更新插件。
 
 ```sh
 dsh plugin --profile desktop add "dsh-qask@$(npm view dsh-qask@latest version)"
@@ -21,6 +23,8 @@ dsh plugin --profile desktop add "dsh-qask@$(npm view dsh-qask@latest version)"
 ```sh
 "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add "dsh-qask@$(npm view dsh-qask@latest version)"
 ```
+
+**从 GitHub 安装**　下载 [install-desktop.mjs](https://raw.githubusercontent.com/CYK16688/qask-plugins/main/dsh-plugin/scripts/install-desktop.mjs)，完全退出 DSH，在下载目录运行 `node install-desktop.mjs --latest`（Node.js 22.12+）。脚本从 npm 官方源查询最新版，通过 Desktop CLI 安装，核对插件注册和实际版本。查询或核对失败会报错。
 
 重新打开 DSH，在侧栏点 **请外援**，选择项目和各窗口的模型。已有会话可从输入区动作列表进入，第一窗保留原对话。升级后可在 **设置 → 备份与恢复 → 宿主接口检查** 查看当前能力。
 
